@@ -1,0 +1,6 @@
+{
+  "name": "Cut Waiver",
+  "description": "Multi-layer mobile video editor and professional color grading studio with color wheels, live scopes, and hardware-accelerated export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

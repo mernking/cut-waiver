@@ -1,0 +1,412 @@
+package com.example.model
+
+import kotlinx.serialization.Serializable
+import java.util.UUID
+
+@Serializable
+enum class MediaType {
+    VIDEO, IMAGE, AUDIO, TEXT, CAPTION, GRAPHICS
+}
+
+@Serializable
+enum class TrackCategory(val prefix: String, val displayName: String) {
+    VIDEO("V", "Video"),
+    AUDIO("A", "Audio"),
+    TEXT("T", "Text / Caption"),
+    GRAPHICS("G", "Graphics")
+}
+
+@Serializable
+enum class MediaFilter {
+    ALL, VIDEO, TEXT, AUDIO
+}
+
+@Serializable
+enum class ScopeMode {
+    TIMELINE, WAVEFORM, PARADE, VECTORSCOPE
+}
+
+@Serializable
+enum class ColorSubTab {
+    LIFT_GAMMA, GAIN_OFFSET, PRIMARIES
+}
+
+@Serializable
+enum class ActiveInspectorTab {
+    NONE, EFFECTS, TRANSFORM, KEYFRAMES, TRANSITION, AUDIO_MIX
+}
+
+@Serializable
+enum class AudioInspectorSubTab {
+    MIX, EQUALISER, PITCH, EFFECTS
+}
+
+@Serializable
+enum class PreviewQualityRatio(
+    val label: String,
+    val scale: Float,
+    val maxLongEdgePx: Int,
+    val subtitle: String
+) {
+    RATIO_1_1("1:1", 1.0f, 1080, "Full · Crisp"),
+    RATIO_1_2("1:2", 0.5f, 720, "Half · Balanced"),
+    RATIO_1_4("1:4", 0.25f, 440, "Quarter · Fast"),
+    RATIO_1_8("1:8", 0.125f, 260, "Eighth · Ultra Fast")
+}
+
+@Serializable
+data class AppSettings(
+    val proxyRatio: PreviewQualityRatio = PreviewQualityRatio.RATIO_1_4,
+    val previewQualityRatio: PreviewQualityRatio = PreviewQualityRatio.RATIO_1_2,
+    val customProjectsTreeUri: String? = null,
+    val customProjectsPathLabel: String = "App Storage (Private)",
+    val customExportsTreeUri: String? = null,
+    val customExportsPathLabel: String = "Movies / Cut Waiver"
+)
+
+@Serializable
+enum class ExportFormat(val label: String, val extension: String) {
+    MP4("MP4", "mp4"),
+    MOV("MOV", "mov")
+}
+
+@Serializable
+enum class VideoCodecOption(val label: String) {
+    H264("H.264"),
+    H265("H.265")
+}
+
+@Serializable
+enum class BitDepthOption(val label: String) {
+    BIT_8("8-bit"),
+    BIT_10("10-bit")
+}
+
+@Serializable
+enum class ResolutionPreset(val label: String, val width: Int, val height: Int, val sublabel: String) {
+    TIMELINE("Timeline", 1920, 1080, "1920×1080"),
+    P720("720p", 1280, 720, "1280×720"),
+    P1440("1440p", 2560, 1440, "2560×1440"),
+    UHD_4K("4K", 3840, 2160, "3840×2160"),
+    UHD_8K("8K", 7680, 4320, "7680×4320"),
+    CUSTOM("Custom", 1920, 1080, "Custom")
+}
+
+@Serializable
+enum class SocialAspectPreset(
+    val title: String,
+    val ratioLabel: String,
+    val width: Int,
+    val height: Int,
+    val platformHint: String
+) {
+    LANDSCAPE_16_9("16:9 Wide", "16:9", 1920, 1080, "YouTube · Cinema"),
+    VERTICAL_9_16("9:16 Vertical", "9:16", 1080, 1920, "Reels · TikTok · Shorts"),
+    SQUARE_1_1("1:1 Square", "1:1", 1080, 1080, "Instagram · Feed"),
+    PORTRAIT_4_5("4:5 Portrait", "4:5", 1080, 1350, "Instagram · Social"),
+    CINEMA_21_9("21:9 Cinema", "21:9", 2560, 1080, "Widescreen"),
+    UHD_4K("4K 16:9", "16:9", 3840, 2160, "Ultra HD")
+}
+
+@Serializable
+enum class EffectType(
+    val displayName: String,
+    val description: String,
+    val isAudioEffect: Boolean,
+    val param1Label: String = "Intensity",
+    val param2Label: String = "Softness",
+    val param3Label: String = "Spread"
+) {
+    // Video / Visual FX
+    DRIFT_BLUR("Gaussian Blur", "Smooth optical blur across the frame.", false, "Blur", "Feather", "Mix"),
+    CINEMA_DOF("Cinema DOF", "Shallow depth-of-field bokeh falloff around subject.", false, "Aperture", "Focus Depth", "Rim"),
+    GLOW("Warm Glow", "Soft highlight bloom and atmospheric halation.", false, "Bloom", "Threshold", "Warmth"),
+    VIGNETTE("Cinema Vignette", "Organic edge darkening to focus attention.", false, "Amount", "Midpoint", "Feather"),
+    FILM_GRAIN("Film Grain", "35mm photochemical texture and micro-contrast.", false, "Strength", "Size", "Shadow"),
+    CHROMATIC("Chromatic Shift", "RGB prism fringe separation along edges.", false, "Shift", "Angle", "Falloff"),
+    ZOOM_DRIFT("Drift Zoom", "Dynamic optical push-in modulated by range.", false, "Zoom", "Ease", "Center"),
+    SHARPEN("Sharpen", "Crisp local micro-contrast detail enhancement.", false, "Amount", "Radius", "Threshold"),
+
+    // Audio DSP Rack (bmc0/dsp Biquad, Dynamics, Delay, Modulation & Spatial suite)
+    EQ_PARAMETRIC("Parametric EQ", "Biquad 3-band tone sculpt (Low shelf, Presence peak, Air shelf).", true, "Presence", "Bass", "Treble"),
+    COMPRESSOR("Compressor", "Evens out loud and quiet: reduces peaks above threshold by ratio.", true, "Threshold", "Ratio", "Release"),
+    LIMITER("Limiter", "Transparent brickwall ceiling preventing clipping distortion.", true, "Ceiling", "Drive", "Release"),
+    NOISE_GATE("Noise Gate", "Cuts background hiss cleanly below the threshold floor.", true, "Threshold", "Hold", "Attack"),
+    NOISE_REDUCTION("De-Noise", "Suppresses steady room hiss, hum, and fan noise.", true, "Reduction", "Sensitivity", "Tone"),
+    VOICE_ISOLATION("Voice Isolation", "Separates spoken voice cleanly from ambient rumble.", true, "Isolation", "Clarity", "Floor"),
+    REMOVE_SILENCE("Remove Silence", "Tightens pauses and gates low-level room tone.", true, "Threshold", "Range", "Attack"),
+    DE_ESS("De-Esser", "Dynamic high-band sibilance suppressor for vocal tracks.", true, "Amount", "Frequency", "Range"),
+    AUTO_DUCK("Auto-Duck", "Automatically lowers background music under dialogue.", true, "Duck dB", "Sensitivity", "Recovery"),
+    AUDIO_REVERB("Reverb", "Schroeder comb/allpass stereo room ambiance & tail.", true, "Mix", "Room Size", "Damping"),
+    AUDIO_ECHO("Delay / Echo", "Fractional feedback delay line with warm tone damping.", true, "Feedback", "Delay Time", "Mix"),
+    CHORUS("Chorus", "LFO-modulated stereo detune delay for lush width.", true, "Depth", "Rate", "Mix"),
+    FLANGER("Flanger", "Swept comb filter delay with metallic jet resonance.", true, "Depth", "Rate", "Feedback"),
+    PHASER("Phaser", "4-stage cascaded biquad allpass sweep & feedback.", true, "Depth", "Rate", "Feedback"),
+    SATURATION("Saturation", "Warm analog tube harmonics and soft-clip drive.", true, "Drive", "Tone", "Mix"),
+    STEREO_WIDENER("Stereo Widener", "Mid/Side stereo field expansion without phase collapse.", true, "Width", "Haas", "Focus"),
+    TRANSIENT_SHAPER("Transient Shaper", "Dual-envelope punch booster for drums & plucks.", true, "Attack", "Sustain", "Mix"),
+    PITCH_SHIFTER("Pitch FX", "Dual-head granular pitch modulator for creative FX.", true, "Shift", "Detune", "Mix"),
+    AUDIO_FADE("Fade In / Out", "Smooth volume envelope ramp at clip boundaries.", true, "Curve", "Fade In", "Fade Out")
+}
+
+@Serializable
+enum class GLTransitionType(
+    val shaderName: String,
+    val displayName: String,
+    val category: String,
+    val glslCode: String
+) {
+    NONE("none", "Cut / None", "Basic", "// Direct cut"),
+    FADE("fade", "Fade", "Dissolve", "vec4 transition(vec2 uv) { return mix(getFromColor(uv), getToColor(uv), progress); }"),
+    FADE_COLOR("fadecolor", "Dip Color", "Dissolve", "vec4 transition(vec2 uv) { return mix(mix(vec4(0.0), getFromColor(uv), 1.0-smoothstep(0.0,0.5,progress)), getToColor(uv), smoothstep(0.5,1.0,progress)); }"),
+    DIRECTIONAL_WIPE("directionalwipe", "Wipe", "Slide", "vec4 transition(vec2 uv) { vec2 v=normalize(direction); float m=smoothstep(-smoothness,0.0,dot(uv-0.5,v)-(progress-0.5)*1.5); return mix(getFromColor(uv),getToColor(uv),1.0-m); }"),
+    DIRECTIONAL_SLIDE("directional", "Push Slide", "Slide", "vec4 transition(vec2 uv) { vec2 p=uv+progress*direction; return mix(getFromColor(fract(p)),getToColor(fract(p)),step(0.0,p.x)*step(p.x,1.0)*step(0.0,p.y)*step(p.y,1.0)); }"),
+    DOORWAY("doorway", "Doorway", "3D", "vec4 transition(vec2 uv) { float split=0.5*progress; return (uv.x<0.5-split||uv.x>0.5+split)?getFromColor(uv):getToColor(uv); }"),
+    CROSS_ZOOM("crosszoom", "Cross Zoom", "Zoom", "vec4 transition(vec2 uv) { float strength=0.4; return mix(getFromColor((uv-0.5)*(1.0-progress*strength)+0.5), getToColor(uv), progress); }"),
+    ZOOM_CIRCLES("zoomin_circles", "Zoom Rings", "Zoom", "vec4 transition(vec2 uv) { float d=length(uv-0.5); return mix(getFromColor(uv),getToColor(uv),smoothstep(0.0,0.15,progress-d*0.7)); }"),
+    CIRCLE_OPEN("circleopen", "Circle Open", "Iris", "vec4 transition(vec2 uv) { float d=distance(uv,vec2(0.5)); return mix(getFromColor(uv),getToColor(uv),smoothstep(0.0,smoothness,progress*0.75-d)); }"),
+    RADIAL("radial", "Radial Sweep", "Iris", "vec4 transition(vec2 uv) { float a=atan(uv.y-0.5,uv.x-0.5); return mix(getFromColor(uv),getToColor(uv),smoothstep(0.0,smoothness,progress-(a+3.14159)/6.28318)); }"),
+    WINDOW_SLICE("windowslice", "Window Slice", "Slice", "vec4 transition(vec2 uv) { float s=step(progress,fract(uv.x*10.0)); return mix(getToColor(uv),getFromColor(uv),s); }"),
+    SWIRL("swirl", "Swirl", "Warp", "vec4 transition(vec2 uv) { float r=length(uv-0.5); float th=progress*6.28*(0.5-r); return mix(getFromColor(uv),getToColor(uv),progress); }"),
+    RIPPLE("ripple", "Water Ripple", "Warp", "vec4 transition(vec2 uv) { vec2 dir=uv-0.5; float dist=length(dir); vec2 off=dir*(sin(dist*30.0-progress*12.0)*0.03); return mix(getFromColor(uv+off),getToColor(uv),progress); }"),
+    DREAMY("dreamy", "Dreamy Bloom", "Light", "vec4 transition(vec2 uv) { return mix(getFromColor(uv+vec2(sin(progress*6.28)*0.02)), getToColor(uv), smoothstep(0.0,1.0,progress)); }"),
+    LUMINANCE_MELT("luminance_melt", "Luma Melt", "Light", "vec4 transition(vec2 uv) { vec4 c=getFromColor(uv); float l=dot(c.rgb,vec3(0.299,0.587,0.114)); return mix(c,getToColor(uv),smoothstep(0.0,0.25,progress*1.25-l)); }"),
+    CUBE("cube", "3D Cube", "3D", "vec4 transition(vec2 uv) { float p=progress; return uv.x < 1.0-p ? getFromColor(uv/(1.0-p)) : getToColor((uv-vec2(1.0-p,0.0))/p); }"),
+    BURN("burn", "Film Burn", "Light", "vec4 transition(vec2 uv) { return mix(getFromColor(uv)+vec4(1.0,0.4,0.1,0.0)*sin(progress*3.14), getToColor(uv), progress); }"),
+    GLITCH("glitchmemories", "Glitch", "Stylized", "vec4 transition(vec2 uv) { vec2 r=uv+vec2(sin(progress*40.0)*0.04,0.0); return mix(getFromColor(r),getToColor(uv),progress); }"),
+    PIXELIZE("pixelize", "Pixelize", "Stylized", "vec4 transition(vec2 uv) { float s=mix(1.0,40.0,sin(progress*3.14)); return mix(getFromColor(floor(uv*s)/s),getToColor(floor(uv*s)/s),progress); }")
+}
+
+@Serializable
+enum class AudioTransitionType(
+    val displayName: String,
+    val description: String
+) {
+    NONE("Cut", "Direct audio splice"),
+    CROSSFADE("Linear Fade", "Smooth linear volume ramp"),
+    EQUAL_POWER("Equal Power", "Sine/cosine constant-energy fade"),
+    EXP_FADE("Exponential", "Musical logarithmic curve"),
+    TAPE_STOP("Tape Stop", "Analog pitch & amplitude spin-down / spin-up"),
+    FILTER_SWEEP("Filter Sweep", "Biquad low-pass frequency sweep"),
+    ECHO_OUT("Echo Tail", "Spacious delay trail dissolve")
+}
+
+@Serializable
+data class ClipTransition(
+    val type: GLTransitionType = GLTransitionType.NONE,
+    val audioType: AudioTransitionType = AudioTransitionType.CROSSFADE,
+    val durationMs: Long = 800L,
+    val smoothness: Float = 0.28f,
+    val angleDeg: Float = 0f
+)
+
+@Serializable
+data class EffectKeyframe(
+    val timeOffsetMs: Long,
+    val intensity: Float,
+    val secondaryParam: Float? = null,
+    val tertiaryParam: Float? = null
+)
+
+@Serializable
+data class ClipEffect(
+    val id: String = UUID.randomUUID().toString(),
+    val type: EffectType,
+    val enabled: Boolean = true,
+    val intensity: Float = 0.6f,        // param 1 (0f..1f)
+    val secondaryParam: Float = 0.45f,  // param 2 (0f..1f)
+    val tertiaryParam: Float = 0.35f,   // param 3 (0f..1f)
+    val presetName: String = "Default",
+    val rangeStartMs: Long = 0L,
+    val rangeEndMs: Long = 3000L,
+    val keyframes: List<EffectKeyframe> = emptyList()
+)
+
+@Serializable
+data class WheelGrade(
+    val hueX: Float = 0f,
+    val hueY: Float = 0f,
+    val luma: Float = 0f
+) {
+    val r: Float get() = (luma + hueX * 0.42f - hueY * 0.20f).coerceIn(-1f, 1f)
+    val g: Float get() = (luma - hueX * 0.22f - hueY * 0.38f).coerceIn(-1f, 1f)
+    val b: Float get() = (luma - hueX * 0.20f + hueY * 0.45f).coerceIn(-1f, 1f)
+    val y: Float get() = luma
+}
+
+@Serializable
+data class ColorGrade(
+    val lift: WheelGrade = WheelGrade(),
+    val gamma: WheelGrade = WheelGrade(),
+    val gain: WheelGrade = WheelGrade(),
+    val offset: WheelGrade = WheelGrade(),
+    val temp: Float = 0f,
+    val tint: Float = 0f,
+    val contrast: Float = 1.0f,
+    val pivot: Float = 0.435f,
+    val midDetail: Float = 0f,
+    val colorBoost: Float = 0f,
+    val shadows: Float = 0f,
+    val highlights: Float = 0f,
+    val saturation: Float = 50f
+) {
+    val isNeutral: Boolean
+        get() = lift == WheelGrade() &&
+            gamma == WheelGrade() &&
+            gain == WheelGrade() &&
+            offset == WheelGrade() &&
+            temp == 0f &&
+            tint == 0f &&
+            contrast == 1.0f &&
+            pivot == 0.435f &&
+            midDetail == 0f &&
+            colorBoost == 0f &&
+            shadows == 0f &&
+            highlights == 0f &&
+            saturation == 50f
+}
+
+@Serializable
+data class ClipTransform(
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0f,
+    val scale: Float = 1.0f,
+    val rotationDeg: Float = 0f,
+    val opacity: Float = 1.0f
+)
+
+@Serializable
+data class ClipKeyframe(
+    val timeOffsetMs: Long,
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0f,
+    val scale: Float = 1.0f,
+    val rotationDeg: Float = 0f,
+    val opacity: Float = 1.0f
+) {
+    fun toTransform(): ClipTransform = ClipTransform(
+        offsetX = offsetX,
+        offsetY = offsetY,
+        scale = scale,
+        rotationDeg = rotationDeg,
+        opacity = opacity
+    )
+}
+
+@Serializable
+data class MediaAsset(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val uriString: String,
+    val type: MediaType,
+    val durationMs: Long,
+    val width: Int = 1920,
+    val height: Int = 1080,
+    val hasAudio: Boolean = false,
+    val thumbnailPath: String? = null,
+    val proxyPath: String? = null,
+    val waveformPeaks: List<Float> = emptyList(),
+    val fromOtherProject: Boolean = false,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class TimelineClip(
+    val id: String = UUID.randomUUID().toString(),
+    val assetId: String,
+    val name: String,
+    val uriString: String,
+    val proxyUriString: String? = null,
+    val type: MediaType,
+    val trackId: String,
+    val startTimeMs: Long,
+    val trimStartMs: Long = 0L,
+    val durationMs: Long,
+    val sourceDurationMs: Long,
+    val sourceWidth: Int = 1920,
+    val sourceHeight: Int = 1080,
+    val speed: Float = 1.0f,
+    val volume: Float = 1.0f,
+    val muted: Boolean = false,
+    val fadeInMs: Long = 0L,
+    val fadeOutMs: Long = 0L,
+    val eqLowDb: Float = 0f,
+    val eqMidDb: Float = 0f,
+    val eqHighDb: Float = 0f,
+    val pitchSemitones: Float = 0f,
+    val linkedGroupId: String? = null,
+    val textContent: String = "",
+    val textColorHex: Long = 0xFFFFFFFF,
+    val colorGrade: ColorGrade = ColorGrade(),
+    val transform: ClipTransform = ClipTransform(),
+    val keyframes: List<ClipKeyframe> = emptyList(),
+    val effects: List<ClipEffect> = emptyList(),
+    val transitionIn: ClipTransition? = null,
+    val transitionOut: ClipTransition? = null,
+    val thumbnailPaths: List<String> = emptyList(),
+    val waveformPeaks: List<Float> = emptyList()
+) {
+    val endTimeMs: Long get() = startTimeMs + durationMs
+
+    fun trackCategory(): TrackCategory = when (type) {
+        MediaType.AUDIO -> TrackCategory.AUDIO
+        MediaType.TEXT, MediaType.CAPTION -> TrackCategory.TEXT
+        MediaType.IMAGE, MediaType.GRAPHICS -> TrackCategory.GRAPHICS
+        MediaType.VIDEO -> TrackCategory.VIDEO
+    }
+}
+
+@Serializable
+data class TimelineTrack(
+    val id: String,
+    val label: String,
+    val category: TrackCategory = TrackCategory.VIDEO,
+    val isAudio: Boolean = false,
+    val isLocked: Boolean = false,
+    val isVisible: Boolean = true,
+    val isMuted: Boolean = false,
+    val keepWhileEmpty: Boolean = false
+)
+
+@Serializable
+data class GradenProject(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String = "Cut Waiver Studio",
+    val fps: Int = 30,
+    val width: Int = 1920,
+    val height: Int = 1080,
+    val aspectLabel: String = "16:9",
+    val isHdr: Boolean = false,
+    val proxyEnabled: Boolean = true,
+    val tracks: List<TimelineTrack> = emptyList(),
+    val clips: List<TimelineClip> = emptyList(),
+    val assets: List<MediaAsset> = emptyList(),
+    val updatedAtMs: Long = System.currentTimeMillis()
+) {
+    val totalDurationMs: Long
+        get() = clips.maxOfOrNull { it.endTimeMs }?.coerceAtLeast(1000L) ?: 0L
+}
+
+@Serializable
+data class ExportSettings(
+    val format: ExportFormat = ExportFormat.MP4,
+    val codec: VideoCodecOption = VideoCodecOption.H265,
+    val bitDepth: BitDepthOption = BitDepthOption.BIT_8,
+    val resolutionPreset: ResolutionPreset = ResolutionPreset.TIMELINE,
+    val customWidth: Int = 1920,
+    val customHeight: Int = 1080,
+    val fps: Int = 30,
+    val bitrateMbps: Int = 11
+) {
+    val effectiveWidth: Int
+        get() = if (resolutionPreset == ResolutionPreset.CUSTOM) customWidth.coerceIn(320, 7680) else resolutionPreset.width
+    val effectiveHeight: Int
+        get() = if (resolutionPreset == ResolutionPreset.CUSTOM) customHeight.coerceIn(240, 4320) else resolutionPreset.height
+}
+
+sealed interface ExportStatus {
+    data object Idle : ExportStatus
+    data class Rendering(val progressPercent: Int, val stageLabel: String) : ExportStatus
+    data class Completed(val outputPath: String, val fileSizeBytes: Long, val durationMs: Long) : ExportStatus
+    data class Failed(val message: String) : ExportStatus
+}
