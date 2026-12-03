@@ -320,19 +320,44 @@ object TransformMath {
 
     /**
      * Computes exact bounding box & gizmo handle coordinates in canvas space for a single clip.
+     * Tightly fits SHAPE (`widthFraction`/`heightFraction` / square circle) and TEXT/CAPTION bounds.
      */
     fun computeGizmoGeometry(
         clip: TimelineClip,
         transform: ClipTransform,
         canvasWidth: Float,
         canvasHeight: Float,
-        rotHandleDistancePx: Float = 44f
+        rotHandleDistancePx: Float = 44f,
+        playheadMs: Long = clip.startTimeMs
     ): GizmoGeometry {
-        val srcW = clip.sourceWidth.coerceAtLeast(1).toFloat()
-        val srcH = clip.sourceHeight.coerceAtLeast(1).toFloat()
-        val fitScale = minOf(canvasWidth / srcW, canvasHeight / srcH)
-        val halfW = (srcW * fitScale * transform.scale) / 2f
-        val halfHeight = (srcH * fitScale * transform.scale) / 2f
+        val (baseW, baseH) = when {
+            clip.type == MediaType.SHAPE && clip.shapeSpec != null -> {
+                val evalShape = ShapeAndMaskEngine.evaluateShapeAt(
+                    clip.shapeSpec,
+                    clampClipLocalMs(clip, playheadMs)
+                )
+                val rawW = (canvasWidth * evalShape.widthFraction.coerceIn(0.05f, 0.98f)).coerceAtLeast(18f)
+                val rawH = (canvasHeight * evalShape.heightFraction.coerceIn(0.05f, 0.98f)).coerceAtLeast(18f)
+                if (clip.shapeSpec.type == com.example.model.ShapeType.CIRCLE) {
+                    val side = minOf(rawW, rawH)
+                    side to side
+                } else {
+                    rawW to rawH
+                }
+            }
+            clip.type == MediaType.TEXT || clip.type == MediaType.CAPTION -> {
+                val (normW, normH) = SrtParserAndFontEngine.measureNormalizedBounds(clip)
+                (canvasWidth * normW).coerceAtLeast(36f) to (canvasHeight * normH).coerceAtLeast(24f)
+            }
+            else -> {
+                val srcW = clip.sourceWidth.coerceAtLeast(1).toFloat()
+                val srcH = clip.sourceHeight.coerceAtLeast(1).toFloat()
+                val fitScale = minOf(canvasWidth / srcW, canvasHeight / srcH)
+                (srcW * fitScale) to (srcH * fitScale)
+            }
+        }
+        val halfW = (baseW * transform.scale) / 2f
+        val halfHeight = (baseH * transform.scale) / 2f
 
         val cx = canvasWidth * (0.5f + transform.offsetX)
         val cy = canvasHeight * (0.5f + transform.offsetY)
@@ -377,11 +402,19 @@ object TransformMath {
                 transform = evaluateAt(single, playheadMs),
                 canvasWidth = canvasWidth,
                 canvasHeight = canvasHeight,
-                rotHandleDistancePx = rotHandleDistancePx
+                rotHandleDistancePx = rotHandleDistancePx,
+                playheadMs = playheadMs
             )
         }
         val geoms = activeSelectedClips.map { clip ->
-            computeGizmoGeometry(clip, evaluateAt(clip, playheadMs), canvasWidth, canvasHeight, rotHandleDistancePx)
+            computeGizmoGeometry(
+                clip = clip,
+                transform = evaluateAt(clip, playheadMs),
+                canvasWidth = canvasWidth,
+                canvasHeight = canvasHeight,
+                rotHandleDistancePx = rotHandleDistancePx,
+                playheadMs = playheadMs
+            )
         }
         val allCorners = geoms.flatMap { listOf(it.topLeft, it.topRight, it.bottomRight, it.bottomLeft) }
         val minX = allCorners.minOf { it.first }
@@ -407,7 +440,7 @@ object TransformMath {
     }
 
     /**
-     * Hit-tests visible video/image/text/graphics clips from top track down to bottom.
+     * Hit-tests visible video/image/text/shape clips from top track down to bottom.
      */
     fun hitTestClips(
         tracks: List<TimelineTrack>,
@@ -430,7 +463,13 @@ object TransformMath {
                 val evaluated = evaluateAt(clip, playheadMs)
                 if (evaluated.opacity <= 0.02f) continue
 
-                val geom = computeGizmoGeometry(clip, evaluated, canvasWidth, canvasHeight)
+                val geom = computeGizmoGeometry(
+                    clip = clip,
+                    transform = evaluated,
+                    canvasWidth = canvasWidth,
+                    canvasHeight = canvasHeight,
+                    playheadMs = playheadMs
+                )
                 val dx = tapX - geom.centerX
                 val dy = tapY - geom.centerY
                 val rad = Math.toRadians(-evaluated.rotationDeg.toDouble())

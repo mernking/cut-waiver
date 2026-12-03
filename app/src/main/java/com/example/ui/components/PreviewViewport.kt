@@ -62,17 +62,43 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.engine.GizmoHitZone
+import com.example.engine.ShapeAndMaskEngine
 import com.example.engine.TransformMath
+import com.example.model.ActiveInspectorTab
+import com.example.model.ClipMask
 import com.example.model.ClipTransform
+import com.example.model.MaskType
 import com.example.model.MediaType
 import com.example.model.TimelineClip
 import com.example.ui.theme.LocalGradenColors
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.sin
+
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.rounded.Colorize
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 
 private enum class GizmoDragMode {
-    NONE, MOVE, SCALE, ROTATE
+    NONE, MOVE, SCALE, ROTATE, MASK_MOVE, MASK_RESIZE
+}
+
+private fun sampleBitmapColorAt(
+    bitmap: Bitmap?,
+    canvasPos: Offset,
+    canvasW: Float,
+    canvasH: Float
+): Long? {
+    val bmp = bitmap ?: return null
+    if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0 || canvasW <= 1f || canvasH <= 1f) return null
+    val bx = ((canvasPos.x / canvasW) * bmp.width).toInt().coerceIn(0, bmp.width - 1)
+    val by = ((canvasPos.y / canvasH) * bmp.height).toInt().coerceIn(0, bmp.height - 1)
+    val px = bmp.getPixel(bx, by)
+    return (px.toLong() or 0xFF000000L) and 0xFFFFFFFFL
 }
 
 @Composable
@@ -88,7 +114,12 @@ fun PreviewViewport(
     onHitTestTap: (tapX: Float, tapY: Float, canvasW: Float, canvasH: Float) -> Unit,
     onApplyGroupTransformDelta: (deltaX: Float, deltaY: Float, scaleMultiplier: Float, deltaRotationDeg: Float) -> Unit,
     onImportMediaClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    activeInspectorTab: ActiveInspectorTab = ActiveInspectorTab.NONE,
+    selectedMaskId: String? = null,
+    onUpdateClipMask: (String, ClipMask) -> Unit = { _, _ -> },
+    isPickingChromaColor: Boolean = false,
+    onChromaColorPicked: (Long) -> Unit = {}
 ) {
     val colors = LocalGradenColors.current
     val density = LocalDensity.current
@@ -108,6 +139,11 @@ fun PreviewViewport(
     val evaluatedPrimary = remember(primaryClip, playheadMs) {
         if (primaryClip != null) TransformMath.evaluateAt(primaryClip, playheadMs) else ClipTransform()
     }
+    val activeMask = remember(primaryClip, selectedMaskId, activeInspectorTab) {
+        if (activeInspectorTab == ActiveInspectorTab.MASKS && primaryClip != null) {
+            primaryClip.masks.firstOrNull { it.id == selectedMaskId } ?: primaryClip.masks.firstOrNull()
+        } else null
+    }
 
     // Live references prevent pointerInput from restarting or capturing stale pre-drag transforms
     val liveActiveSelected by rememberUpdatedState(activeSelectedClips)
@@ -117,6 +153,14 @@ fun PreviewViewport(
     val liveHasAnyClips by rememberUpdatedState(hasAnyClips)
     val liveOnHitTestTap by rememberUpdatedState(onHitTestTap)
     val liveOnApplyDelta by rememberUpdatedState(onApplyGroupTransformDelta)
+    val liveActiveMask by rememberUpdatedState(activeMask)
+    val livePrimaryClip by rememberUpdatedState(primaryClip)
+    val liveOnUpdateClipMask by rememberUpdatedState(onUpdateClipMask)
+    val liveIsPickingChroma by rememberUpdatedState(isPickingChromaColor)
+    val liveBitmap by rememberUpdatedState(bitmap)
+    val liveOnChromaPicked by rememberUpdatedState(onChromaColorPicked)
+    var hoveredPickHex by remember { mutableStateOf<Long?>(null) }
+    var hoveredPickPos by remember { mutableStateOf<Offset?>(null) }
     val handleRadiusPx = with(density) { 28.dp.toPx() }
     val rotHandleDistPx = with(density) { 28.dp.toPx() }
 
@@ -132,6 +176,14 @@ fun PreviewViewport(
                     if (!liveHasAnyClips) return@awaitEachGesture
                     val downPos = down.position
                     val originAtDown = liveInnerOrigin
+                    val pickingAtDown = liveIsPickingChroma
+                    if (pickingAtDown) {
+                        val w = liveCanvasSize.width.coerceAtLeast(1).toFloat()
+                        val h = liveCanvasSize.height.coerceAtLeast(1).toFloat()
+                        hoveredPickHex = sampleBitmapColorAt(liveBitmap, downPos - originAtDown, w, h)
+                        hoveredPickPos = downPos
+                        down.consume()
+                    }
                     var dragStarted = false
                     var dragMode = GizmoDragMode.NONE
                     var prevDistFromCenter = 1f
@@ -145,6 +197,23 @@ fun PreviewViewport(
                         val h = liveCanvasSize.height.coerceAtLeast(1).toFloat()
                         val origin = liveInnerOrigin
                         val active = liveActiveSelected
+
+                        if (pickingAtDown) {
+                            if (pressedChanges.isEmpty()) {
+                                val chosen = hoveredPickHex ?: sampleBitmapColorAt(liveBitmap, downPos - originAtDown, w, h)
+                                hoveredPickHex = null
+                                hoveredPickPos = null
+                                if (chosen != null) {
+                                    liveOnChromaPicked(chosen)
+                                }
+                                break
+                            }
+                            val ch = pressedChanges.first()
+                            ch.consume()
+                            hoveredPickPos = ch.position
+                            hoveredPickHex = sampleBitmapColorAt(liveBitmap, ch.position - origin, w, h) ?: hoveredPickHex
+                            continue
+                        }
 
                         if (pressedChanges.isEmpty()) {
                             if (!dragStarted) {
@@ -190,7 +259,22 @@ fun PreviewViewport(
 
                             if (!dragStarted && hypot(totalDx, totalDy) > touchSlop) {
                                 dragStarted = true
-                                if (active.isNotEmpty()) {
+                                val mask = liveActiveMask
+                                val pClip = livePrimaryClip
+                                if (mask != null && pClip != null &&
+                                    mask.type != MaskType.LUMA && mask.type != MaskType.CHROMA && mask.type != MaskType.MAGIC_AI
+                                ) {
+                                    val downCanvas = downPos - origin
+                                    val localMs = TransformMath.clampClipLocalMs(pClip, livePlayheadMs)
+                                    val evalMask = ShapeAndMaskEngine.evaluateMaskAt(mask, localMs)
+                                    val mRightPx = (evalMask.centerX + evalMask.width * 0.5f) * w
+                                    val mCenterYPx = evalMask.centerY * h
+                                    dragMode = if (hypot(downCanvas.x - mRightPx, downCanvas.y - mCenterYPx) <= handleRadiusPx) {
+                                        GizmoDragMode.MASK_RESIZE
+                                    } else {
+                                        GizmoDragMode.MASK_MOVE
+                                    }
+                                } else if (active.isNotEmpty()) {
                                     val downCanvas = downPos - origin
                                     val curCanvas = change.position - origin
                                     val hitResult = TransformMath.hitTestGizmo(
@@ -234,6 +318,40 @@ fun PreviewViewport(
                                 val deltaPos = change.position - change.previousPosition
                                 val curCanvas = change.position - origin
                                 when (dragMode) {
+                                    GizmoDragMode.MASK_MOVE -> {
+                                        val pClip = livePrimaryClip
+                                        val mask = liveActiveMask
+                                        if (pClip != null && mask != null) {
+                                            val localMs = TransformMath.clampClipLocalMs(pClip, livePlayheadMs)
+                                            val evalM = ShapeAndMaskEngine.evaluateMaskAt(mask, localMs)
+                                            liveOnUpdateClipMask(
+                                                pClip.id,
+                                                mask.copy(
+                                                    centerX = (evalM.centerX + deltaPos.x / w).coerceIn(0f, 1f),
+                                                    centerY = (evalM.centerY + deltaPos.y / h).coerceIn(0f, 1f),
+                                                    width = evalM.width,
+                                                    height = evalM.height
+                                                )
+                                            )
+                                        }
+                                    }
+                                    GizmoDragMode.MASK_RESIZE -> {
+                                        val pClip = livePrimaryClip
+                                        val mask = liveActiveMask
+                                        if (pClip != null && mask != null) {
+                                            val localMs = TransformMath.clampClipLocalMs(pClip, livePlayheadMs)
+                                            val evalM = ShapeAndMaskEngine.evaluateMaskAt(mask, localMs)
+                                            liveOnUpdateClipMask(
+                                                pClip.id,
+                                                mask.copy(
+                                                    centerX = evalM.centerX,
+                                                    centerY = evalM.centerY,
+                                                    width = (evalM.width + (deltaPos.x * 2f) / w).coerceIn(0.05f, 1.4f),
+                                                    height = (evalM.height + (deltaPos.y * 2f) / h).coerceIn(0.05f, 1.4f)
+                                                )
+                                            )
+                                        }
+                                    }
                                     GizmoDragMode.MOVE -> {
                                         if (deltaPos != Offset.Zero) {
                                             liveOnApplyDelta(
@@ -355,7 +473,8 @@ fun PreviewViewport(
                                     transform = tr,
                                     canvasWidth = canvasW,
                                     canvasHeight = canvasH,
-                                    rotHandleDistancePx = 24.dp.toPx()
+                                    rotHandleDistancePx = 24.dp.toPx(),
+                                    playheadMs = playheadMs
                                 )
                                 val subPath = Path().apply {
                                     moveTo(g.topLeft.first, g.topLeft.second)
@@ -445,12 +564,93 @@ fun PreviewViewport(
                                 style = Stroke(width = 2.dp.toPx())
                             )
                         }
+
+                        // Interactive Mask Overlay Guide when Masks Tab is active
+                        val mask = activeMask
+                        if (mask != null && primaryClip != null) {
+                            val localMs = TransformMath.clampClipLocalMs(primaryClip, playheadMs)
+                            val em = ShapeAndMaskEngine.evaluateMaskAt(mask, localMs)
+                            val cx = em.centerX * canvasW
+                            val cy = em.centerY * canvasH
+                            val mw = em.width * canvasW
+                            val mh = em.height * canvasH
+                            val maskColor = Color(0xFF00E5FF)
+
+                            withTransform({
+                                rotate(degrees = em.rotationDeg, pivot = Offset(cx, cy))
+                            }) {
+                                when (em.type) {
+                                    MaskType.CIRCLE, MaskType.TRACKING -> {
+                                        drawOval(
+                                            color = maskColor,
+                                            topLeft = Offset(cx - mw / 2f, cy - mh / 2f),
+                                            size = androidx.compose.ui.geometry.Size(mw, mh),
+                                            style = Stroke(width = 1.8.dp.toPx())
+                                        )
+                                    }
+                                    MaskType.RECTANGLE -> {
+                                        drawRoundRect(
+                                            color = maskColor,
+                                            topLeft = Offset(cx - mw / 2f, cy - mh / 2f),
+                                            size = androidx.compose.ui.geometry.Size(mw, mh),
+                                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(em.cornerRadius * minOf(mw, mh)),
+                                            style = Stroke(width = 1.8.dp.toPx())
+                                        )
+                                    }
+                                    MaskType.LINEAR_GRADIENT -> {
+                                        drawLine(
+                                            color = maskColor,
+                                            start = Offset(cx - mw, cy),
+                                            end = Offset(cx + mw, cy),
+                                            strokeWidth = 2.dp.toPx()
+                                        )
+                                    }
+                                    MaskType.POLYGON, MaskType.BEZIER -> {
+                                        if (em.points.size >= 3) {
+                                            val poly = Path().apply {
+                                                em.points.forEachIndexed { i, pt ->
+                                                    val px = pt.x * canvasW
+                                                    val py = pt.y * canvasH
+                                                    if (i == 0) moveTo(px, py) else lineTo(px, py)
+                                                }
+                                                close()
+                                            }
+                                            drawPath(poly, color = maskColor, style = Stroke(width = 1.8.dp.toPx()))
+                                        }
+                                    }
+                                    else -> Unit
+                                }
+                                drawCircle(color = maskColor, radius = 5.dp.toPx(), center = Offset(cx, cy))
+                                drawCircle(color = Color.White, radius = 5.5.dp.toPx(), center = Offset(cx + mw / 2f, cy))
+                                drawCircle(color = maskColor, radius = 5.5.dp.toPx(), center = Offset(cx + mw / 2f, cy), style = Stroke(2.dp.toPx()))
+                            }
+                        }
                     }
                 }
             }
         }
 
-        if (activeSelectedClips.isNotEmpty()) {
+        if (isPickingChromaColor) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 8.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.panel.copy(alpha = 0.92f))
+                    .border(1.dp, colors.accent, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                    .testTag("chroma_eyedropper_banner"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(Icons.Rounded.Colorize, contentDescription = null, tint = colors.accent, modifier = Modifier.size(15.dp))
+                Text(
+                    text = "Tap or drag on clip to remove color",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.accent
+                )
+            }
+        } else if (activeSelectedClips.isNotEmpty()) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -472,6 +672,24 @@ fun PreviewViewport(
                     color = colors.accent
                 )
             }
+        }
+
+        val loupeHex = hoveredPickHex
+        val loupePos = hoveredPickPos
+        if (isPickingChromaColor && loupeHex != null && loupePos != null) {
+            Box(
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            (loupePos.x - 20.dp.toPx()).roundToInt(),
+                            (loupePos.y - 52.dp.toPx()).roundToInt()
+                        )
+                    }
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(Color(loupeHex))
+                    .border(2.5.dp, Color.White, CircleShape)
+            )
         }
 
         IconButton(

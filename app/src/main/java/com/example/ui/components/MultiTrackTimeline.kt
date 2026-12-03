@@ -7,10 +7,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -67,10 +67,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -81,8 +84,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -93,12 +101,14 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.example.engine.AudioWaveformExtractor
+import com.example.engine.TimelineEngine
 import com.example.engine.formatDurationShort
 import com.example.engine.formatRulerTime
 import com.example.engine.formatTimecode
 import com.example.model.ActiveInspectorTab
 import com.example.model.MediaAsset
 import com.example.model.MediaType
+import com.example.model.ShapeType
 import com.example.model.TimelineClip
 import com.example.model.TimelineTrack
 import com.example.model.TrackCategory
@@ -164,12 +174,13 @@ fun MultiTrackTimeline(
     onAddMediaClick: () -> Unit,
     onAddTextClick: () -> Unit,
     onAddCaptionClick: () -> Unit,
-    onAddGraphicsClick: () -> Unit,
+    onAddShapeClick: (ShapeType) -> Unit = {},
     onImportAudioClick: () -> Unit,
     onEditTextClick: (TimelineClip) -> Unit,
     onSplitClick: () -> Unit,
     onRippleDeleteClick: () -> Unit,
     onOpenColorClick: () -> Unit,
+    onOpenMasteringClick: () -> Unit = {},
     onOpenExportClick: () -> Unit,
     onOpenInspectorTab: (ActiveInspectorTab) -> Unit = {},
     onToggleKeyframeAtPlayhead: () -> Unit,
@@ -177,6 +188,7 @@ fun MultiTrackTimeline(
     onCycleSpeedClick: () -> Unit,
     onToggleClipMuteClick: () -> Unit,
     onUnlinkClick: (String) -> Unit,
+    onMatchAudioClipClick: (String) -> Unit = {},
     onDuplicateClick: () -> Unit,
     onDeleteClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -199,6 +211,10 @@ fun MultiTrackTimeline(
 
     val halfViewportDp = with(density) { (laneViewportWidthPx / 2f).toDp() }
     val contentWidthDp = with(density) { ((timelineTotalMs / 1000f) * zoomPxPerSec).toDp().coerceAtLeast(400.dp) }
+    var lastUserScrollMs by remember { mutableLongStateOf(0L) }
+    val liveTotalDurationMs by rememberUpdatedState(totalDurationMs)
+    val liveOnSeek by rememberUpdatedState(onSeek)
+    val liveZoomPxPerSec by rememberUpdatedState(zoomPxPerSec)
 
     LaunchedEffect(lanesBoundsInRoot, horizontalScroll.value, laneViewportWidthPx, laneHeightPx, zoomPxPerSec) {
         onDropMetricsChanged?.invoke(
@@ -212,19 +228,26 @@ fun MultiTrackTimeline(
         )
     }
 
+    // Continuous user-scroll -> playhead seek (tracks fling/drag settle so auto-follow never fights back)
+    LaunchedEffect(horizontalScroll) {
+        snapshotFlow { horizontalScroll.isScrollInProgress to horizontalScroll.value }
+            .collect { (scrolling, scrollPx) ->
+                if (scrolling) {
+                    lastUserScrollMs = System.currentTimeMillis()
+                    val targetMs = ((scrollPx / liveZoomPxPerSec) * 1000f).toLong()
+                        .coerceIn(0L, liveTotalDurationMs.coerceAtLeast(1000L))
+                    liveOnSeek(targetMs)
+                }
+            }
+    }
+
     LaunchedEffect(playheadMs, zoomPxPerSec) {
-        if (!horizontalScroll.isScrollInProgress) {
+        val elapsedSinceUserScroll = System.currentTimeMillis() - lastUserScrollMs
+        if (!horizontalScroll.isScrollInProgress && elapsedSinceUserScroll > 140L) {
             val targetScrollPx = ((playheadMs / 1000f) * zoomPxPerSec).roundToInt()
             if (abs(horizontalScroll.value - targetScrollPx) > 2) {
                 horizontalScroll.scrollTo(targetScrollPx)
             }
-        }
-    }
-
-    LaunchedEffect(horizontalScroll.value, horizontalScroll.isScrollInProgress) {
-        if (horizontalScroll.isScrollInProgress) {
-            val targetMs = ((horizontalScroll.value / zoomPxPerSec) * 1000f).toLong().coerceIn(0L, totalDurationMs.coerceAtLeast(1000L))
-            onSeek(targetMs)
         }
     }
 
@@ -237,11 +260,25 @@ fun MultiTrackTimeline(
         externalDragAsset != null -> when (externalDragAsset.type) {
             MediaType.AUDIO -> TrackCategory.AUDIO
             MediaType.TEXT, MediaType.CAPTION -> TrackCategory.TEXT
-            MediaType.IMAGE, MediaType.GRAPHICS -> TrackCategory.GRAPHICS
-            MediaType.VIDEO -> TrackCategory.VIDEO
+            MediaType.SHAPE -> TrackCategory.SHAPE
+            MediaType.IMAGE, MediaType.VIDEO -> TrackCategory.VIDEO
         }
         internalDragHoverSlot != null -> internalDragHoverSlot?.second
         else -> null
+    }
+
+    val halfViewportPx = laneViewportWidthPx / 2f
+    val visibleStartMs = (((horizontalScroll.value - halfViewportPx) / zoomPxPerSec.coerceAtLeast(10f)) * 1000f)
+        .toLong()
+        .coerceAtLeast(0L)
+    val visibleEndMs = ((((horizontalScroll.value + laneViewportWidthPx - halfViewportPx) / zoomPxPerSec.coerceAtLeast(10f)) * 1000f) + 1200L)
+        .toLong()
+        .coerceAtLeast(visibleStartMs + 2000L)
+    val clipsByTrack = remember(clips) {
+        clips.groupBy { it.trackId }
+    }
+    val pinnedIds = remember(selectedClipIds, draggingClipId) {
+        if (draggingClipId != null) selectedClipIds + draggingClipId!! else selectedClipIds
     }
 
     Column(
@@ -254,10 +291,28 @@ fun MultiTrackTimeline(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .pointerInput(zoomPxPerSec) {
-                    detectTransformGestures { _, _, zoom, _ ->
-                        if (abs(zoom - 1f) > 0.02f) {
-                            onZoomChange(zoomPxPerSec * zoom)
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        var prevDist = 0f
+                        while (true) {
+                            val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.isEmpty()) break
+                            if (pressed.size >= 2) {
+                                val p0 = pressed[0].position
+                                val p1 = pressed[1].position
+                                val dist = (p0 - p1).getDistance().coerceAtLeast(8f)
+                                if (prevDist > 0f && abs(dist - prevDist) > 1.5f) {
+                                    val factor = (dist / prevDist).coerceIn(0.84f, 1.18f)
+                                    val nextZoom = (liveZoomPxPerSec * factor).coerceIn(12f, 360f)
+                                    onZoomChange(nextZoom)
+                                }
+                                prevDist = dist
+                                event.changes.forEach { it.consume() }
+                            } else {
+                                prevDist = 0f
+                            }
                         }
                     }
                 }
@@ -290,23 +345,35 @@ fun MultiTrackTimeline(
                             .fillMaxHeight()
                             .onSizeChanged { laneViewportWidthPx = it.width }
                             .horizontalScroll(horizontalScroll)
-                            .pointerInput(zoomPxPerSec, laneViewportWidthPx) {
-                                detectTapGestures { offset ->
-                                    val halfPx = laneViewportWidthPx / 2f
-                                    val targetMs = (((offset.x - halfPx) / zoomPxPerSec) * 1000f).toLong()
-                                    onSeek(targetMs)
-                                }
-                            }
                     ) {
                         Row(modifier = Modifier.fillMaxHeight()) {
                             Spacer(modifier = Modifier.width(halfViewportDp))
-                            Box(modifier = Modifier.width(contentWidthDp).fillMaxHeight()) {
+                            Box(
+                                modifier = Modifier
+                                    .width(contentWidthDp)
+                                    .fillMaxHeight()
+                                    .pointerInput(zoomPxPerSec, totalDurationMs) {
+                                        detectTapGestures { offset ->
+                                            val targetMs = ((offset.x / zoomPxPerSec) * 1000f).toLong()
+                                                .coerceIn(0L, totalDurationMs.coerceAtLeast(1000L))
+                                            onSeek(targetMs)
+                                        }
+                                    }
+                            ) {
+                                val stepSec = when {
+                                    zoomPxPerSec < 22f -> 10
+                                    zoomPxPerSec < 40f -> 5
+                                    zoomPxPerSec < 64f -> 2
+                                    else -> 1
+                                }
+                                val totalSec = (timelineTotalMs / 1000L).toInt()
+                                val firstVisibleSec = ((visibleStartMs / 1000L).toInt() - stepSec).coerceIn(0, totalSec)
+                                val lastVisibleSec = ((visibleEndMs / 1000L).toInt() + stepSec).coerceIn(firstVisibleSec, totalSec)
                                 Canvas(modifier = Modifier.fillMaxSize()) {
-                                    val stepSec = if (zoomPxPerSec < 55f) 2 else 1
-                                    val totalSec = (timelineTotalMs / 1000L).toInt()
-                                    for (s in 0..totalSec) {
+                                    for (s in firstVisibleSec..lastVisibleSec) {
                                         val x = s * zoomPxPerSec
                                         val isMajor = s % stepSec == 0
+                                        if (!isMajor && zoomPxPerSec < 28f) continue
                                         drawLine(
                                             color = if (isMajor) colors.textMuted else colors.border,
                                             start = Offset(x, size.height - if (isMajor) 8.dp.toPx() else 4.dp.toPx()),
@@ -315,9 +382,8 @@ fun MultiTrackTimeline(
                                         )
                                     }
                                 }
-                                val stepSec = if (zoomPxPerSec < 55f) 2 else 1
-                                val totalSec = (timelineTotalMs / 1000L).toInt()
-                                for (s in 0..totalSec step stepSec) {
+                                val labelStartSec = (firstVisibleSec / stepSec) * stepSec
+                                for (s in labelStartSec..lastVisibleSec step stepSec) {
                                     val xDp = with(density) { (s * zoomPxPerSec).toDp() }
                                     Text(
                                         text = formatRulerTime(s * 1000L),
@@ -438,8 +504,14 @@ fun MultiTrackTimeline(
                                 Box(modifier = Modifier.width(contentWidthDp)) {
                                     Column {
                                         tracks.forEachIndexed { trackIdx, track ->
-                                            val trackClips = clips.filter { it.trackId == track.id }
-                                            val trackHasDraggingClip = trackClips.any { it.id == draggingClipId }
+                                            val allTrackClips = clipsByTrack[track.id].orEmpty()
+                                            val trackClips = TimelineEngine.filterVisibleTrackClips(
+                                                trackClips = allTrackClips,
+                                                windowStartMs = visibleStartMs,
+                                                windowEndMs = visibleEndMs,
+                                                pinnedClipIds = pinnedIds
+                                            )
+                                            val trackHasDraggingClip = allTrackClips.any { it.id == draggingClipId }
                                             val isHoverTarget = activeHoverSlot == trackIdx
                                             val willSpawnNewTrack = isHoverTarget &&
                                                 activeHoverCategory != null &&
@@ -511,6 +583,10 @@ fun MultiTrackTimeline(
                                                         onMoveTrackUp = { onMoveClipTrack(clip.id, -1) },
                                                         onMoveTrackDown = { onMoveClipTrack(clip.id, 1) },
                                                         onUnlink = { onUnlinkClick(clip.id) },
+                                                        onMatchAudio = {
+                                                            onDismissContextMenu()
+                                                            onMatchAudioClipClick(clip.id)
+                                                        },
                                                         onResetTransform = onResetTransform,
                                                         onDragStateChange = { active ->
                                                             draggingClipId = if (active) clip.id else null
@@ -583,13 +659,13 @@ fun MultiTrackTimeline(
                 isMultiSelectMode = isMultiSelectMode,
                 activeInspectorTab = activeInspectorTab,
                 onToggleMultiSelect = onToggleMultiSelectMode,
-                onAddTrackOfCategory = onAddTrackOfCategory,
                 onAddMediaClick = onAddMediaClick,
                 onAddTextClick = onAddTextClick,
                 onAddCaptionClick = onAddCaptionClick,
-                onAddGraphicsClick = onAddGraphicsClick,
+                onAddShapeClick = onAddShapeClick,
                 onImportAudioClick = onImportAudioClick,
                 onOpenColorClick = onOpenColorClick,
+                onOpenMasteringClick = onOpenMasteringClick,
                 onOpenExportClick = onOpenExportClick,
                 onEditTextClick = onEditTextClick,
                 onSplitClick = onSplitClick,
@@ -619,7 +695,7 @@ private fun TrackHeaderCell(
     val trackTint = when (track.category) {
         TrackCategory.AUDIO -> colors.audioGreen
         TrackCategory.TEXT -> colors.textPurple
-        TrackCategory.GRAPHICS -> colors.accent
+        TrackCategory.SHAPE -> colors.accent
         TrackCategory.VIDEO -> colors.clipBlue
     }
     Column(
@@ -702,6 +778,7 @@ private fun TimelineClipBlock(
     onMoveTrackUp: () -> Unit,
     onMoveTrackDown: () -> Unit,
     onUnlink: () -> Unit,
+    onMatchAudio: () -> Unit,
     onResetTransform: () -> Unit,
     onDragStateChange: (Boolean) -> Unit,
     onDragSnapPreview: (String, Long) -> Unit,
@@ -724,9 +801,12 @@ private fun TimelineClipBlock(
     val liveOnCommitMove by rememberUpdatedState(onCommitMove)
     val liveOnTrimDelta by rememberUpdatedState(onTrimDelta)
     val liveOnSelect by rememberUpdatedState(onSelect)
+    val liveOnLongPress by rememberUpdatedState(onLongPress)
+    val liveOnDismissMenu by rememberUpdatedState(onDismissMenu)
     val liveOnDragStateChange by rememberUpdatedState(onDragStateChange)
     val liveOnDragSnapPreview by rememberUpdatedState(onDragSnapPreview)
     val liveOnDragHover by rememberUpdatedState(onDragHoverChange)
+    val gestureScope = rememberCoroutineScope()
 
     var isDragging by remember { mutableStateOf(false) }
     var dragAccumX by remember { mutableFloatStateOf(0f) }
@@ -737,14 +817,14 @@ private fun TimelineClipBlock(
         isSelected -> colors.accent
         clip.type == MediaType.AUDIO -> colors.audioGreen
         clip.type == MediaType.TEXT || clip.type == MediaType.CAPTION -> colors.textPurple
-        clip.type == MediaType.GRAPHICS -> colors.accent.copy(alpha = 0.7f)
+        clip.type == MediaType.SHAPE -> colors.accent.copy(alpha = 0.7f)
         else -> colors.clipBlue
     }
 
     val containerColor = when (clip.type) {
         MediaType.AUDIO -> colors.audioGreenContainer
         MediaType.TEXT, MediaType.CAPTION -> colors.cardHigh
-        MediaType.GRAPHICS -> colors.accentContainer
+        MediaType.SHAPE -> colors.accentContainer
         else -> colors.clipBlueContainer
     }
 
@@ -766,53 +846,81 @@ private fun TimelineClipBlock(
             .clip(RoundedCornerShape(7.dp))
             .background(containerColor)
             .border(if (isSelected || isDragging) 1.8.dp else 0.8.dp, borderColor, RoundedCornerShape(7.dp))
-            .combinedClickable(
-                onClick = onSelect,
-                onLongClick = onLongPress
-            )
             .pointerInput(clip.id) {
-                detectDragGestures(
-                    onDragStart = {
-                        if (liveIsLocked) return@detectDragGestures
-                        isDragging = true
-                        dragAccumX = 0f
-                        dragAccumY = 0f
-                        liveOnDragStateChange(true)
-                        liveOnSelect()
-                    },
-                    onDragCancel = {
-                        isDragging = false
-                        dragAccumX = 0f
-                        dragAccumY = 0f
-                        liveOnDragStateChange(false)
-                        liveOnDragHover(null)
-                    },
-                    onDragEnd = {
-                        if (!isDragging) return@detectDragGestures
-                        val deltaMs = ((dragAccumX / liveZoom) * 1000f).toLong()
-                        val targetStartMs = (liveClip.startTimeMs + deltaMs).coerceAtLeast(0L)
-                        val trackDelta = (dragAccumY / liveLaneHeightPx.coerceAtLeast(24f)).roundToInt()
-                        val targetSlot = (liveTrackIndex + trackDelta).coerceIn(-1, liveTotalTracks)
-                        isDragging = false
-                        dragAccumX = 0f
-                        dragAccumY = 0f
-                        liveOnDragStateChange(false)
-                        liveOnDragHover(null)
-                        liveOnCommitMove(liveClip.id, targetStartMs, targetSlot)
-                    },
-                    onDrag = { change, dragAmount ->
-                        if (liveIsLocked || !isDragging) return@detectDragGestures
-                        change.consume()
-                        dragAccumX += dragAmount.x
-                        dragAccumY += dragAmount.y
-                        val deltaMs = ((dragAccumX / liveZoom) * 1000f).toLong()
-                        val candidateStartMs = (liveClip.startTimeMs + deltaMs).coerceAtLeast(0L)
-                        liveOnDragSnapPreview(liveClip.id, candidateStartMs)
-                        val trackDelta = (dragAccumY / liveLaneHeightPx.coerceAtLeast(24f)).roundToInt()
-                        val targetSlot = (liveTrackIndex + trackDelta).coerceIn(-1, liveTotalTracks)
-                        liveOnDragHover(targetSlot to liveClip.trackCategory())
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var longPressTriggered = false
+                    var dragStarted = false
+                    var totalMove = 0f
+                    val slop = viewConfiguration.touchSlop
+                    val lpJob: Job = gestureScope.launch {
+                        delay(420L)
+                        if (!dragStarted) {
+                            longPressTriggered = true
+                            liveOnLongPress()
+                        }
                     }
-                )
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                                ?: event.changes.firstOrNull()
+                                ?: break
+                            if (!change.pressed) {
+                                // Always consume release so parent track-lane tap never fires onSelectClip(null)
+                                // after tap or long-press context menu open
+                                change.consume()
+                                break
+                            }
+                            val delta = change.positionChange()
+                            if (!dragStarted) {
+                                totalMove += delta.getDistance()
+                                if (totalMove > slop) {
+                                    lpJob.cancel()
+                                    if (liveIsLocked) {
+                                        break
+                                    }
+                                    liveOnDismissMenu()
+                                    dragStarted = true
+                                    isDragging = true
+                                    dragAccumX = 0f
+                                    dragAccumY = 0f
+                                    liveOnDragStateChange(true)
+                                    liveOnSelect()
+                                }
+                            }
+                            if (dragStarted) {
+                                change.consume()
+                                dragAccumX += delta.x
+                                dragAccumY += delta.y
+                                val deltaMs = ((dragAccumX / liveZoom) * 1000f).toLong()
+                                val candidateStartMs = (liveClip.startTimeMs + deltaMs).coerceAtLeast(0L)
+                                liveOnDragSnapPreview(liveClip.id, candidateStartMs)
+                                val trackDelta = (dragAccumY / liveLaneHeightPx.coerceAtLeast(24f)).roundToInt()
+                                val targetSlot = (liveTrackIndex + trackDelta).coerceIn(-1, liveTotalTracks)
+                                liveOnDragHover(targetSlot to liveClip.trackCategory())
+                            }
+                        }
+                    } finally {
+                        lpJob.cancel()
+                        if (dragStarted) {
+                            val deltaMs = ((dragAccumX / liveZoom) * 1000f).toLong()
+                            val targetStartMs = (liveClip.startTimeMs + deltaMs).coerceAtLeast(0L)
+                            val trackDelta = (dragAccumY / liveLaneHeightPx.coerceAtLeast(24f)).roundToInt()
+                            val targetSlot = (liveTrackIndex + trackDelta).coerceIn(-1, liveTotalTracks)
+                            isDragging = false
+                            dragAccumX = 0f
+                            dragAccumY = 0f
+                            liveOnDragStateChange(false)
+                            liveOnDragHover(null)
+                            liveOnCommitMove(liveClip.id, targetStartMs, targetSlot)
+                        } else if (!longPressTriggered) {
+                            liveOnDismissMenu()
+                            liveOnSelect()
+                        }
+                    }
+                }
             }
             .testTag("timeline_clip_${clip.id}")
     ) {
@@ -839,8 +947,8 @@ private fun TimelineClipBlock(
             }
         } else if (clip.type == MediaType.AUDIO) {
             val waveWidthPx = with(density) { widthDp.toPx() }
-            val barStepPx = with(density) { 3.2.dp.toPx() }.coerceAtLeast(3f)
-            val barCount = (waveWidthPx / barStepPx).toInt().coerceIn(8, 220)
+            val barStepPx = with(density) { 1.75.dp.toPx() }.coerceAtLeast(2.0f)
+            val barCount = (waveWidthPx / barStepPx).toInt().coerceIn(16, 420)
             val slicedWave = remember(
                 clip.waveformPeaks,
                 clip.trimStartMs,
@@ -860,6 +968,7 @@ private fun TimelineClipBlock(
             }
             val effectivelyMuted = clip.muted || isTrackMuted
             val waveColor = if (effectivelyMuted) colors.textMuted.copy(alpha = 0.42f) else colors.audioGreen
+            val peakCoreColor = if (effectivelyMuted) colors.textMuted.copy(alpha = 0.6f) else Color(0xFF86EFAC)
             val fillColor = if (effectivelyMuted) colors.textMuted.copy(alpha = 0.14f) else colors.audioGreen.copy(alpha = 0.28f)
 
             Box(modifier = Modifier.fillMaxSize()) {
@@ -875,16 +984,16 @@ private fun TimelineClipBlock(
 
                     // Center 0 dB reference line
                     drawLine(
-                        color = waveColor.copy(alpha = 0.25f),
+                        color = waveColor.copy(alpha = 0.28f),
                         start = Offset(0f, midY),
                         end = Offset(w, midY),
-                        strokeWidth = 0.8.dp.toPx()
+                        strokeWidth = 0.7.dp.toPx()
                     )
 
                     if (slicedWave.isNotEmpty()) {
                         val step = w / slicedWave.size.toFloat()
-                        val barW = (step * 0.68f).coerceIn(1.2.dp.toPx(), 3.dp.toPx())
-                        val volScale = clip.volume.coerceIn(0f, 1.4f)
+                        val barW = (step * 0.62f).coerceIn(0.9.dp.toPx(), 1.45.dp.toPx())
+                        val volScale = clip.volume.coerceIn(0f, 1.5f)
                         val durMs = clip.durationMs.coerceAtLeast(1L).toFloat()
 
                         slicedWave.forEachIndexed { idx, rawAmp ->
@@ -898,23 +1007,34 @@ private fun TimelineClipBlock(
                             if (clip.fadeOutMs > 0L && remainMs < clip.fadeOutMs) {
                                 env *= (remainMs / clip.fadeOutMs.toFloat()).coerceIn(0f, 1f)
                             }
-                            val amp = (rawAmp * env).coerceIn(0.05f, 1f)
-                            val halfBar = (amp * midY * 0.94f).coerceAtLeast(1.dp.toPx())
+                            val amp = (rawAmp * env).coerceIn(0f, 1f)
                             val x = idx * step + step * 0.5f
+                            if (amp > 0.01f) {
+                                val halfBar = (amp * midY * 0.94f).coerceAtLeast(0.8.dp.toPx())
+                                val innerHalf = (halfBar * 0.58f).coerceAtLeast(0.5.dp.toPx())
 
-                            drawLine(
-                                color = fillColor,
-                                start = Offset(x, midY - halfBar * 1.08f),
-                                end = Offset(x, midY + halfBar * 1.08f),
-                                strokeWidth = step.coerceAtLeast(barW)
-                            )
-                            drawLine(
-                                color = waveColor,
-                                start = Offset(x, midY - halfBar),
-                                end = Offset(x, midY + halfBar),
-                                strokeWidth = barW,
-                                cap = androidx.compose.ui.graphics.StrokeCap.Round
-                            )
+                                drawLine(
+                                    color = fillColor,
+                                    start = Offset(x, midY - halfBar),
+                                    end = Offset(x, midY + halfBar),
+                                    strokeWidth = (step * 0.85f).coerceAtMost(barW * 1.35f),
+                                    cap = androidx.compose.ui.graphics.StrokeCap.Butt
+                                )
+                                drawLine(
+                                    color = waveColor,
+                                    start = Offset(x, midY - halfBar),
+                                    end = Offset(x, midY + halfBar),
+                                    strokeWidth = barW,
+                                    cap = androidx.compose.ui.graphics.StrokeCap.Butt
+                                )
+                                drawLine(
+                                    color = peakCoreColor,
+                                    start = Offset(x, midY - innerHalf),
+                                    end = Offset(x, midY + innerHalf),
+                                    strokeWidth = (barW * 0.65f).coerceAtLeast(0.7.dp.toPx()),
+                                    cap = androidx.compose.ui.graphics.StrokeCap.Butt
+                                )
+                            }
                         }
                     }
 
@@ -939,7 +1059,7 @@ private fun TimelineClipBlock(
                     }
                 }
             }
-        } else if (clip.type == MediaType.TEXT || clip.type == MediaType.CAPTION || clip.type == MediaType.GRAPHICS) {
+        } else if (clip.type == MediaType.TEXT || clip.type == MediaType.CAPTION || clip.type == MediaType.SHAPE) {
             Row(
                 modifier = Modifier
                     .fillMaxSize()
@@ -949,11 +1069,11 @@ private fun TimelineClipBlock(
                 Icon(
                     imageVector = when (clip.type) {
                         MediaType.CAPTION -> Icons.Rounded.ClosedCaption
-                        MediaType.GRAPHICS -> Icons.Rounded.Layers
+                        MediaType.SHAPE -> Icons.Rounded.Layers
                         else -> Icons.Rounded.Title
                     },
                     contentDescription = null,
-                    tint = if (clip.type == MediaType.GRAPHICS) colors.accent else colors.textPurple,
+                    tint = if (clip.type == MediaType.SHAPE) colors.accent else colors.textPurple,
                     modifier = Modifier.size(16.dp)
                 )
             }
@@ -1037,11 +1157,32 @@ private fun TimelineClipBlock(
                 )
             }
             Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = formatDurationShort(clip.durationMs),
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.textSecondary
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = formatDurationShort(clip.durationMs),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary
+                )
+                if (clip.transitionOut != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(colors.accent)
+                            .clickable(onClick = onOpenTransition)
+                            .padding(horizontal = 3.dp, vertical = 1.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CompareArrows,
+                            contentDescription = "Out Transition",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(10.dp)
+                        )
+                    }
+                }
+            }
         }
 
         if (isMultiSelected) {
@@ -1071,6 +1212,9 @@ private fun TimelineClipBlock(
                     .width(12.dp)
                     .fillMaxHeight()
                     .background(colors.accent)
+                    .pointerInput(clip.id, "left_trim") {
+                        detectTapGestures { /* keep clip selected */ }
+                    }
                     .pointerInput(clip.id) {
                         detectDragGestures { change, dragAmount ->
                             change.consume()
@@ -1085,6 +1229,9 @@ private fun TimelineClipBlock(
                     .width(12.dp)
                     .fillMaxHeight()
                     .background(colors.accent)
+                    .pointerInput(clip.id, "right_trim") {
+                        detectTapGestures { /* keep clip selected */ }
+                    }
                     .pointerInput(clip.id) {
                         detectDragGestures { change, dragAmount ->
                             change.consume()
@@ -1109,12 +1256,20 @@ private fun TimelineClipBlock(
             DropdownMenuItem(
                 text = { Text("Split at Playhead", color = colors.textPrimary) },
                 leadingIcon = { Icon(Icons.Rounded.ContentCut, null, tint = colors.textPrimary) },
-                onClick = onSplit
+                onClick = {
+                    onSelect()
+                    onDismissMenu()
+                    onSplit()
+                }
             )
             DropdownMenuItem(
                 text = { Text("Ripple Delete", color = colors.accent) },
                 leadingIcon = { Icon(Icons.Rounded.DeleteSweep, null, tint = colors.accent) },
-                onClick = onRippleDelete
+                onClick = {
+                    onSelect()
+                    onDismissMenu()
+                    onRippleDelete()
+                }
             )
             DropdownMenuItem(
                 text = { Text("Effects & Keyframes", color = colors.textPrimary) },
@@ -1124,13 +1279,27 @@ private fun TimelineClipBlock(
             DropdownMenuItem(
                 text = { Text("Duplicate", color = colors.textPrimary) },
                 leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, tint = colors.textPrimary) },
-                onClick = onDuplicate
+                onClick = {
+                    onSelect()
+                    onDismissMenu()
+                    onDuplicate()
+                }
             )
+            if (clip.type == MediaType.AUDIO) {
+                DropdownMenuItem(
+                    text = { Text("Match to...", color = colors.audioGreen) },
+                    leadingIcon = { Icon(Icons.Rounded.GraphicEq, null, tint = colors.audioGreen) },
+                    onClick = onMatchAudio
+                )
+            }
             if (clip.linkedGroupId != null) {
                 DropdownMenuItem(
                     text = { Text("Unlink Video / Audio", color = colors.textPrimary) },
                     leadingIcon = { Icon(Icons.Rounded.LinkOff, null, tint = colors.textSecondary) },
-                    onClick = onUnlink
+                    onClick = {
+                        onDismissMenu()
+                        onUnlink()
+                    }
                 )
             }
             if (clip.type != MediaType.AUDIO) {
@@ -1138,6 +1307,7 @@ private fun TimelineClipBlock(
                     text = { Text("Color Grade", color = colors.textPrimary) },
                     leadingIcon = { Icon(Icons.Rounded.Palette, null, tint = colors.accent) },
                     onClick = {
+                        onSelect()
                         onDismissMenu()
                         onColor()
                     }
@@ -1146,6 +1316,7 @@ private fun TimelineClipBlock(
                     text = { Text("Toggle Keyframe ◆", color = colors.textPrimary) },
                     leadingIcon = { Icon(Icons.Rounded.Diamond, null, tint = colors.accent) },
                     onClick = {
+                        onSelect()
                         onDismissMenu()
                         onToggleKeyframe()
                     }
@@ -1153,24 +1324,38 @@ private fun TimelineClipBlock(
                 DropdownMenuItem(
                     text = { Text("Move Track Up", color = colors.textPrimary) },
                     leadingIcon = { Icon(Icons.Rounded.KeyboardArrowUp, null, tint = colors.textSecondary) },
-                    onClick = onMoveTrackUp
+                    onClick = {
+                        onDismissMenu()
+                        onMoveTrackUp()
+                    }
                 )
                 DropdownMenuItem(
                     text = { Text("Move Track Down", color = colors.textPrimary) },
                     leadingIcon = { Icon(Icons.Rounded.KeyboardArrowDown, null, tint = colors.textSecondary) },
-                    onClick = onMoveTrackDown
+                    onClick = {
+                        onDismissMenu()
+                        onMoveTrackDown()
+                    }
                 )
                 DropdownMenuItem(
                     text = { Text("Reset Transform", color = colors.textPrimary) },
                     leadingIcon = { Icon(Icons.Rounded.RestartAlt, null, tint = colors.textSecondary) },
-                    onClick = onResetTransform
+                    onClick = {
+                        onSelect()
+                        onDismissMenu()
+                        onResetTransform()
+                    }
                 )
             }
             HorizontalDivider(color = colors.borderSubtle)
             DropdownMenuItem(
                 text = { Text("Delete (Leave Gap)", color = colors.error) },
                 leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = colors.error) },
-                onClick = onDelete
+                onClick = {
+                    onSelect()
+                    onDismissMenu()
+                    onDelete()
+                }
             )
         }
     }

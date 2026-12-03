@@ -24,18 +24,27 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.engine.formatTimecode
+import com.example.model.PreviewQualityRatio
 import com.example.ui.theme.LocalGradenColors
 import com.example.ui.theme.TimecodeLargeStyle
 import com.example.ui.theme.TimecodeSmallStyle
@@ -60,9 +69,15 @@ fun TransportBar(
     onRedo: () -> Unit,
     onToggleProxy: () -> Unit,
     onToggleHdr: () -> Unit,
+    previewRatio: PreviewQualityRatio = PreviewQualityRatio.RATIO_1_2,
+    proxyRatio: PreviewQualityRatio = PreviewQualityRatio.RATIO_1_4,
+    onSelectPreviewRatio: (PreviewQualityRatio) -> Unit = {},
+    onSelectProxyRatio: (PreviewQualityRatio) -> Unit = {},
+    onOpenSettings: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalGradenColors.current
+    var showRatioMenu by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -104,6 +119,80 @@ fun TransportBar(
                         .padding(horizontal = 5.dp, vertical = 3.dp)
                         .testTag("hdr_sdr_toggle")
                 )
+
+                val activeRatioLabel = if (proxyEnabled) proxyRatio.label else previewRatio.label
+                Box {
+                    Text(
+                        text = activeRatioLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(colors.card)
+                            .border(0.5.dp, colors.border, RoundedCornerShape(6.dp))
+                            .clickable { showRatioMenu = true }
+                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                            .testTag("preview_quality_ratio_button")
+                    )
+                    DropdownMenu(
+                        expanded = showRatioMenu,
+                        onDismissRequest = { showRatioMenu = false },
+                        containerColor = colors.panel
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Preview Quality", style = MaterialTheme.typography.labelSmall, color = colors.textMuted) },
+                            onClick = {},
+                            enabled = false
+                        )
+                        PreviewQualityRatio.entries.forEach { r ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "${if (previewRatio == r) "● " else ""}${r.label} · ${r.subtitle}",
+                                        color = if (previewRatio == r) colors.accent else colors.textPrimary
+                                    )
+                                },
+                                onClick = {
+                                    showRatioMenu = false
+                                    onSelectPreviewRatio(r)
+                                },
+                                modifier = Modifier.testTag("ratio_menu_preview_${r.label}")
+                            )
+                        }
+                        HorizontalDivider(color = colors.borderSubtle)
+                        DropdownMenuItem(
+                            text = { Text("Proxy Ratio", style = MaterialTheme.typography.labelSmall, color = colors.textMuted) },
+                            onClick = {},
+                            enabled = false
+                        )
+                        PreviewQualityRatio.entries.forEach { r ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "${if (proxyRatio == r) "● " else ""}${r.label} Proxy",
+                                        color = if (proxyRatio == r) colors.clipBlue else colors.textPrimary
+                                    )
+                                },
+                                onClick = {
+                                    showRatioMenu = false
+                                    onSelectProxyRatio(r)
+                                },
+                                modifier = Modifier.testTag("ratio_menu_proxy_${r.label}")
+                            )
+                        }
+                        if (onOpenSettings != null) {
+                            HorizontalDivider(color = colors.borderSubtle)
+                            DropdownMenuItem(
+                                text = { Text("Studio Settings...", color = colors.textPrimary) },
+                                leadingIcon = { Icon(Icons.Rounded.Tune, null, tint = colors.accent) },
+                                onClick = {
+                                    showRatioMenu = false
+                                    onOpenSettings()
+                                }
+                            )
+                        }
+                    }
+                }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

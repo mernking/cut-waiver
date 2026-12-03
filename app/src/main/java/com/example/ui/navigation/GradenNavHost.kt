@@ -1,11 +1,12 @@
 package com.example.ui.navigation
 
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
@@ -16,6 +17,8 @@ import com.example.ui.screens.ColorScreen
 import com.example.ui.screens.EditorScreen
 import com.example.ui.screens.ExportScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.MasteringScreen
+import com.example.ui.screens.SettingsScreen
 import com.example.viewmodel.GradenViewModel
 import kotlinx.serialization.Serializable
 
@@ -31,22 +34,38 @@ object ColorRoute
 @Serializable
 object ExportRoute
 
+@Serializable
+object SettingsRoute
+
+@Serializable
+object MasteringRoute
+
 @Composable
 fun GradenNavHost(
     widthSizeClass: WindowWidthSizeClass,
     viewModel: GradenViewModel = viewModel()
 ) {
+    val context = LocalContext.current
     val navController = rememberNavController()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val previewBitmap by viewModel.previewBitmap.collectAsStateWithLifecycle()
     val scopeData by viewModel.scopeData.collectAsStateWithLifecycle()
+    val meterSnapshot by viewModel.audioMeterSnapshot.collectAsStateWithLifecycle()
 
     val isWideLayout = widthSizeClass != WindowWidthSizeClass.Compact
 
     val visualPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10)
+        contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) {
+            uris.forEach { uri ->
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+            }
             viewModel.importMediaUris(uris, forcedType = null, addToTimeline = true)
         }
     }
@@ -71,6 +90,56 @@ fun GradenNavHost(
         }
     }
 
+    val fontFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            viewModel.uploadCustomFontFolderUri(uri)
+        }
+    }
+
+    val srtPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importSrtFileUri(uri)
+        }
+    }
+
+    val projectsFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            viewModel.updateCustomProjectsDir(uri)
+        }
+    }
+
+    val exportsFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            viewModel.updateCustomExportsDir(uri)
+        }
+    }
+
     NavHost(
         navController = navController,
         startDestination = HomeRoute
@@ -79,8 +148,10 @@ fun GradenNavHost(
             HomeScreen(
                 projects = uiState.savedProjects,
                 showNewProjectDialog = uiState.showNewProjectDialog,
+                appSettings = uiState.appSettings,
                 statusToast = uiState.statusToast,
                 onSetShowNewProjectDialog = viewModel::setShowNewProjectDialog,
+                onOpenSettings = { navController.navigate(SettingsRoute) { launchSingleTop = true } },
                 onCreateProject = { name, aspect, fps ->
                     viewModel.createNewProject(name, aspect, fps)
                     navController.navigate(EditorRoute) { launchSingleTop = true }
@@ -105,11 +176,10 @@ fun GradenNavHost(
                 previewBitmap = previewBitmap,
                 isWideLayout = isWideLayout,
                 onOpenColorGrade = { navController.navigate(ColorRoute) },
+                onOpenMastering = { navController.navigate(MasteringRoute) },
                 onOpenExport = { navController.navigate(ExportRoute) },
                 onImportVisualMedia = {
-                    visualPickerLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                    )
+                    visualPickerLauncher.launch(arrayOf("*/*"))
                 },
                 onImportAudio = {
                     audioPickerLauncher.launch("audio/*")
@@ -190,11 +260,82 @@ fun GradenNavHost(
                 onNextEffectKeyframe = { effId ->
                     uiState.selectedClip?.let { viewModel.jumpToNextEffectKeyframe(it.id, effId) }
                 },
+                onUpdateChromaKeyColor = { hex ->
+                    uiState.selectedClip?.let { viewModel.updateChromaKeyColor(it.id, hex) }
+                },
+                onToggleChromaPicker = viewModel::toggleChromaColorPicker,
+                onChromaColorPicked = viewModel::pickChromaColorFromPreview,
+                onSelectMask = viewModel::selectMask,
+                onAddMask = { type ->
+                    uiState.selectedClip?.let { viewModel.addMaskToClip(it.id, type) }
+                },
+                onUpdateMask = viewModel::updateClipMask,
+                onRemoveMask = { maskId ->
+                    uiState.selectedClip?.let { viewModel.removeClipMask(it.id, maskId) }
+                },
+                onToggleMaskKeyframe = { maskId ->
+                    uiState.selectedClip?.let { viewModel.toggleMaskKeyframeAtPlayhead(it.id, maskId) }
+                },
+                onPrevMaskKeyframe = { maskId ->
+                    uiState.selectedClip?.let { viewModel.jumpToPrevMaskKeyframe(it.id, maskId) }
+                },
+                onNextMaskKeyframe = { maskId ->
+                    uiState.selectedClip?.let { viewModel.jumpToNextMaskKeyframe(it.id, maskId) }
+                },
+                onMotionTrackMask = { maskId ->
+                    uiState.selectedClip?.let { viewModel.runMotionTrackMask(it.id, maskId) }
+                },
+                onAddShape = viewModel::addShapeClip,
+                onUpdateShape = { spec ->
+                    uiState.selectedClip?.let { viewModel.updateClipShape(it.id, spec) }
+                },
+                onToggleShapeKeyframe = {
+                    uiState.selectedClip?.let { viewModel.toggleShapeKeyframeAtPlayhead(it.id) }
+                },
+                onPrevShapeKeyframe = {
+                    uiState.selectedClip?.let { viewModel.jumpToPrevShapeKeyframe(it.id) }
+                },
+                onNextShapeKeyframe = {
+                    uiState.selectedClip?.let { viewModel.jumpToNextShapeKeyframe(it.id) }
+                },
+                onImportSrtClick = {
+                    srtPickerLauncher.launch(arrayOf("application/x-subrip", "text/plain", "*/*"))
+                },
+                onRunAutoCaptionsClick = { viewModel.runAutoCaptionsOnTimeline() },
+                onOpenTranscribeDialog = viewModel::openTranscribeDialog,
+                onDismissTranscribeDialog = viewModel::dismissTranscribeDialog,
+                onConfirmTranscribeClips = { clipIds, modelId ->
+                    viewModel.runAutoCaptionsOnTimeline(clipIds, modelId)
+                },
+                onDownloadTranscriptionModel = viewModel::downloadTranscriptionModel,
+                onUploadCustomFontClick = {
+                    fontFolderLauncher.launch(null)
+                },
+                onUpdateTextStyle = { preset, textScale, align, bold, italic, textHex, bgHex, hiHex, fontName, fontPath ->
+                    uiState.selectedClip?.let {
+                        viewModel.updateClipTextStyle(
+                            clipId = it.id,
+                            preset = preset,
+                            textScale = textScale,
+                            align = align,
+                            isBold = bold,
+                            isItalic = italic,
+                            textColorHex = textHex,
+                            bgColorHex = bgHex,
+                            highlightColorHex = hiHex,
+                            fontName = fontName,
+                            fontFilePath = fontPath
+                        )
+                    }
+                },
                 onUpdateTransform = { transform ->
                     uiState.selectedClip?.let { viewModel.updateClipTransform(it.id, transform) }
                 },
                 onUpdateVolume = { vol ->
                     uiState.selectedClip?.let { viewModel.updateClipVolume(it.id, vol) }
+                },
+                onUpdatePan = { pan ->
+                    uiState.selectedClip?.let { viewModel.updateClipPan(it.id, pan) }
                 },
                 onUpdateFade = { fadeIn, fadeOut ->
                     uiState.selectedClip?.let { viewModel.updateClipFade(it.id, fadeIn, fadeOut) }
@@ -205,8 +346,8 @@ fun GradenNavHost(
                 onUpdatePitch = { semitones ->
                     uiState.selectedClip?.let { viewModel.updateAudioPitch(it.id, semitones) }
                 },
-                onSetTransition = { transition ->
-                    uiState.selectedClip?.let { viewModel.setClipTransition(it.id, transition) }
+                onSetTransition = { transition, isOut ->
+                    uiState.selectedClip?.let { viewModel.setClipTransition(it.id, transition, isOut) }
                 },
                 onToggleKeyframeAtPlayhead = {
                     uiState.selectedClip?.let { viewModel.toggleKeyframeAtPlayhead(it.id) }
@@ -224,7 +365,11 @@ fun GradenNavHost(
                 onToggleTrackVisible = viewModel::toggleTrackVisible,
                 onToggleTrackMute = viewModel::toggleTrackMute,
                 onAddTrackOfCategory = viewModel::addTrackOfCategory,
-                onAddGraphicBadge = { viewModel.addGraphicBadgeClip("Lower 3rd") },
+                onOpenCaptionChooser = { viewModel.setShowCaptionChooserDialog(true) },
+                onDismissCaptionChooser = { viewModel.setShowCaptionChooserDialog(false) },
+                onMatchAudioClipClick = viewModel::requestMatchAudioClip,
+                onConfirmMatchAudio = viewModel::matchAudioClipToReference,
+                onDismissMatchAudio = { viewModel.requestMatchAudioClip(null) },
                 onSplitClip = viewModel::splitSelectedClipAtPlayhead,
                 onRippleDeleteClip = viewModel::rippleDeleteSelectedClip,
                 onCycleSpeed = {
@@ -244,7 +389,79 @@ fun GradenNavHost(
                 onCreateProject = viewModel::createNewProject,
                 onOpenProject = viewModel::openProject,
                 onDeleteProject = viewModel::deleteProject,
+                onOpenSettings = { navController.navigate(SettingsRoute) { launchSingleTop = true } },
+                onUpdateProxyRatio = viewModel::updateProxyRatio,
+                onUpdatePreviewRatio = viewModel::updatePreviewQualityRatio,
                 onClearToast = viewModel::clearToast
+            )
+        }
+
+        composable<SettingsRoute> {
+            SettingsScreen(
+                appSettings = uiState.appSettings,
+                onnxStatus = uiState.onnxStatus,
+                onnxDownloadProgress = uiState.onnxDownloadProgress,
+                onnxDownloadMessage = uiState.onnxDownloadMessage,
+                onBack = { navController.popBackStack() },
+                onSelectProxyRatio = viewModel::updateProxyRatio,
+                onSelectPreviewRatio = viewModel::updatePreviewQualityRatio,
+                onPickProjectsFolder = { projectsFolderLauncher.launch(null) },
+                onResetProjectsFolder = { viewModel.updateCustomProjectsDir(null) },
+                onPickExportsFolder = { exportsFolderLauncher.launch(null) },
+                onResetExportsFolder = { viewModel.updateCustomExportsDir(null) },
+                onUploadCustomFont = {
+                    fontFolderLauncher.launch(null)
+                },
+                onToggleAutoSave = viewModel::setAutoSaveEnabled,
+                onSelectAutoSaveInterval = viewModel::setAutoSaveIntervalSec,
+                onSetDefaultImageDuration = viewModel::setDefaultImageDuration,
+                onSelectTranscriptionModel = viewModel::selectTranscriptionModel,
+                onDownloadTranscriptionModel = viewModel::downloadTranscriptionModel,
+                onDeleteTranscriptionModel = viewModel::deleteTranscriptionModel,
+                onToggleEditFriendlyImport = viewModel::setConvertMediaToEditFriendly,
+                onSelectEditFriendlyMaxEdge = viewModel::setEditFriendlyMaxLongEdge,
+                onUpdateDefaultExport = { fmt, codec, bitDepth, res, fps, masterTarget, normalizeAudio ->
+                    viewModel.updateDefaultExportSettings(
+                        format = fmt,
+                        codec = codec,
+                        bitDepth = bitDepth,
+                        resolution = res,
+                        fps = fps,
+                        masterTarget = masterTarget,
+                        normalizeAudio = normalizeAudio
+                    )
+                },
+                onDownloadOnnxBundle = viewModel::downloadOnnxBundle,
+                onDeleteOnnxModels = viewModel::deleteOnnxModels
+            )
+        }
+
+        composable<MasteringRoute> {
+            MasteringScreen(
+                uiState = uiState,
+                previewBitmap = previewBitmap,
+                meterSnapshot = meterSnapshot,
+                onDone = { navController.popBackStack() },
+                onTogglePlay = viewModel::togglePlayPause,
+                onStepFrames = viewModel::stepFrames,
+                onJumpStart = viewModel::jumpToStart,
+                onJumpEnd = viewModel::jumpToEnd,
+                onUndo = viewModel::undo,
+                onRedo = viewModel::redo,
+                onToggleProxy = viewModel::toggleProxyMode,
+                onToggleHdr = viewModel::toggleHdrMode,
+                onSelectPreviewRatio = viewModel::updatePreviewQualityRatio,
+                onSelectProxyRatio = viewModel::updateProxyRatio,
+                onOpenSettings = { navController.navigate(SettingsRoute) { launchSingleTop = true } },
+                onToggleFullscreen = viewModel::toggleFullscreenPreview,
+                onHitTestTap = viewModel::hitTestAndSelectAt,
+                onApplyGroupTransformDelta = viewModel::applyGroupTransformDelta,
+                onUpdateTrackVolume = viewModel::updateTrackVolume,
+                onUpdateTrackPan = viewModel::updateTrackPan,
+                onToggleTrackMute = viewModel::toggleTrackMute,
+                onToggleTrackSolo = viewModel::toggleTrackSolo,
+                onUpdateMasterVolume = viewModel::updateMasterVolume,
+                onSelectPlatformTarget = viewModel::updateMasterPlatformTarget
             )
         }
 
@@ -288,6 +505,8 @@ fun GradenNavHost(
                 onSelectResolution = viewModel::updateExportResolution,
                 onUpdateCustomResolution = viewModel::updateCustomResolution,
                 onSelectFps = viewModel::updateExportFps,
+                onSelectMasterTarget = viewModel::updateExportMasterTarget,
+                onToggleNormalizeAudio = viewModel::toggleExportNormalizeAudio,
                 onRenderClick = viewModel::startExport,
                 onCancelExport = viewModel::cancelExport,
                 onDismissExportStatus = viewModel::dismissExportStatus

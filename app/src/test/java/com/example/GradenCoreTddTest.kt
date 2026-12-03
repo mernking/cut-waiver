@@ -436,7 +436,7 @@ class GradenCoreTddTest {
 
             val peaks = AudioWaveformExtractor.extractFromWavFile(tmp, targetBuckets = 24)
             assertEquals(24, peaks.size)
-            assertTrue(peaks.all { it in 0.06f..1.0f })
+            assertTrue(peaks.all { it in 0.0f..1.0f })
             val firstHalfAvg = peaks.take(10).average()
             val secondHalfAvg = peaks.takeLast(10).average()
             assertTrue("Loud half ($firstHalfAvg) should exceed quiet half ($secondHalfAvg)", firstHalfAvg > secondHalfAvg * 1.8)
@@ -654,6 +654,542 @@ class GradenCoreTddTest {
         assertEquals(128, buf.get(w * h).toInt() and 0xFF)
         assertEquals(128, buf.get(w * h + 1).toInt() and 0xFF)
     }
+
+    @Test
+    fun `split and cut preserve exact source seek window from cut point to end`() {
+        val clip10s = TimelineClip(
+            id = "clip10",
+            assetId = "asset10",
+            name = "TenSec.mp4",
+            uriString = "",
+            type = MediaType.VIDEO,
+            trackId = "V1",
+            startTimeMs = 0L,
+            trimStartMs = 0L,
+            durationMs = 10_000L,
+            sourceDurationMs = 10_000L,
+            thumbnailPaths = listOf("/fake/old.jpg"),
+            transitionIn = com.example.model.ClipTransition(type = com.example.model.GLTransitionType.FADE, durationMs = 600L),
+            transitionOut = com.example.model.ClipTransition(type = com.example.model.GLTransitionType.BURN, durationMs = 700L)
+        )
+        val split = TimelineEngine.splitClipAt(listOf(clip10s), "clip10", playheadMs = 4000L)
+        assertEquals(2, split.size)
+        val left = split[0]
+        val right = split[1]
+
+        assertEquals(4000L, left.durationMs)
+        assertEquals(0L, left.trimStartMs)
+        assertNotNull(left.transitionIn)
+        assertNull(left.transitionOut)
+        assertTrue(left.thumbnailPaths.isEmpty())
+
+        assertEquals(4000L, right.startTimeMs)
+        assertEquals(4000L, right.trimStartMs)
+        assertEquals(6000L, right.durationMs)
+        assertNull(right.transitionIn)
+        assertNotNull(right.transitionOut)
+        assertTrue(right.thumbnailPaths.isEmpty())
+
+        // Right half at playhead 4000ms must seek to 4000ms, NOT 0ms!
+        assertEquals(4000L, TimelineEngine.computeSourceFrameMs(right, 4000L))
+        // Right half at playhead 7500ms must seek to 7500ms
+        assertEquals(7500L, TimelineEngine.computeSourceFrameMs(right, 7500L))
+    }
+
+    @Test
+    fun `audio silence buckets remain strictly zero without artificial noise floor`() {
+        val mixed = com.example.engine.AudioWaveformExtractor.normalizeAmplitudeBuckets(
+            sumSq = doubleArrayOf(0.0, 25.0, 0.0, 100.0),
+            peakBuf = floatArrayOf(0f, 0.5f, 0f, 1.0f),
+            counts = intArrayOf(0, 100, 100, 100)
+        )
+        assertEquals(0f, mixed[0], 0.0001f)
+        assertTrue(mixed[1] in 0.1f..0.99f)
+        assertEquals(0f, mixed[2], 0.0001f)
+        assertEquals(1f, mixed[3], 0.01f)
+    }
+
+    @Test
+    fun `dsp audio engine processes eq, compressor, chorus, reverb and tape stop transitions cleanly`() {
+        val clip = TimelineClip(
+            id = "dsp_clip",
+            assetId = "a_dsp",
+            name = "AudioDSP.wav",
+            uriString = "",
+            type = MediaType.AUDIO,
+            trackId = "A1",
+            startTimeMs = 0L,
+            durationMs = 4000L,
+            sourceDurationMs = 4000L,
+            eqLowDb = 6f,
+            eqMidDb = -3f,
+            eqHighDb = 4f,
+            effects = listOf(
+                ClipEffect(type = EffectType.COMPRESSOR, enabled = true, intensity = 0.7f, secondaryParam = 0.6f, tertiaryParam = 0.4f, rangeStartMs = 0L, rangeEndMs = 4000L),
+                ClipEffect(type = EffectType.AUDIO_REVERB, enabled = true, intensity = 0.45f, secondaryParam = 0.5f, tertiaryParam = 0.5f, rangeStartMs = 0L, rangeEndMs = 4000L),
+                ClipEffect(type = EffectType.CHORUS, enabled = true, intensity = 0.5f, secondaryParam = 0.4f, tertiaryParam = 0.45f, rangeStartMs = 0L, rangeEndMs = 4000L),
+                ClipEffect(type = EffectType.SATURATION, enabled = true, intensity = 0.4f, secondaryParam = 0.5f, tertiaryParam = 0.5f, rangeStartMs = 0L, rangeEndMs = 4000L)
+            ),
+            transitionIn = com.example.model.ClipTransition(
+                type = com.example.model.GLTransitionType.NONE,
+                audioType = com.example.model.AudioTransitionType.FILTER_SWEEP,
+                durationMs = 800L
+            ),
+            transitionOut = com.example.model.ClipTransition(
+                type = com.example.model.GLTransitionType.NONE,
+                audioType = com.example.model.AudioTransitionType.TAPE_STOP,
+                durationMs = 800L
+            )
+        )
+        val chain = com.example.engine.DspAudioEngine.ClipDspChain(sampleRate = 44100)
+        val frames = 1024
+        val buf = FloatArray(frames * 2)
+        for (i in 0 until frames) {
+            val s = kotlin.math.sin(2.0 * Math.PI * 440.0 * i / 44100.0).toFloat() * 0.6f
+            buf[i * 2] = s
+            buf[i * 2 + 1] = s
+        }
+        chain.processInterleavedStereo(
+            samples = buf,
+            frameCount = frames,
+            clip = clip,
+            clipLocalStartMs = 200L,
+            anyDialogueActive = false
+        )
+        assertTrue(buf.all { it.isFinite() })
+        assertTrue(buf.any { kotlin.math.abs(it) > 0.001f })
+
+        // Verify all 19 audio effects have presets
+        EffectType.entries.filter { it.isAudioEffect }.forEach { eff ->
+            assertTrue("Presets missing for $eff", com.example.engine.DspAudioEngine.presetsForEffect(eff).isNotEmpty())
+        }
+    }
+
+    @Test
+    fun `gl transition engine evaluates both In and Out windows and exposes 19 glsl shaders`() {
+        assertEquals(19, com.example.model.GLTransitionType.entries.size)
+        assertEquals(7, com.example.model.AudioTransitionType.entries.size)
+
+        val clip = sampleClip("tr_io", "V1", startMs = 1000L, durationMs = 4000L).copy(
+            transitionIn = com.example.model.ClipTransition(type = com.example.model.GLTransitionType.DOORWAY, durationMs = 1000L),
+            transitionOut = com.example.model.ClipTransition(type = com.example.model.GLTransitionType.RIPPLE, durationMs = 1000L)
+        )
+        assertEquals(0.5f, com.example.engine.GLTransitionEngine.evaluateInProgress(clip, 1500L) ?: -1f, 0.01f)
+        assertNull(com.example.engine.GLTransitionEngine.evaluateInProgress(clip, 2500L))
+        assertEquals(0.5f, com.example.engine.GLTransitionEngine.evaluateOutProgress(clip, 4500L) ?: -1f, 0.01f)
+        assertNull(com.example.engine.GLTransitionEngine.evaluateOutProgress(clip, 3000L))
+    }
+
+    @Test
+    fun `preview quality ratio exposes 1_1 to 1_8 scales cleanly`() {
+        val ratios = com.example.model.PreviewQualityRatio.entries
+        assertEquals(4, ratios.size)
+        assertEquals(1.0f, com.example.model.PreviewQualityRatio.RATIO_1_1.scale, 0.001f)
+        assertEquals(0.5f, com.example.model.PreviewQualityRatio.RATIO_1_2.scale, 0.001f)
+        assertEquals(0.25f, com.example.model.PreviewQualityRatio.RATIO_1_4.scale, 0.001f)
+        assertEquals(0.125f, com.example.model.PreviewQualityRatio.RATIO_1_8.scale, 0.001f)
+    }
+
+    @Test
+    fun `shape keyframe evaluation interpolates corner radius, sides, and size smoothly`() {
+        val spec = com.example.model.ClipShapeSpec(
+            type = com.example.model.ShapeType.ROUNDED_RECT,
+            cornerRadiusDp = 10f,
+            sides = 4,
+            widthFraction = 0.4f,
+            keyframes = listOf(
+                com.example.model.ShapeKeyframe(
+                    timeOffsetMs = 0L,
+                    cornerRadiusDp = 10f,
+                    sides = 4,
+                    widthFraction = 0.4f,
+                    heightFraction = 0.4f
+                ),
+                com.example.model.ShapeKeyframe(
+                    timeOffsetMs = 1000L,
+                    cornerRadiusDp = 50f,
+                    sides = 8,
+                    widthFraction = 0.8f,
+                    heightFraction = 0.6f
+                )
+            )
+        )
+        val mid = com.example.engine.ShapeAndMaskEngine.evaluateShapeAt(spec, localMs = 500L)
+        assertEquals(30f, mid.cornerRadiusDp, 0.5f)
+        assertEquals(6, mid.sides)
+        assertEquals(0.6f, mid.widthFraction, 0.01f)
+        assertEquals(0.5f, mid.heightFraction, 0.01f)
+    }
+
+    @Test
+    fun `mask keyframe evaluation interpolates center, size, feather, and expansion smoothly`() {
+        val mask = com.example.model.ClipMask(
+            id = "m1",
+            type = com.example.model.MaskType.RECTANGLE,
+            keyframes = listOf(
+                com.example.model.MaskKeyframe(
+                    timeOffsetMs = 0L,
+                    centerX = 0.2f,
+                    centerY = 0.3f,
+                    width = 0.4f,
+                    height = 0.4f,
+                    feather = 0.0f,
+                    expansion = -0.1f
+                ),
+                com.example.model.MaskKeyframe(
+                    timeOffsetMs = 2000L,
+                    centerX = 0.8f,
+                    centerY = 0.7f,
+                    width = 0.6f,
+                    height = 0.8f,
+                    feather = 0.5f,
+                    expansion = 0.1f
+                )
+            )
+        )
+        val mid = com.example.engine.ShapeAndMaskEngine.evaluateMaskAt(mask, localMs = 1000L)
+        assertEquals(0.5f, mid.centerX, 0.01f)
+        assertEquals(0.5f, mid.centerY, 0.01f)
+        assertEquals(0.5f, mid.width, 0.01f)
+        assertEquals(0.6f, mid.height, 0.01f)
+        assertEquals(0.25f, mid.feather, 0.01f)
+        assertEquals(0.0f, mid.expansion, 0.01f)
+    }
+
+    @Test
+    fun `srt parser creates caption clips with exact timestamps and word timings`() {
+        val srt = """
+            1
+            00:00:01,500 --> 00:00:03,750
+            Hello Cut Waiver
+
+            2
+            00:00:04,000 --> 00:00:06,000
+            Pro mobile video editor
+        """.trimIndent()
+
+        val clips = com.example.engine.SrtParserAndFontEngine.parseSrtContent(srt, trackId = "T1")
+        assertEquals(2, clips.size)
+        val first = clips[0]
+        assertEquals(MediaType.CAPTION, first.type)
+        assertEquals(1500L, first.startTimeMs)
+        assertEquals(2250L, first.durationMs)
+        assertEquals("Hello Cut Waiver", first.textContent)
+        assertEquals(3, first.wordTimings.size)
+        assertEquals("Hello", first.wordTimings[0].word)
+        assertEquals("Waiver", first.wordTimings[2].word)
+
+        val second = clips[1]
+        assertEquals(4000L, second.startTimeMs)
+        assertEquals(2000L, second.durationMs)
+        assertEquals(4, second.wordTimings.size)
+    }
+
+    @Test
+    fun `loudness normalizer measures LUFS, computes platform makeup gain, and limits true peaks`() {
+        val frames = 1024
+        val buf = FloatArray(frames * 2) { i ->
+            (0.25f * kotlin.math.sin(2.0 * Math.PI * 1000.0 * (i / 2) / 48000.0)).toFloat()
+        }
+        val measuredLufs = com.example.engine.LoudnessNormalizer.measureApproxLufs(buf, frames)
+        assertTrue("Expected realistic LUFS around -15.7dB, got $measuredLufs", measuredLufs in -20f..-11f)
+
+        val rawGain = com.example.engine.LoudnessNormalizer.computePlatformMakeupGain(
+            com.example.model.MasterPlatformTarget.RAW,
+            estimatedProgramLufs = -20f
+        )
+        assertEquals(1.0f, rawGain, 0.001f)
+
+        val ytGain = com.example.engine.LoudnessNormalizer.computePlatformMakeupGain(
+            com.example.model.MasterPlatformTarget.YOUTUBE,
+            estimatedProgramLufs = -20f
+        )
+        val broadcastGain = com.example.engine.LoudnessNormalizer.computePlatformMakeupGain(
+            com.example.model.MasterPlatformTarget.BROADCAST,
+            estimatedProgramLufs = -20f
+        )
+        assertTrue("YouTube (-14 LUFS) gain should exceed Broadcast (-24 LUFS) gain", ytGain > broadcastGain)
+        assertTrue("YouTube gain from -20 LUFS should boost (> 1.5x)", ytGain > 1.5f)
+        assertTrue("Broadcast gain from -20 LUFS should attenuate (< 0.8x)", broadcastGain < 0.8f)
+
+        val ceil = com.example.engine.LoudnessNormalizer.ceilingLinear(com.example.model.MasterPlatformTarget.YOUTUBE)
+        assertTrue(com.example.engine.LoudnessNormalizer.applyCeiling(2.5f, ceil) <= ceil + 0.0001f)
+        assertTrue(com.example.engine.LoudnessNormalizer.applyCeiling(-2.5f, ceil) >= -ceil - 0.0001f)
+    }
+
+    @Test
+    fun `whisper mel spectrogram produces finite 80x3000 tensor from 16kHz sine PCM`() {
+        val pcm = FloatArray(16000) { i ->
+            (0.4f * kotlin.math.sin(2.0 * Math.PI * 440.0 * i / 16000.0)).toFloat()
+        }
+        val mel = com.example.engine.OnnxSpeechAndMaskEngine.computeWhisperMelSpectrogram(pcm)
+        assertEquals(80 * 3000, mel.size)
+        assertTrue(mel.all { it.isFinite() })
+        assertTrue("Mel spectrogram should vary between active speech frames and silent padding", mel.max() > mel.min())
+    }
+
+    @Test
+    fun `audio matcher normalized cross correlation recovers exact shift offset`() {
+        // 5-second envelopes @ 20ms/bin (250 bins); transient spike at bin 60 (1200ms) on reference, bin 95 (1900ms) on audio
+        val refEnv = FloatArray(250) { i ->
+            if (i in 58..64) 0.9f - kotlin.math.abs(i - 60) * 0.15f else 0.05f
+        }
+        val audioEnv = FloatArray(250) { i ->
+            if (i in 93..99) 0.9f - kotlin.math.abs(i - 95) * 0.15f else 0.05f
+        }
+        val (bestOffsetMs, confidence) = com.example.engine.AudioMatcherEngine.computeBestOffsetMs(
+            referenceEnv = refEnv,
+            targetEnv = audioEnv,
+            bucketMs = 20L
+        )
+        // Best alignment shifts audio clip left by (60 - 95) * 20ms = -700ms
+        assertTrue("Expected offset near -700ms, got $bestOffsetMs", bestOffsetMs in -740L..-660L)
+        assertTrue("Expected high cross-correlation confidence, got $confidence", confidence > 0.7f)
+    }
+
+    @Test
+    fun `shape and text gizmos compute tight bounds instead of full frame`() {
+        val rectShapeClip = TimelineClip(
+            id = "shape-rect",
+            assetId = "a-shape",
+            name = "Rounded Rect",
+            uriString = "",
+            type = MediaType.SHAPE,
+            trackId = "S1",
+            startTimeMs = 0L,
+            durationMs = 4000L,
+            sourceDurationMs = 4000L,
+            shapeSpec = com.example.model.ClipShapeSpec(
+                type = com.example.model.ShapeType.ROUNDED_RECT,
+                widthFraction = 0.4f,
+                heightFraction = 0.25f
+            )
+        )
+        val geom = TransformMath.computeGizmoGeometry(
+            clip = rectShapeClip,
+            transform = ClipTransform(),
+            canvasWidth = 1000f,
+            canvasHeight = 1000f,
+            rotHandleDistancePx = 24f,
+            playheadMs = 1000L
+        )
+        val width = geom.topRight.first - geom.topLeft.first
+        val height = geom.bottomLeft.second - geom.topLeft.second
+        assertEquals(400f, width, 4f)
+        assertEquals(250f, height, 4f)
+
+        val circleShapeClip = rectShapeClip.copy(
+            id = "shape-circle",
+            shapeSpec = com.example.model.ClipShapeSpec(
+                type = com.example.model.ShapeType.CIRCLE,
+                widthFraction = 0.5f,
+                heightFraction = 0.2f
+            )
+        )
+        val circleGeom = TransformMath.computeGizmoGeometry(
+            clip = circleShapeClip,
+            transform = ClipTransform(),
+            canvasWidth = 1000f,
+            canvasHeight = 500f,
+            rotHandleDistancePx = 24f,
+            playheadMs = 1000L
+        )
+        val cW = circleGeom.topRight.first - circleGeom.topLeft.first
+        val cH = circleGeom.bottomLeft.second - circleGeom.topLeft.second
+        assertEquals(cW, cH, 4f)
+
+        val textClip = TimelineClip(
+            id = "text-short",
+            assetId = "a-text",
+            name = "Hi",
+            uriString = "",
+            type = MediaType.TEXT,
+            trackId = "T1",
+            startTimeMs = 0L,
+            durationMs = 3000L,
+            sourceDurationMs = 3000L,
+            textContent = "Hi",
+            textScale = 1.0f
+        )
+        val textGeom = TransformMath.computeGizmoGeometry(
+            clip = textClip,
+            transform = ClipTransform(),
+            canvasWidth = 1000f,
+            canvasHeight = 1000f,
+            rotHandleDistancePx = 24f,
+            playheadMs = 500L
+        )
+        val tW = textGeom.topRight.first - textGeom.topLeft.first
+        val tH = textGeom.bottomLeft.second - textGeom.topLeft.second
+        assertTrue("Short text gizmo width ($tW) should hug label tightly (< 500)", tW < 500f)
+        assertTrue("Short text gizmo height ($tH) should hug label tightly (< 300)", tH < 300f)
+    }
+
+    @Test
+    fun `legacy GRAPHICS category deserializes as SHAPE and images route to VIDEO tracks`() {
+        val legacyJson = """
+            {
+              "id": "p-legacy",
+              "name": "Legacy Edit",
+              "tracks": [
+                {"id": "G1", "category": "GRAPHICS", "label": "G1", "orderIndex": 0},
+                {"id": "V1", "category": "VIDEO", "label": "V1", "orderIndex": 1}
+              ],
+              "clips": [
+                {
+                  "id": "c-g",
+                  "assetId": "a1",
+                  "name": "Badge",
+                  "uriString": "",
+                  "type": "GRAPHICS",
+                  "trackId": "G1",
+                  "startTimeMs": 0,
+                  "durationMs": 2000,
+                  "sourceDurationMs": 2000
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = com.example.engine.MediaPipeline.deserializeProjectJson(legacyJson)
+        assertNotNull(parsed)
+        assertEquals(TrackCategory.SHAPE, parsed!!.tracks[0].category)
+        assertEquals(MediaType.SHAPE, parsed.clips[0].type)
+
+        val imgClip = TimelineClip(
+            id = "img1",
+            assetId = "a-img",
+            name = "Photo.png",
+            uriString = "",
+            type = MediaType.IMAGE,
+            trackId = "V1",
+            startTimeMs = 0L,
+            durationMs = 3000L,
+            sourceDurationMs = 3000L
+        )
+        assertEquals(TrackCategory.VIDEO, imgClip.trackCategory())
+        assertEquals(TrackCategory.SHAPE, parsed.clips[0].trackCategory())
+    }
+
+    @Test
+    fun `auto save defaults to 5s and onnx download mirrors use verified non-deprecated urls`() {
+        val settings = com.example.model.AppSettings()
+        assertTrue(settings.autoSaveEnabled)
+        assertEquals(5, settings.autoSaveIntervalSec)
+        assertEquals("cwaiver", com.example.engine.MediaPipeline.PROJECT_EXTENSION)
+        assertTrue(com.example.engine.OnnxSpeechAndMaskEngine.WHISPER_ENCODER_URLS.all { it.startsWith("https://") })
+        assertTrue(com.example.engine.OnnxSpeechAndMaskEngine.WHISPER_DECODER_URLS.all { it.startsWith("https://") })
+        assertTrue(com.example.engine.OnnxSpeechAndMaskEngine.U2NETP_URLS.none { it.contains("danielgatis/rembg") })
+        assertTrue(com.example.engine.OnnxSpeechAndMaskEngine.U2NETP_URLS.size >= 2)
+    }
+
+    @Test
+    fun `1000 clip 4K timeline culling and track indexing execute well under budget`() {
+        val tracks = listOf(
+            TimelineTrack(id = "V1", category = TrackCategory.VIDEO, label = "V1"),
+            TimelineTrack(id = "V2", category = TrackCategory.VIDEO, label = "V2"),
+            TimelineTrack(id = "A1", category = TrackCategory.AUDIO, label = "A1", isAudio = true)
+        )
+        val clips = (0 until 1000).map { idx ->
+            val trackIdx = idx % 3
+            val start = (idx / 3) * 1500L
+            TimelineClip(
+                id = "c_$idx",
+                assetId = "asset_${idx % 20}",
+                name = "4K_Clip_$idx.mp4",
+                uriString = "file:///tmp/4k_$idx.mp4",
+                type = if (trackIdx == 2) MediaType.AUDIO else MediaType.VIDEO,
+                trackId = tracks[trackIdx].id,
+                startTimeMs = start,
+                durationMs = 1400L,
+                sourceDurationMs = 1400L
+            )
+        }
+
+        val t0 = System.nanoTime()
+        val indexed = TimelineEngine.indexClipsByTrackSorted(clips)
+        val visibleV1 = TimelineEngine.filterVisibleTrackClips(
+            trackClips = indexed["V1"].orEmpty(),
+            windowStartMs = 45_000L,
+            windowEndMs = 52_000L,
+            pinnedClipIds = setOf("c_0")
+        )
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+
+        assertEquals(3, indexed.size)
+        assertTrue("Pinned + visible viewport window should dramatically cull 1000 clips (got ${visibleV1.size})", visibleV1.size in 4..10)
+        assertTrue("Expected c_0 to stay pinned", visibleV1.any { it.id == "c_0" })
+        assertTrue("Indexing + culling 1,000 clips took ${elapsedMs}ms (expected < 150ms)", elapsedMs < 150L)
+    }
+
+    @Test
+    fun `non-AV clips can be extended well beyond initial default duration`() {
+        val imageClip = TimelineClip(
+            id = "img_ext",
+            assetId = "a_img",
+            name = "Photo.jpg",
+            uriString = "file:///tmp/photo.jpg",
+            type = MediaType.IMAGE,
+            trackId = "V1",
+            startTimeMs = 0L,
+            durationMs = 5000L,
+            sourceDurationMs = 5000L
+        )
+        val shapeClip = imageClip.copy(
+            id = "shape_ext",
+            type = MediaType.SHAPE,
+            trackId = "S1",
+            startTimeMs = 0L,
+            durationMs = 4000L,
+            sourceDurationMs = 4000L
+        )
+        val textClip = imageClip.copy(
+            id = "text_ext",
+            type = MediaType.TEXT,
+            trackId = "T1",
+            startTimeMs = 0L,
+            durationMs = 3000L,
+            sourceDurationMs = 3000L
+        )
+
+        val trimmedImg = TimelineEngine.trimClipNonOverlapping(listOf(imageClip), imageClip.id, 0L, 18_500L)
+            .first { it.id == imageClip.id }
+        val trimmedShape = TimelineEngine.trimClipNonOverlapping(listOf(shapeClip), shapeClip.id, 0L, 14_000L)
+            .first { it.id == shapeClip.id }
+        val trimmedText = TimelineEngine.trimClipNonOverlapping(listOf(textClip), textClip.id, 0L, 12_000L)
+            .first { it.id == textClip.id }
+
+        assertEquals(23_500L, trimmedImg.durationMs)
+        assertEquals(18_000L, trimmedShape.durationMs)
+        assertEquals(15_000L, trimmedText.durationMs)
+    }
+
+    @Test
+    fun `clip pan, default image duration, and four Whisper models are properly configured`() {
+        val clip = sampleClip("pan_clip").copy(pan = -0.75f)
+        val track = TimelineTrack(id = "A1", category = TrackCategory.AUDIO, label = "A1", isAudio = true, pan = -0.5f)
+        val combinedPan = (clip.pan + track.pan).coerceIn(-1f, 1f)
+        assertEquals(-1.0f, combinedPan, 0.001f)
+
+        val meter = com.example.engine.AudioPlaybackEngine.AudioMeterSnapshot()
+        assertEquals(-60f, meter.masterLufs, 0.01f)
+
+        val settings = com.example.model.AppSettings()
+        assertEquals(5000L, settings.defaultImageDurationMs)
+        assertEquals("whisper_tiny_en", settings.selectedTranscriptionModelId)
+
+        val models = com.example.engine.OnnxSpeechAndMaskEngine.WHISPER_MODELS
+        assertEquals(4, models.size)
+        assertEquals(
+            setOf("whisper_tiny_en", "whisper_base_en", "whisper_tiny_multi", "whisper_base_multi"),
+            models.map { it.id }.toSet()
+        )
+        assertTrue(models.all { spec ->
+            spec.encoderUrls.all { it.startsWith("https://") } &&
+                spec.decoderUrls.all { it.startsWith("https://") } &&
+                spec.vocabUrls.all { it.startsWith("https://") }
+        })
+
+        val mel = com.example.engine.OnnxSpeechAndMaskEngine.computeWhisperMelSpectrogram(FloatArray(16_000))
+        assertEquals(80 * 3000, mel.size)
+    }
 }
-
-

@@ -35,15 +35,16 @@ import androidx.compose.material.icons.rounded.Diamond
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.IosShare
-import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Category
+import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Title
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.DropdownMenu
@@ -71,8 +72,8 @@ import com.example.model.ActiveInspectorTab
 import com.example.model.ClipEffect
 import com.example.model.EffectType
 import com.example.model.MediaType
+import com.example.model.ShapeType
 import com.example.model.TimelineClip
-import com.example.model.TrackCategory
 import com.example.ui.theme.LocalGradenColors
 
 @Composable
@@ -452,13 +453,13 @@ fun ContextualBottomToolbar(
     isMultiSelectMode: Boolean,
     activeInspectorTab: ActiveInspectorTab,
     onToggleMultiSelect: () -> Unit,
-    onAddTrackOfCategory: (TrackCategory) -> Unit,
     onAddMediaClick: () -> Unit,
     onAddTextClick: () -> Unit,
     onAddCaptionClick: () -> Unit,
-    onAddGraphicsClick: () -> Unit,
+    onAddShapeClick: (ShapeType) -> Unit = {},
     onImportAudioClick: () -> Unit,
     onOpenColorClick: () -> Unit,
+    onOpenMasteringClick: () -> Unit = {},
     onOpenExportClick: () -> Unit,
     onEditTextClick: (TimelineClip) -> Unit,
     onSplitClick: () -> Unit,
@@ -474,7 +475,7 @@ fun ContextualBottomToolbar(
 ) {
     val colors = LocalGradenColors.current
     val primary = selectedClips.firstOrNull()
-    var showTrackMenu by remember { mutableStateOf(false) }
+    var showShapeMenu by remember { mutableStateOf(false) }
 
     Row(
         modifier = Modifier
@@ -497,25 +498,25 @@ fun ContextualBottomToolbar(
             )
             Box {
                 ToolbarPill(
-                    icon = Icons.Rounded.PlaylistAdd,
-                    label = "+ Track",
-                    highlighted = showTrackMenu,
-                    onClick = { showTrackMenu = true },
-                    testTag = "toolbar_default_add_track"
+                    icon = Icons.Rounded.Category,
+                    label = "Shapes",
+                    highlighted = showShapeMenu,
+                    onClick = { showShapeMenu = true },
+                    testTag = "toolbar_default_shape"
                 )
                 DropdownMenu(
-                    expanded = showTrackMenu,
-                    onDismissRequest = { showTrackMenu = false },
+                    expanded = showShapeMenu,
+                    onDismissRequest = { showShapeMenu = false },
                     containerColor = colors.panel
                 ) {
-                    TrackCategory.entries.forEach { cat ->
+                    ShapeType.entries.forEach { shapeType ->
                         DropdownMenuItem(
-                            text = { Text("${cat.prefix} · ${cat.displayName} Track", color = colors.textPrimary) },
+                            text = { Text(shapeType.displayName, color = colors.textPrimary) },
                             onClick = {
-                                showTrackMenu = false
-                                onAddTrackOfCategory(cat)
+                                showShapeMenu = false
+                                onAddShapeClick(shapeType)
                             },
-                            modifier = Modifier.testTag("chooser_track_${cat.name.lowercase()}")
+                            modifier = Modifier.testTag("chooser_shape_${shapeType.name.lowercase()}")
                         )
                     }
                 }
@@ -531,12 +532,6 @@ fun ContextualBottomToolbar(
                 label = "Caption",
                 onClick = onAddCaptionClick,
                 testTag = "toolbar_default_caption"
-            )
-            ToolbarPill(
-                icon = Icons.Rounded.Layers,
-                label = "Graphic",
-                onClick = onAddGraphicsClick,
-                testTag = "toolbar_default_graphics"
             )
             ToolbarPill(
                 icon = Icons.Rounded.AudioFile,
@@ -556,6 +551,12 @@ fun ContextualBottomToolbar(
                 label = "Color",
                 onClick = onOpenColorClick,
                 testTag = "toolbar_default_color"
+            )
+            ToolbarPill(
+                icon = Icons.Rounded.GraphicEq,
+                label = "Sound",
+                onClick = onOpenMasteringClick,
+                testTag = "toolbar_default_sound"
             )
             ToolbarPill(
                 icon = Icons.Rounded.IosShare,
@@ -625,6 +626,15 @@ fun ContextualBottomToolbar(
                         testTag = "toolbar_audio_fx"
                     )
                     ToolbarPill(
+                        icon = Icons.Rounded.CompareArrows,
+                        label = if (primary.transitionIn != null || primary.transitionOut != null) {
+                            "Tr: ${(primary.transitionIn ?: primary.transitionOut)?.audioType?.displayName ?: "Fade"}"
+                        } else "Transition",
+                        highlighted = activeInspectorTab == ActiveInspectorTab.TRANSITION,
+                        onClick = { onOpenInspectorTab(ActiveInspectorTab.TRANSITION) },
+                        testTag = "toolbar_audio_transition"
+                    )
+                    ToolbarPill(
                         icon = if (primary.muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
                         label = if (primary.muted) "Muted" else "Vol ${(primary.volume * 100).toInt()}%",
                         onClick = onToggleClipMuteClick,
@@ -636,14 +646,21 @@ fun ContextualBottomToolbar(
                         onClick = onCycleSpeedClick,
                         testTag = "toolbar_audio_speed"
                     )
+                    ToolbarPill(
+                        icon = Icons.Rounded.Tune,
+                        label = "Sound",
+                        onClick = onOpenMasteringClick,
+                        testTag = "toolbar_audio_sound"
+                    )
                 }
 
                 MediaType.TEXT, MediaType.CAPTION -> {
                     ToolbarPill(
                         icon = Icons.Rounded.Edit,
-                        label = "Edit Text",
-                        onClick = { onEditTextClick(primary) },
-                        testTag = "toolbar_text_edit"
+                        label = "Style / Fonts",
+                        highlighted = activeInspectorTab == ActiveInspectorTab.TEXT_STYLE,
+                        onClick = { onOpenInspectorTab(ActiveInspectorTab.TEXT_STYLE) },
+                        testTag = "toolbar_text_style"
                     )
                     ToolbarPill(
                         icon = Icons.Rounded.AutoFixHigh,
@@ -658,6 +675,13 @@ fun ContextualBottomToolbar(
                         highlighted = activeInspectorTab == ActiveInspectorTab.TRANSFORM,
                         onClick = { onOpenInspectorTab(ActiveInspectorTab.TRANSFORM) },
                         testTag = "toolbar_text_transform"
+                    )
+                    ToolbarPill(
+                        icon = Icons.Rounded.CenterFocusStrong,
+                        label = "Mask (${primary.masks.size})",
+                        highlighted = activeInspectorTab == ActiveInspectorTab.MASKS,
+                        onClick = { onOpenInspectorTab(ActiveInspectorTab.MASKS) },
+                        testTag = "toolbar_text_masks"
                     )
                     ToolbarPill(
                         icon = Icons.Rounded.CompareArrows,
@@ -681,13 +705,29 @@ fun ContextualBottomToolbar(
                     )
                 }
 
-                MediaType.VIDEO, MediaType.IMAGE, MediaType.GRAPHICS -> {
+                MediaType.VIDEO, MediaType.IMAGE, MediaType.SHAPE -> {
+                    if (primary.shapeSpec != null) {
+                        ToolbarPill(
+                            icon = Icons.Rounded.Category,
+                            label = "Shape",
+                            highlighted = activeInspectorTab == ActiveInspectorTab.SHAPE,
+                            onClick = { onOpenInspectorTab(ActiveInspectorTab.SHAPE) },
+                            testTag = "toolbar_clip_shape"
+                        )
+                    }
                     ToolbarPill(
                         icon = Icons.Rounded.AutoFixHigh,
                         label = "Effects (${primary.effects.count { it.enabled }})",
                         highlighted = activeInspectorTab == ActiveInspectorTab.EFFECTS,
                         onClick = { onOpenInspectorTab(ActiveInspectorTab.EFFECTS) },
                         testTag = "toolbar_clip_effects"
+                    )
+                    ToolbarPill(
+                        icon = Icons.Rounded.CenterFocusStrong,
+                        label = "Mask (${primary.masks.count { it.enabled }})",
+                        highlighted = activeInspectorTab == ActiveInspectorTab.MASKS,
+                        onClick = { onOpenInspectorTab(ActiveInspectorTab.MASKS) },
+                        testTag = "toolbar_clip_masks"
                     )
                     ToolbarPill(
                         icon = Icons.Rounded.OpenWith,
@@ -698,7 +738,9 @@ fun ContextualBottomToolbar(
                     )
                     ToolbarPill(
                         icon = Icons.Rounded.CompareArrows,
-                        label = if (primary.transitionIn != null) "FX: ${primary.transitionIn.type.displayName}" else "Transition",
+                        label = if (primary.transitionIn != null || primary.transitionOut != null) {
+                            "FX: ${(primary.transitionIn ?: primary.transitionOut)?.type?.displayName ?: "None"}"
+                        } else "Transition",
                         highlighted = activeInspectorTab == ActiveInspectorTab.TRANSITION,
                         onClick = { onOpenInspectorTab(ActiveInspectorTab.TRANSITION) },
                         testTag = "toolbar_clip_transition"

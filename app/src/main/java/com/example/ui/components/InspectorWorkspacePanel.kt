@@ -33,19 +33,24 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.BlurCircular
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Camera
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Colorize
 import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.Compress
+import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Diamond
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Flare
+import androidx.compose.material.icons.rounded.Flip
 import androidx.compose.material.icons.rounded.Grain
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.NoiseControlOff
 import androidx.compose.material.icons.rounded.OpenWith
@@ -56,7 +61,9 @@ import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SurroundSound
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.Vignette
+import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -67,6 +74,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -78,16 +89,24 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.engine.DspAudioEngine
 import com.example.engine.TransformMath
 import com.example.engine.formatDurationShort
 import com.example.model.ActiveInspectorTab
 import com.example.model.AudioInspectorSubTab
+import com.example.model.AudioTransitionType
+import com.example.model.CaptionStylePreset
 import com.example.model.ClipEffect
+import com.example.model.ClipMask
+import com.example.model.ClipShapeSpec
 import com.example.model.ClipTransition
 import com.example.model.ClipTransform
+import com.example.model.CustomFontEntry
 import com.example.model.EffectType
 import com.example.model.GLTransitionType
+import com.example.model.MaskType
 import com.example.model.MediaType
+import com.example.model.TextAlignMode
 import com.example.model.TimelineClip
 import com.example.ui.theme.LocalGradenColors
 import java.util.Locale
@@ -111,6 +130,9 @@ fun InspectorWorkspacePanel(
     audioSubTab: AudioInspectorSubTab,
     isGridMode: Boolean,
     selectedEffectId: String?,
+    selectedMaskId: String? = null,
+    uploadedFonts: List<CustomFontEntry> = emptyList(),
+    isProcessingAiTask: Boolean = false,
     autoKeyframeEnabled: Boolean,
     isSoloAudition: Boolean,
     onClose: () -> Unit,
@@ -133,18 +155,42 @@ fun InspectorWorkspacePanel(
     onToggleEffectKeyframe: (String) -> Unit,
     onPrevEffectKeyframe: (String) -> Unit,
     onNextEffectKeyframe: (String) -> Unit,
+    onUpdateChromaKeyColor: (Long) -> Unit = {},
+    isPickingChromaColor: Boolean = false,
+    onToggleChromaPicker: () -> Unit = {},
+    onSelectMask: (String?) -> Unit = {},
+    onAddMask: (MaskType) -> Unit = {},
+    onUpdateMask: (ClipMask) -> Unit = {},
+    onRemoveMask: (String) -> Unit = {},
+    onToggleMaskKeyframe: (String) -> Unit = {},
+    onPrevMaskKeyframe: (String) -> Unit = {},
+    onNextMaskKeyframe: (String) -> Unit = {},
+    onMotionTrackMask: (String) -> Unit = {},
+    onUpdateShape: (ClipShapeSpec) -> Unit = {},
+    onToggleShapeKeyframe: () -> Unit = {},
+    onPrevShapeKeyframe: () -> Unit = {},
+    onNextShapeKeyframe: () -> Unit = {},
+    onEditTextCopy: () -> Unit = {},
+    onImportSrtClick: () -> Unit = {},
+    onAutoCaptionClick: () -> Unit = {},
+    onUploadCustomFontClick: () -> Unit = {},
+    onUpdateTextStyle: (
+        CaptionStylePreset?, Float?, TextAlignMode?, Boolean?, Boolean?,
+        Long?, Long?, Long?, String?, String?
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
     onUpdateTransform: (ClipTransform) -> Unit,
     onResetTransform: () -> Unit,
     onToggleKeyframeAtPlayhead: () -> Unit,
     onPrevKeyframe: () -> Unit,
     onNextKeyframe: () -> Unit,
     onUpdateVolume: (Float) -> Unit,
+    onUpdatePan: (Float) -> Unit = {},
     onToggleClipMute: () -> Unit,
     onUpdateFade: (Long, Long) -> Unit,
     onUpdateEq: (Float, Float, Float) -> Unit,
     onUpdatePitch: (Float) -> Unit,
     onCycleSpeed: () -> Unit,
-    onSetTransition: (ClipTransition?) -> Unit,
+    onSetTransition: (ClipTransition?, Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalGradenColors.current
@@ -276,43 +322,64 @@ fun InspectorWorkspacePanel(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 AudioInspectorSubTab.entries.forEach { tab ->
                     val label = when (tab) {
                         AudioInspectorSubTab.MIX -> "Mix"
-                        AudioInspectorSubTab.EQUALISER -> "Equaliser"
+                        AudioInspectorSubTab.EQUALISER -> "EQ"
                         AudioInspectorSubTab.PITCH -> "Pitch"
-                        AudioInspectorSubTab.EFFECTS -> "Effects"
+                        AudioInspectorSubTab.EFFECTS -> "FX"
                     }
                     SegmentedPill(
                         label = label,
-                        selected = audioSubTab == tab,
+                        selected = activeTab != ActiveInspectorTab.TRANSITION && audioSubTab == tab,
                         accentColor = colors.audioGreen,
-                        onClick = { onSelectAudioSubTab(tab) },
+                        onClick = {
+                            if (activeTab == ActiveInspectorTab.TRANSITION) {
+                                onSelectTab(ActiveInspectorTab.AUDIO_MIX)
+                            }
+                            onSelectAudioSubTab(tab)
+                        },
                         modifier = Modifier.weight(1f),
                         testTag = "audio_subtab_${tab.name.lowercase()}"
                     )
                 }
+                SegmentedPill(
+                    label = "Trans",
+                    selected = activeTab == ActiveInspectorTab.TRANSITION,
+                    accentColor = colors.accent,
+                    onClick = {
+                        if (activeTab != ActiveInspectorTab.TRANSITION) {
+                            onSelectTab(ActiveInspectorTab.TRANSITION)
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    testTag = "audio_subtab_transition"
+                )
             }
         } else {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                val visualTabs = listOf(
-                    ActiveInspectorTab.EFFECTS to "Effects",
-                    ActiveInspectorTab.TRANSFORM to "Transform",
-                    ActiveInspectorTab.KEYFRAMES to "Keyframes",
-                    ActiveInspectorTab.TRANSITION to "Transition"
-                )
+                val visualTabs = buildList {
+                    if (clip.shapeSpec != null) add(ActiveInspectorTab.SHAPE to "Shape")
+                    if (clip.type == MediaType.TEXT || clip.type == MediaType.CAPTION) add(ActiveInspectorTab.TEXT_STYLE to "Style")
+                    add(ActiveInspectorTab.EFFECTS to "FX")
+                    add(ActiveInspectorTab.MASKS to "Masks")
+                    add(ActiveInspectorTab.TRANSFORM to "Xform")
+                    add(ActiveInspectorTab.KEYFRAMES to "Key")
+                    add(ActiveInspectorTab.TRANSITION to "Trans")
+                }
                 visualTabs.forEach { (tab, label) ->
                     SegmentedPill(
                         label = label,
                         selected = activeTab == tab,
                         accentColor = colors.accent,
                         onClick = { onSelectTab(tab) },
-                        modifier = Modifier.weight(1f),
                         testTag = "visual_tab_${tab.name.lowercase()}"
                     )
                 }
@@ -341,10 +408,18 @@ fun InspectorWorkspacePanel(
         // Main Settings Workspace Body
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (isAudio) {
-                when (audioSubTab) {
+                if (activeTab == ActiveInspectorTab.TRANSITION) {
+                    GLTransitionInspectorPane(
+                        clip = clip,
+                        isGridMode = isGridMode,
+                        onToggleGridMode = onToggleGridMode,
+                        onSetTransition = onSetTransition
+                    )
+                } else when (audioSubTab) {
                     AudioInspectorSubTab.MIX -> AudioMixPane(
                         clip = clip,
                         onUpdateVolume = onUpdateVolume,
+                        onUpdatePan = onUpdatePan,
                         onToggleMute = onToggleClipMute,
                         onUpdateFade = onUpdateFade,
                         onCycleSpeed = onCycleSpeed
@@ -395,6 +470,40 @@ fun InspectorWorkspacePanel(
                 }
             } else {
                 when (activeTab) {
+                    ActiveInspectorTab.MASKS -> MaskInspectorPane(
+                        clip = clip,
+                        playheadMs = playheadMs,
+                        selectedMaskId = selectedMaskId,
+                        autoKeyframeEnabled = autoKeyframeEnabled,
+                        isProcessingAiTask = isProcessingAiTask,
+                        onSelectMask = onSelectMask,
+                        onAddMask = onAddMask,
+                        onUpdateMask = onUpdateMask,
+                        onRemoveMask = onRemoveMask,
+                        onToggleMaskKeyframe = onToggleMaskKeyframe,
+                        onPrevMaskKeyframe = onPrevMaskKeyframe,
+                        onNextMaskKeyframe = onNextMaskKeyframe,
+                        onMotionTrackMask = onMotionTrackMask
+                    )
+                    ActiveInspectorTab.SHAPE -> ShapeInspectorPane(
+                        clip = clip,
+                        playheadMs = playheadMs,
+                        autoKeyframeEnabled = autoKeyframeEnabled,
+                        onUpdateShape = onUpdateShape,
+                        onToggleShapeKeyframe = onToggleShapeKeyframe,
+                        onPrevShapeKeyframe = onPrevShapeKeyframe,
+                        onNextShapeKeyframe = onNextShapeKeyframe
+                    )
+                    ActiveInspectorTab.TEXT_STYLE -> TextStyleInspectorPane(
+                        clip = clip,
+                        uploadedFonts = uploadedFonts,
+                        isProcessingAiTask = isProcessingAiTask,
+                        onEditTextClick = onEditTextCopy,
+                        onImportSrtClick = onImportSrtClick,
+                        onRunAutoCaptionsClick = onAutoCaptionClick,
+                        onUploadCustomFontClick = onUploadCustomFontClick,
+                        onUpdateTextStyle = onUpdateTextStyle
+                    )
                     ActiveInspectorTab.TRANSFORM -> TransformInspectorPane(
                         clip = clip,
                         playheadMs = playheadMs,
@@ -419,6 +528,8 @@ fun InspectorWorkspacePanel(
                     )
                     ActiveInspectorTab.TRANSITION -> GLTransitionInspectorPane(
                         clip = clip,
+                        isGridMode = isGridMode,
+                        onToggleGridMode = onToggleGridMode,
                         onSetTransition = onSetTransition
                     )
                     else -> {
@@ -441,7 +552,10 @@ fun InspectorWorkspacePanel(
                                 onUpdateRange = { s, e -> onUpdateEffectRange(selectedEffect.id, s, e) },
                                 onToggleKeyframe = { onToggleEffectKeyframe(selectedEffect.id) },
                                 onPrevKeyframe = { onPrevEffectKeyframe(selectedEffect.id) },
-                                onNextKeyframe = { onNextEffectKeyframe(selectedEffect.id) }
+                                onNextKeyframe = { onNextEffectKeyframe(selectedEffect.id) },
+                                onUpdateChromaKeyColor = onUpdateChromaKeyColor,
+                                isPickingChromaColor = isPickingChromaColor,
+                                onToggleChromaPicker = onToggleChromaPicker
                             )
                         } else {
                             EffectsCatalogPane(
@@ -685,7 +799,10 @@ private fun EffectDetailPane(
     onUpdateRange: (Long, Long) -> Unit,
     onToggleKeyframe: () -> Unit,
     onPrevKeyframe: () -> Unit,
-    onNextKeyframe: () -> Unit
+    onNextKeyframe: () -> Unit,
+    onUpdateChromaKeyColor: (Long) -> Unit = {},
+    isPickingChromaColor: Boolean = false,
+    onToggleChromaPicker: () -> Unit = {}
 ) {
     val colors = LocalGradenColors.current
     val badgeColor = effectBadgeColor(effect.type)
@@ -848,6 +965,80 @@ private fun EffectDetailPane(
             }
         }
 
+        if (effect.type == EffectType.CHROMA_KEY) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Screen Key Color", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(Color(clip.chromaKeyColorHex))
+                                .border(1.4.dp, Color.White, CircleShape)
+                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isPickingChromaColor) colors.accent else colors.card)
+                                .border(
+                                    0.8.dp,
+                                    if (isPickingChromaColor) colors.accent else colors.border,
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .clickable(onClick = onToggleChromaPicker)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("chromakey_eyedropper_button"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Colorize,
+                                contentDescription = "Pick color from preview",
+                                tint = if (isPickingChromaColor) MaterialTheme.colorScheme.onPrimary else colors.accent,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = if (isPickingChromaColor) "Tap Preview" else "Pick Color",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isPickingChromaColor) MaterialTheme.colorScheme.onPrimary else colors.textPrimary
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        0xFF00D64BL,
+                        0xFF0066FFL,
+                        0xFF06B6D4L,
+                        0xFFEC4899L,
+                        0xFF101010L
+                    ).forEach { hex ->
+                        val isSel = clip.chromaKeyColorHex == hex
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(Color(hex))
+                                .border(if (isSel) 2.dp else 0.7.dp, if (isSel) Color.White else colors.border, CircleShape)
+                                .clickable { onUpdateChromaKeyColor(hex) }
+                                .testTag("chromakey_color_${hex.toString(16)}")
+                        )
+                    }
+                }
+            }
+        }
+
         // All Effect Parameters have inline [ < ◆ > ] Keyframe controls matching Opacity bar
         KeyframeableSliderRow(
             label = effect.type.param1Label,
@@ -988,6 +1179,7 @@ private fun EffectResponseCurveCanvas(
 private fun AudioMixPane(
     clip: TimelineClip,
     onUpdateVolume: (Float) -> Unit,
+    onUpdatePan: (Float) -> Unit,
     onToggleMute: () -> Unit,
     onUpdateFade: (Long, Long) -> Unit,
     onCycleSpeed: () -> Unit
@@ -1053,13 +1245,50 @@ private fun AudioMixPane(
         }
 
         LabeledSliderRow(
-            label = "Master Volume",
+            label = "Clip Volume",
             valueText = "${(clip.volume * 100).toInt()}%",
             value = clip.volume,
             valueRange = 0f..2f,
             onValueChange = onUpdateVolume,
             accentColor = colors.audioGreen
         )
+
+        val panPct = (clip.pan * 100).toInt()
+        val panLabel = when {
+            panPct < -3 -> "${-panPct}% L"
+            panPct > 3 -> "${panPct}% R"
+            else -> "Center"
+        }
+        LabeledSliderRow(
+            label = "Stereo Pan",
+            valueText = panLabel,
+            value = clip.pan,
+            valueRange = -1f..1f,
+            onValueChange = onUpdatePan,
+            accentColor = colors.audioGreen
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(-1f to "Hard L", -0.45f to "Left", 0f to "Center", 0.45f to "Right", 1f to "Hard R").forEach { (pVal, lbl) ->
+                val active = kotlin.math.abs(clip.pan - pVal) < 0.08f
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (active) colors.audioGreenContainer else colors.card)
+                        .border(0.7.dp, if (active) colors.audioGreen else colors.borderSubtle, RoundedCornerShape(8.dp))
+                        .clickable { onUpdatePan(pVal) }
+                        .padding(vertical = 5.dp)
+                        .testTag("clip_pan_preset_${lbl.lowercase().replace(" ", "_")}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(lbl, style = MaterialTheme.typography.labelSmall, color = if (active) colors.audioGreen else colors.textPrimary)
+                }
+            }
+        }
+
         val maxFade = (clip.durationMs / 2L).coerceAtLeast(500L).toFloat()
         LabeledSliderRow(
             label = "Fade In",
@@ -1517,43 +1746,94 @@ private fun KeyframeInspectorPane(
 @Composable
 private fun GLTransitionInspectorPane(
     clip: TimelineClip,
-    onSetTransition: (ClipTransition?) -> Unit
+    isGridMode: Boolean = true,
+    onToggleGridMode: () -> Unit = {},
+    onSetTransition: (ClipTransition?, Boolean) -> Unit
 ) {
     val colors = LocalGradenColors.current
-    val current = clip.transitionIn ?: ClipTransition(type = GLTransitionType.NONE)
+    val isAudio = clip.type == MediaType.AUDIO
+    var isOutMode by remember(clip.id) { mutableStateOf(false) }
+    val activeSlot = if (isOutMode) clip.transitionOut else clip.transitionIn
+    val defaultAudioType = if (isAudio) AudioTransitionType.NONE else AudioTransitionType.CROSSFADE
+    val current = activeSlot ?: ClipTransition(type = GLTransitionType.NONE, audioType = defaultAudioType)
+    val slotConfigured = if (isAudio) current.audioType != AudioTransitionType.NONE else current.type != GLTransitionType.NONE || current.audioType != AudioTransitionType.NONE
 
     Column(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        // Header + In / Out Transition Slot Switcher + Grid/List Mode Toggle
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = "GL-Transitions · ${current.type.displayName}",
-                style = MaterialTheme.typography.labelLarge,
-                color = colors.accent
-            )
-            Text(
-                text = current.type.shaderName,
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.textMuted
-            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.width(124.dp)
+            ) {
+                SegmentedPill(
+                    label = if (clip.transitionIn != null) "In •" else "In",
+                    selected = !isOutMode,
+                    accentColor = if (isAudio) colors.audioGreen else colors.accent,
+                    onClick = { isOutMode = false },
+                    modifier = Modifier.weight(1f),
+                    testTag = "transition_mode_in"
+                )
+                SegmentedPill(
+                    label = if (clip.transitionOut != null) "Out •" else "Out",
+                    selected = isOutMode,
+                    accentColor = if (isAudio) colors.audioGreen else colors.accent,
+                    onClick = { isOutMode = true },
+                    modifier = Modifier.weight(1f),
+                    testTag = "transition_mode_out"
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = if (isAudio) {
+                        "Audio ${if (isOutMode) "Out" else "In"} · ${current.audioType.displayName}"
+                    } else {
+                        "${if (isOutMode) "Out" else "In"} · ${current.type.displayName}"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isAudio) colors.audioGreen else colors.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.panel)
+                        .border(0.6.dp, colors.border, RoundedCornerShape(8.dp))
+                        .clickable(onClick = onToggleGridMode)
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                        .testTag("transition_view_mode_toggle")
+                ) {
+                    Icon(
+                        imageVector = if (isGridMode) Icons.AutoMirrored.Rounded.List else Icons.Rounded.GridView,
+                        contentDescription = if (isGridMode) "Switch to List view" else "Switch to Grid view",
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
         }
 
-        if (current.type != GLTransitionType.NONE) {
+        if (slotConfigured) {
             val maxTrMs = (clip.durationMs / 2L).coerceAtLeast(400L).toFloat()
             LabeledSliderRow(
                 label = "Duration",
                 valueText = formatDurationShort(current.durationMs),
                 value = current.durationMs.toFloat().coerceIn(200f, maxTrMs),
                 valueRange = 200f..maxTrMs,
-                onValueChange = { ms -> onSetTransition(current.copy(durationMs = ms.toLong())) },
-                accentColor = colors.accent
+                onValueChange = { ms -> onSetTransition(current.copy(durationMs = ms.toLong()), isOutMode) },
+                accentColor = if (isAudio) colors.audioGreen else colors.accent
             )
-            if (current.type == GLTransitionType.DIRECTIONAL_WIPE) {
+            if (!isAudio && current.type == GLTransitionType.DIRECTIONAL_WIPE) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(0f to "Right", 90f to "Down", 180f to "Left", -90f to "Up").forEach { (ang, lbl) ->
                         val active = kotlin.math.abs(current.angleDeg - ang) < 1f
@@ -1563,7 +1843,7 @@ private fun GLTransitionInspectorPane(
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (active) colors.accentContainer else colors.card)
                                 .border(0.6.dp, if (active) colors.accent else colors.border, RoundedCornerShape(8.dp))
-                                .clickable { onSetTransition(current.copy(angleDeg = ang)) }
+                                .clickable { onSetTransition(current.copy(angleDeg = ang), isOutMode) }
                                 .padding(vertical = 5.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -1574,68 +1854,348 @@ private fun GLTransitionInspectorPane(
             }
         }
 
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 104.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(bottom = 8.dp),
-            modifier = Modifier.weight(1f)
-        ) {
-            items(GLTransitionType.entries, key = { it.name }) { trType ->
-                val selected = current.type == trType
-                Column(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (selected) colors.accentContainer else colors.panel)
-                        .border(
-                            width = if (selected) 1.3.dp else 0.6.dp,
-                            color = if (selected) colors.accent else colors.borderSubtle,
-                            shape = RoundedCornerShape(12.dp)
-                        )
-                        .clickable {
-                            if (trType == GLTransitionType.NONE) {
-                                onSetTransition(null)
-                            } else {
-                                onSetTransition(
-                                    current.copy(
-                                        type = trType,
-                                        durationMs = current.durationMs.coerceIn(250L, (clip.durationMs / 2).coerceAtLeast(300L))
+        if (isAudio) {
+            // Audio Transitions in full dark Studio Grid or List cards matching Visual Transitions
+            if (isGridMode) {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 112.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    items(AudioTransitionType.entries, key = { it.name }) { aType ->
+                        val sel = current.audioType == aType
+                        val cardTint = audioTransitionColor(aType)
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (sel) colors.audioGreenContainer else colors.panel)
+                                .border(
+                                    width = if (sel) 1.3.dp else 0.6.dp,
+                                    color = if (sel) colors.audioGreen else colors.borderSubtle,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                .clickable {
+                                    if (aType == AudioTransitionType.NONE) {
+                                        onSetTransition(null, isOutMode)
+                                    } else {
+                                        onSetTransition(
+                                            current.copy(
+                                                audioType = aType,
+                                                durationMs = current.durationMs.coerceIn(250L, (clip.durationMs / 2).coerceAtLeast(300L))
+                                            ),
+                                            isOutMode
+                                        )
+                                    }
+                                }
+                                .padding(10.dp)
+                                .testTag("audio_transition_${aType.name.lowercase()}"),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(cardTint.copy(alpha = 0.18f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = audioTransitionIcon(aType),
+                                        contentDescription = aType.displayName,
+                                        tint = if (sel) colors.audioGreen else cardTint,
+                                        modifier = Modifier.size(16.dp)
                                     )
+                                }
+                                Text(
+                                    text = if (isOutMode) "OUT" else "IN",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (sel) colors.audioGreen else colors.textMuted
                                 )
                             }
+                            Text(
+                                text = aType.displayName,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (sel) colors.audioGreen else colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = aType.description,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textMuted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        .padding(10.dp)
-                        .testTag("gl_transition_${trType.shaderName}"),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    }
+                }
+            } else {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 8.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    items(AudioTransitionType.entries, key = { it.name }) { aType ->
+                        val sel = current.audioType == aType
+                        val cardTint = audioTransitionColor(aType)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (sel) colors.audioGreenContainer else colors.panel)
+                                .border(
+                                    width = if (sel) 1.3.dp else 0.6.dp,
+                                    color = if (sel) colors.audioGreen else colors.borderSubtle,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                .clickable {
+                                    if (aType == AudioTransitionType.NONE) {
+                                        onSetTransition(null, isOutMode)
+                                    } else {
+                                        onSetTransition(
+                                            current.copy(
+                                                audioType = aType,
+                                                durationMs = current.durationMs.coerceIn(250L, (clip.durationMs / 2).coerceAtLeast(300L))
+                                            ),
+                                            isOutMode
+                                        )
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .testTag("audio_transition_${aType.name.lowercase()}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(cardTint.copy(alpha = 0.18f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = audioTransitionIcon(aType),
+                                    contentDescription = aType.displayName,
+                                    tint = if (sel) colors.audioGreen else cardTint,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = aType.displayName,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (sel) colors.audioGreen else colors.textPrimary,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = aType.description,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = if (sel) "Active" else "Apply",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (sel) colors.audioGreen else colors.textMuted
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            // Audio Curve quick chips on Video clips + GL Visual Transitions Grid/List
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                AudioTransitionType.entries.forEach { aType ->
+                    val sel = current.audioType == aType
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (sel) colors.audioGreenContainer else colors.card)
+                            .border(
+                                width = if (sel) 1.2.dp else 0.6.dp,
+                                color = if (sel) colors.audioGreen else colors.borderSubtle,
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .clickable {
+                                onSetTransition(
+                                    current.copy(
+                                        audioType = aType,
+                                        durationMs = current.durationMs.coerceIn(250L, (clip.durationMs / 2).coerceAtLeast(300L))
+                                    ),
+                                    isOutMode
+                                )
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .testTag("audio_transition_${aType.name.lowercase()}")
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CompareArrows,
-                            contentDescription = trType.displayName,
-                            tint = if (selected) colors.accent else colors.clipBlue,
-                            modifier = Modifier.size(17.dp)
-                        )
                         Text(
-                            text = trType.category,
+                            text = aType.displayName,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (selected) colors.accent else colors.textMuted
+                            color = if (sel) colors.audioGreen else colors.textPrimary
                         )
                     }
-                    Text(
-                        text = trType.displayName,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (selected) colors.accent else colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                }
+            }
+
+            if (isGridMode) {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 104.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    items(GLTransitionType.entries, key = { it.name }) { trType ->
+                        val selected = current.type == trType
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (selected) colors.accentContainer else colors.panel)
+                                .border(
+                                    width = if (selected) 1.3.dp else 0.6.dp,
+                                    color = if (selected) colors.accent else colors.borderSubtle,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                .clickable {
+                                    if (trType == GLTransitionType.NONE && current.audioType == AudioTransitionType.NONE) {
+                                        onSetTransition(null, isOutMode)
+                                    } else {
+                                        onSetTransition(
+                                            current.copy(
+                                                type = trType,
+                                                durationMs = current.durationMs.coerceIn(250L, (clip.durationMs / 2).coerceAtLeast(300L))
+                                            ),
+                                            isOutMode
+                                        )
+                                    }
+                                }
+                                .padding(10.dp)
+                                .testTag("gl_transition_${trType.shaderName}"),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CompareArrows,
+                                    contentDescription = trType.displayName,
+                                    tint = if (selected) colors.accent else colors.clipBlue,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Text(
+                                    text = trType.category,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) colors.accent else colors.textMuted
+                                )
+                            }
+                            Text(
+                                text = trType.displayName,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (selected) colors.accent else colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    items(GLTransitionType.entries, key = { it.name }) { trType ->
+                        val selected = current.type == trType
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (selected) colors.accentContainer else colors.panel)
+                                .border(
+                                    width = if (selected) 1.3.dp else 0.6.dp,
+                                    color = if (selected) colors.accent else colors.borderSubtle,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                .clickable {
+                                    if (trType == GLTransitionType.NONE && current.audioType == AudioTransitionType.NONE) {
+                                        onSetTransition(null, isOutMode)
+                                    } else {
+                                        onSetTransition(
+                                            current.copy(
+                                                type = trType,
+                                                durationMs = current.durationMs.coerceIn(250L, (clip.durationMs / 2).coerceAtLeast(300L))
+                                            ),
+                                            isOutMode
+                                        )
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .testTag("gl_transition_${trType.shaderName}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CompareArrows,
+                                    contentDescription = trType.displayName,
+                                    tint = if (selected) colors.accent else colors.clipBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = trType.displayName,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (selected) colors.accent else colors.textPrimary
+                                )
+                            }
+                            Text(
+                                text = trType.category,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) colors.accent else colors.textMuted
+                            )
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+private fun audioTransitionIcon(type: AudioTransitionType): ImageVector = when (type) {
+    AudioTransitionType.NONE -> Icons.AutoMirrored.Rounded.VolumeOff
+    AudioTransitionType.CROSSFADE -> Icons.Rounded.CompareArrows
+    AudioTransitionType.EQUAL_POWER -> Icons.Rounded.GraphicEq
+    AudioTransitionType.EXP_FADE -> Icons.AutoMirrored.Rounded.VolumeUp
+    AudioTransitionType.TAPE_STOP -> Icons.Rounded.Speed
+    AudioTransitionType.FILTER_SWEEP -> Icons.Rounded.Waves
+    AudioTransitionType.ECHO_OUT -> Icons.Rounded.AutoAwesome
+}
+
+private fun audioTransitionColor(type: AudioTransitionType): Color = when (type) {
+    AudioTransitionType.NONE -> Color(0xFF94A3B8)
+    AudioTransitionType.CROSSFADE -> Color(0xFF22C55E)
+    AudioTransitionType.EQUAL_POWER -> Color(0xFF38BDF8)
+    AudioTransitionType.EXP_FADE -> Color(0xFF10B981)
+    AudioTransitionType.TAPE_STOP -> Color(0xFFF59E0B)
+    AudioTransitionType.FILTER_SWEEP -> Color(0xFF8B5CF6)
+    AudioTransitionType.ECHO_OUT -> Color(0xFFEC4899)
 }
 
 @Composable
@@ -1990,7 +2550,15 @@ private fun effectIcon(type: EffectType): ImageVector = when (type) {
     EffectType.CHROMATIC -> Icons.Rounded.Camera
     EffectType.ZOOM_DRIFT -> Icons.Rounded.ZoomIn
     EffectType.SHARPEN -> Icons.Rounded.AutoFixHigh
+    EffectType.CHROMA_KEY -> Icons.Rounded.Colorize
+    EffectType.GLITCH_VHS -> Icons.Rounded.Tv
+    EffectType.RADIAL_BLUR -> Icons.Rounded.BlurCircular
+    EffectType.PIXELATE -> Icons.Rounded.GridOn
+    EffectType.MIRROR_FLIP -> Icons.Rounded.Flip
+    EffectType.POSTERIZE -> Icons.Rounded.Contrast
+    EffectType.EQ_PARAMETRIC -> Icons.Rounded.Equalizer
     EffectType.NOISE_REDUCTION -> Icons.Rounded.NoiseControlOff
+    EffectType.NOISE_GATE -> Icons.Rounded.NoiseControlOff
     EffectType.VOICE_ISOLATION -> Icons.Rounded.RecordVoiceOver
     EffectType.REMOVE_SILENCE -> Icons.Rounded.GraphicEq
     EffectType.COMPRESSOR -> Icons.Rounded.Compress
@@ -1999,28 +2567,36 @@ private fun effectIcon(type: EffectType): ImageVector = when (type) {
     EffectType.AUTO_DUCK -> Icons.Rounded.SurroundSound
     EffectType.AUDIO_REVERB -> Icons.Rounded.AutoAwesome
     EffectType.AUDIO_ECHO -> Icons.Rounded.GraphicEq
+    EffectType.CHORUS -> Icons.Rounded.Waves
+    EffectType.FLANGER -> Icons.Rounded.Waves
+    EffectType.PHASER -> Icons.Rounded.Waves
+    EffectType.SATURATION -> Icons.Rounded.Flare
+    EffectType.STEREO_WIDENER -> Icons.Rounded.SurroundSound
+    EffectType.TRANSIENT_SHAPER -> Icons.Rounded.Compress
+    EffectType.PITCH_SHIFTER -> Icons.Rounded.Tune
     EffectType.AUDIO_FADE -> Icons.Rounded.OpenWith
 }
 
 private fun effectBadgeColor(type: EffectType): Color = when (type) {
-    EffectType.NOISE_REDUCTION, EffectType.VOICE_ISOLATION -> Color(0xFF06B6D4)
-    EffectType.COMPRESSOR, EffectType.LIMITER -> Color(0xFF8B5CF6)
-    EffectType.AUDIO_REVERB, EffectType.AUDIO_ECHO -> Color(0xFF3B82F6)
-    EffectType.AUTO_DUCK, EffectType.DE_ESS -> Color(0xFF22C55E)
+    EffectType.NOISE_REDUCTION, EffectType.VOICE_ISOLATION, EffectType.NOISE_GATE -> Color(0xFF06B6D4)
+    EffectType.COMPRESSOR, EffectType.LIMITER, EffectType.TRANSIENT_SHAPER -> Color(0xFF8B5CF6)
+    EffectType.AUDIO_REVERB, EffectType.AUDIO_ECHO, EffectType.CHORUS -> Color(0xFF3B82F6)
+    EffectType.FLANGER, EffectType.PHASER, EffectType.STEREO_WIDENER -> Color(0xFF0EA5E9)
+    EffectType.EQ_PARAMETRIC, EffectType.AUTO_DUCK, EffectType.DE_ESS -> Color(0xFF22C55E)
+    EffectType.SATURATION, EffectType.PITCH_SHIFTER -> Color(0xFFF97316)
     EffectType.REMOVE_SILENCE, EffectType.AUDIO_FADE -> Color(0xFF10B981)
-    EffectType.CINEMA_DOF, EffectType.DRIFT_BLUR -> Color(0xFFFF9100)
+    EffectType.CINEMA_DOF, EffectType.DRIFT_BLUR, EffectType.RADIAL_BLUR -> Color(0xFFFF9100)
     EffectType.GLOW, EffectType.VIGNETTE -> Color(0xFFF59E0B)
-    EffectType.CHROMATIC, EffectType.SHARPEN -> Color(0xFFEC4899)
-    EffectType.FILM_GRAIN, EffectType.ZOOM_DRIFT -> Color(0xFF6366F1)
+    EffectType.CHROMATIC, EffectType.SHARPEN, EffectType.GLITCH_VHS -> Color(0xFFEC4899)
+    EffectType.FILM_GRAIN, EffectType.ZOOM_DRIFT, EffectType.MIRROR_FLIP -> Color(0xFF6366F1)
+    EffectType.CHROMA_KEY -> Color(0xFF22C55E)
+    EffectType.PIXELATE, EffectType.POSTERIZE -> Color(0xFF14B8A6)
 }
 
 private fun presetsForEffect(type: EffectType): List<EffectPreset> = if (type.isAudioEffect) {
-    listOf(
-        EffectPreset("Gentle", 0.35f, 0.30f, 0.40f),
-        EffectPreset("Voice", 0.58f, 0.55f, 0.45f),
-        EffectPreset("Punchy", 0.78f, 0.72f, 0.30f),
-        EffectPreset("Broadcast", 0.85f, 0.80f, 0.50f)
-    )
+    DspAudioEngine.presetsForEffect(type).map { (name, vals) ->
+        EffectPreset(name, vals.first, vals.second, vals.third)
+    }
 } else {
     listOf(
         EffectPreset("Subtle", 0.30f, 0.40f, 0.30f),

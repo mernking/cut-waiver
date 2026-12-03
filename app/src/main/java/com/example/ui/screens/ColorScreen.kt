@@ -389,7 +389,6 @@ fun ColorScreen(
                             onAddMediaClick = {},
                             onAddTextClick = {},
                             onAddCaptionClick = {},
-                            onAddGraphicsClick = {},
                             onImportAudioClick = {},
                             onEditTextClick = {},
                             onSplitClick = {},

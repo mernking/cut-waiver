@@ -36,7 +36,7 @@ object AudioWaveformExtractor {
     suspend fun extractPeaks(
         uriString: String,
         durationMsHint: Long = 5000L,
-        bucketsPerSec: Int = 28
+        bucketsPerSec: Int = 72
     ): List<Float> = withContext(Dispatchers.IO) {
         if (uriString.isBlank()) return@withContext emptyList()
         val path = Uri.parse(uriString).path ?: return@withContext emptyList()
@@ -47,7 +47,7 @@ object AudioWaveformExtractor {
 
         val targetBuckets = ((durationMsHint.coerceAtLeast(500L) / 1000.0) * bucketsPerSec)
             .roundToInt()
-            .coerceIn(48, 420)
+            .coerceIn(96, 1440)
 
         val peaks = if (file.extension.equals("wav", ignoreCase = true)) {
             extractFromWavFile(file, targetBuckets)
@@ -62,9 +62,9 @@ object AudioWaveformExtractor {
     }
 
     /**
-     * Direct RIFF/WAV PCM parser: reads chunks sequentially in constant memory (~1-2ms).
+     * Direct RIFF/WAV PCM parser: reads all frames sequentially across all channels in O(1) memory.
      */
-    fun extractFromWavFile(file: File, targetBuckets: Int = 140): List<Float> {
+    fun extractFromWavFile(file: File, targetBuckets: Int = 240): List<Float> {
         return runCatching {
             FileInputStream(file).use { fis ->
                 val header = ByteArray(12)
@@ -104,8 +104,9 @@ object AudioWaveformExtractor {
                 if (dataBytesRemaining <= 0L || bitsPerSample != 16) return emptyList()
                 val frameBytes = channels * 2
                 val totalFrames = (dataBytesRemaining / frameBytes).coerceAtLeast(1L)
-                val bucketCount = targetBuckets.coerceIn(24, 480)
+                val bucketCount = targetBuckets.coerceIn(8, 960)
                 val sumSq = DoubleArray(bucketCount)
+                val peakBuf = FloatArray(bucketCount)
                 val counts = IntArray(bucketCount)
 
                 val buffer = ByteArray(16 * 1024)
@@ -121,6 +122,7 @@ object AudioWaveformExtractor {
                     val usable = (read / frameBytes) * frameBytes
                     var pos = 0
                     while (pos + frameBytes <= usable) {
+                        var monoAbsMax = 0f
                         var monoSum = 0.0
                         for (ch in 0 until channels) {
                             val idx = pos + ch * 2
@@ -128,19 +130,22 @@ object AudioWaveformExtractor {
                             val hi = buffer[idx + 1].toInt()
                             val sample = ((hi shl 8) or lo).toShort().toDouble() / 32768.0
                             monoSum += sample
+                            val a = abs(sample.toFloat())
+                            if (a > monoAbsMax) monoAbsMax = a
                         }
                         val mono = monoSum / channels
                         val bucket = ((frameCursor * bucketCount) / totalFrames)
                             .toInt()
                             .coerceIn(0, bucketCount - 1)
                         sumSq[bucket] += mono * mono
+                        if (monoAbsMax > peakBuf[bucket]) peakBuf[bucket] = monoAbsMax
                         counts[bucket]++
                         frameCursor++
                         pos += frameBytes
                     }
                 }
 
-                normalizeRmsBuckets(sumSq, counts)
+                normalizeAmplitudeBuckets(sumSq, peakBuf, counts)
             }
         }.getOrElse { emptyList() }
     }
@@ -178,14 +183,18 @@ object AudioWaveformExtractor {
             var channelCount = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                 format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
             } else 2
+            var sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                format.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+            } else 44100
             var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
 
             codec = MediaCodec.createDecoderByType(mime)
             codec.configure(format, null, null, 0)
             codec.start()
 
-            val bucketCount = targetBuckets.coerceIn(24, 480)
+            val bucketCount = targetBuckets.coerceIn(8, 960)
             val sumSq = DoubleArray(bucketCount)
+            val peakBuf = FloatArray(bucketCount)
             val counts = IntArray(bucketCount)
             val info = MediaCodec.BufferInfo()
             var isInputDone = false
@@ -215,6 +224,9 @@ object AudioWaveformExtractor {
                     if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                         channelCount = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
                     }
+                    if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                        sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+                    }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
                         pcmEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
                     }
@@ -223,10 +235,18 @@ object AudioWaveformExtractor {
                     if (outBuf != null && info.size > 0) {
                         outBuf.position(info.offset)
                         outBuf.limit(info.offset + info.size)
-                        val bucket = ((info.presentationTimeUs.coerceAtLeast(0L) * bucketCount) / durationUs)
-                            .toInt()
-                            .coerceIn(0, bucketCount - 1)
-                        accumulatePcmBuffer(outBuf, info.size, channelCount, pcmEncoding, bucket, sumSq, counts)
+                        accumulatePcmBuffer(
+                            buf = outBuf,
+                            size = info.size,
+                            channels = channelCount,
+                            sampleRate = sampleRate,
+                            pcmEncoding = pcmEncoding,
+                            basePtsUs = info.presentationTimeUs.coerceAtLeast(0L),
+                            durationUs = durationUs,
+                            sumSq = sumSq,
+                            peakBuf = peakBuf,
+                            counts = counts
+                        )
                     }
                     codec.releaseOutputBuffer(outIdx, false)
                     if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
@@ -234,7 +254,7 @@ object AudioWaveformExtractor {
                     }
                 }
             }
-            normalizeRmsBuckets(sumSq, counts)
+            normalizeAmplitudeBuckets(sumSq, peakBuf, counts)
         } catch (_: Throwable) {
             emptyList()
         } finally {
@@ -248,53 +268,97 @@ object AudioWaveformExtractor {
         buf: ByteBuffer,
         size: Int,
         channels: Int,
+        sampleRate: Int,
         pcmEncoding: Int,
-        bucket: Int,
+        basePtsUs: Long,
+        durationUs: Long,
         sumSq: DoubleArray,
+        peakBuf: FloatArray,
         counts: IntArray
     ) {
         buf.order(ByteOrder.LITTLE_ENDIAN)
+        val bucketCount = sumSq.size
+        val basePos = buf.position()
         if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
             val floats = size / 4
-            val step = max(1, channels * 2)
             var i = 0
+            var frameIdx = 0L
             while (i + channels <= floats) {
-                val sample = buf.getFloat(buf.position() + i * 4).toDouble().coerceIn(-1.0, 1.0)
-                sumSq[bucket] += sample * sample
+                var monoSum = 0.0
+                var peak = 0f
+                for (ch in 0 until channels) {
+                    val sample = buf.getFloat(basePos + (i + ch) * 4).toDouble().coerceIn(-1.0, 1.0)
+                    monoSum += sample
+                    val a = abs(sample.toFloat())
+                    if (a > peak) peak = a
+                }
+                val mono = monoSum / channels
+                val framePtsUs = basePtsUs + (frameIdx * 1_000_000L) / sampleRate
+                val bucket = ((framePtsUs * bucketCount) / durationUs).toInt().coerceIn(0, bucketCount - 1)
+                sumSq[bucket] += mono * mono
+                if (peak > peakBuf[bucket]) peakBuf[bucket] = peak
                 counts[bucket]++
-                i += step
+                frameIdx++
+                i += channels
             }
         } else {
             val shorts = size / 2
-            val step = max(1, channels * 2)
             var i = 0
+            var frameIdx = 0L
             while (i + channels <= shorts) {
-                val s = buf.getShort(buf.position() + i * 2).toDouble() / 32768.0
-                sumSq[bucket] += s * s
+                var monoSum = 0.0
+                var peak = 0f
+                for (ch in 0 until channels) {
+                    val sample = buf.getShort(basePos + (i + ch) * 2).toDouble() / 32768.0
+                    monoSum += sample
+                    val a = abs(sample.toFloat())
+                    if (a > peak) peak = a
+                }
+                val mono = monoSum / channels
+                val framePtsUs = basePtsUs + (frameIdx * 1_000_000L) / sampleRate
+                val bucket = ((framePtsUs * bucketCount) / durationUs).toInt().coerceIn(0, bucketCount - 1)
+                sumSq[bucket] += mono * mono
+                if (peak > peakBuf[bucket]) peakBuf[bucket] = peak
                 counts[bucket]++
-                i += step
+                frameIdx++
+                i += channels
             }
-        }
-    }
-
-    private fun normalizeRmsBuckets(sumSq: DoubleArray, counts: IntArray): List<Float> {
-        val raw = FloatArray(sumSq.size)
-        var maxRms = 0.0001f
-        for (i in sumSq.indices) {
-            val rms = if (counts[i] > 0) sqrt(sumSq[i] / counts[i]).toFloat() else 0f
-            raw[i] = rms
-            if (rms > maxRms) maxRms = rms
-        }
-        return raw.map { v ->
-            val norm = (v / maxRms).coerceIn(0f, 1f)
-            // Gentle perceptual curve so soft passages remain clearly legible
-            sqrt(norm.toDouble()).toFloat().coerceIn(0.06f, 1f)
         }
     }
 
     /**
-     * Slices a clip's source waveform according to [trimStartMs], [durationMs], [speed], and [sourceDurationMs]
-     * so trimmed/split audio clips render the exact visual section of their audio wave.
+     * Combines transient peak + RMS energy per bucket and preserves true zero for silent buckets.
+     */
+    fun normalizeAmplitudeBuckets(
+        sumSq: DoubleArray,
+        peakBuf: FloatArray,
+        counts: IntArray
+    ): List<Float> {
+        val raw = FloatArray(sumSq.size)
+        var maxScore = 0.0001f
+        for (i in sumSq.indices) {
+            if (counts[i] <= 0) {
+                raw[i] = 0f
+                continue
+            }
+            val rms = sqrt(sumSq[i] / counts[i]).toFloat()
+            val peak = peakBuf.getOrElse(i) { rms }
+            val score = (peak * 0.65f + rms * 0.35f).coerceIn(0f, 1f)
+            raw[i] = score
+            if (score > maxScore) maxScore = score
+        }
+        return raw.map { v ->
+            if (v <= 0.0005f) 0f
+            else {
+                val norm = (v / maxScore).coerceIn(0f, 1f)
+                sqrt(norm.toDouble()).toFloat().coerceIn(0f, 1f)
+            }
+        }
+    }
+
+    /**
+     * Slices a clip's source waveform according to [trimStartMs], [clipDurationMs], [speed], and [sourceDurationMs]
+     * so trimmed/split audio clips render the exact visual section of their audio wave while preserving silence.
      */
     fun sliceWaveformForClip(
         sourcePeaks: List<Float>,
@@ -304,14 +368,11 @@ object AudioWaveformExtractor {
         sourceDurationMs: Long,
         targetBars: Int
     ): List<Float> {
-        if (targetBars <= 0) return emptyList()
-        if (sourcePeaks.isEmpty()) {
-            return emptyList()
-        }
+        if (targetBars <= 0 || sourcePeaks.isEmpty()) return emptyList()
         val safeSourceDur = sourceDurationMs.coerceAtLeast(1L).toFloat()
-        val startFrac = (trimStartMs.toFloat() / safeSourceDur).coerceIn(0f, 0.98f)
-        val spanSourceMs = (clipDurationMs.toFloat() * speed.coerceIn(0.25f, 3f)).coerceAtLeast(50f)
-        val endFrac = ((trimStartMs + spanSourceMs) / safeSourceDur).coerceIn(startFrac + 0.01f, 1f)
+        val startFrac = (trimStartMs.toFloat() / safeSourceDur).coerceIn(0f, 0.99f)
+        val spanSourceMs = (clipDurationMs.toFloat() * speed.coerceIn(0.25f, 3f)).coerceAtLeast(40f)
+        val endFrac = ((trimStartMs + spanSourceMs) / safeSourceDur).coerceIn(startFrac + 0.005f, 1f)
 
         val n = sourcePeaks.size
         val startIdx = startFrac * (n - 1)
@@ -325,7 +386,7 @@ object AudioWaveformExtractor {
             val i1 = (i0 + 1).coerceAtMost(n - 1)
             val frac = srcPos - i0
             val sample = sourcePeaks[i0] * (1f - frac) + sourcePeaks[i1] * frac
-            abs(sample).coerceIn(0.06f, 1f)
+            abs(sample).coerceIn(0f, 1f)
         }
     }
 }

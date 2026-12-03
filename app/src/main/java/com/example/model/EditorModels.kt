@@ -5,7 +5,7 @@ import java.util.UUID
 
 @Serializable
 enum class MediaType {
-    VIDEO, IMAGE, AUDIO, TEXT, CAPTION, GRAPHICS
+    VIDEO, IMAGE, AUDIO, TEXT, CAPTION, SHAPE
 }
 
 @Serializable
@@ -13,7 +13,7 @@ enum class TrackCategory(val prefix: String, val displayName: String) {
     VIDEO("V", "Video"),
     AUDIO("A", "Audio"),
     TEXT("T", "Text / Caption"),
-    GRAPHICS("G", "Graphics")
+    SHAPE("S", "Shapes")
 }
 
 @Serializable
@@ -33,7 +33,7 @@ enum class ColorSubTab {
 
 @Serializable
 enum class ActiveInspectorTab {
-    NONE, EFFECTS, TRANSFORM, KEYFRAMES, TRANSITION, AUDIO_MIX
+    NONE, EFFECTS, TRANSFORM, KEYFRAMES, TRANSITION, AUDIO_MIX, MASKS, SHAPE, TEXT_STYLE
 }
 
 @Serializable
@@ -55,13 +55,52 @@ enum class PreviewQualityRatio(
 }
 
 @Serializable
+enum class MasterPlatformTarget(
+    val displayName: String,
+    val targetLufs: Float,
+    val truePeakDb: Float,
+    val subtitle: String
+) {
+    RAW("Original / Raw", -14.0f, -1.0f, "No loudness scaling"),
+    YOUTUBE("YouTube", -14.0f, -1.0f, "-14 LUFS · -1 dBTP"),
+    TIKTOK_REELS("TikTok / Reels", -14.0f, -1.0f, "-14 LUFS · Punchy"),
+    SPOTIFY("Spotify / Music", -14.0f, -1.0f, "-14 LUFS · Streaming"),
+    PODCAST("Podcast / Voice", -16.0f, -1.5f, "-16 LUFS · Broadcast voice"),
+    BROADCAST("TV / EBU R128", -24.0f, -2.0f, "-24 LUFS · Broadcast spec"),
+    CINEMA("Cinema / Club", -12.0f, -1.0f, "-12 LUFS · Loud theatrical")
+}
+
+@Serializable
+data class CustomFontEntry(
+    val name: String,
+    val filePath: String
+)
+
+@Serializable
 data class AppSettings(
     val proxyRatio: PreviewQualityRatio = PreviewQualityRatio.RATIO_1_4,
     val previewQualityRatio: PreviewQualityRatio = PreviewQualityRatio.RATIO_1_2,
+    val autoSaveEnabled: Boolean = true,
+    val autoSaveIntervalSec: Int = 5,
+    val defaultImageDurationMs: Long = 5000L,
+    val selectedTranscriptionModelId: String = "whisper_tiny_en",
+    val convertMediaToEditFriendly: Boolean = false,
+    val editFriendlyMaxLongEdge: Int = 960,
+    val defaultExportFormat: ExportFormat = ExportFormat.MP4,
+    val defaultExportCodec: VideoCodecOption = VideoCodecOption.H265,
+    val defaultExportBitDepth: BitDepthOption = BitDepthOption.BIT_8,
+    val defaultExportResolution: ResolutionPreset = ResolutionPreset.TIMELINE,
+    val defaultExportFps: Int = 30,
+    val defaultMasterPlatformTarget: MasterPlatformTarget = MasterPlatformTarget.YOUTUBE,
+    val defaultNormalizeAudio: Boolean = true,
     val customProjectsTreeUri: String? = null,
     val customProjectsPathLabel: String = "App Storage (Private)",
     val customExportsTreeUri: String? = null,
-    val customExportsPathLabel: String = "Movies / Cut Waiver"
+    val customExportsPathLabel: String = "Movies / Cut Waiver",
+    val customFontsTreeUri: String? = null,
+    val customFontsPathLabel: String = "App Fonts",
+    val uploadedFonts: List<CustomFontEntry> = emptyList(),
+    val hasInitializedStarter: Boolean = false
 )
 
 @Serializable
@@ -109,6 +148,155 @@ enum class SocialAspectPreset(
 }
 
 @Serializable
+enum class ShapeType(val displayName: String, val supportsSides: Boolean = false, val supportsRadius: Boolean = false) {
+    RECTANGLE("Rectangle", supportsRadius = true),
+    ROUNDED_RECT("Rounded Box", supportsRadius = true),
+    CIRCLE("Circle"),
+    ELLIPSE("Oval / Pill", supportsRadius = true),
+    TRIANGLE("Triangle", supportsRadius = true),
+    STAR("Star", supportsSides = true),
+    POLYGON("Polygon", supportsSides = true, supportsRadius = true),
+    ARROW("Arrow"),
+    HEART("Heart"),
+    CALLOUT("Speech Bubble", supportsRadius = true),
+    LINE("Divider Line")
+}
+
+@Serializable
+data class ShapeKeyframe(
+    val timeOffsetMs: Long,
+    val cornerRadiusDp: Float = 20f,
+    val sides: Int = 5,
+    val innerRadiusRatio: Float = 0.45f,
+    val strokeWidthDp: Float = 4f,
+    val fillColorHex: Long = 0xFFFF9100,
+    val strokeColorHex: Long = 0xFFFFFFFF,
+    val widthFraction: Float = 0.45f,
+    val heightFraction: Float = 0.32f
+)
+
+@Serializable
+data class ClipShapeSpec(
+    val type: ShapeType = ShapeType.ROUNDED_RECT,
+    val cornerRadiusDp: Float = 24f,
+    val sides: Int = 5,
+    val innerRadiusRatio: Float = 0.45f,
+    val strokeWidthDp: Float = 4f,
+    val fillColorHex: Long = 0xFFFF9100,
+    val strokeColorHex: Long = 0xFFFFFFFF,
+    val fillAlpha: Float = 1f,
+    val widthFraction: Float = 0.48f,
+    val heightFraction: Float = 0.34f,
+    val keyframes: List<ShapeKeyframe> = emptyList()
+)
+
+@Serializable
+enum class MaskType(val displayName: String, val subtitle: String) {
+    CIRCLE("Circle / Ellipse", "Soft radial power window"),
+    RECTANGLE("Rectangle", "Rounded rectangular window"),
+    POLYGON("Polygon", "Multi-vertex geometric shape"),
+    BEZIER("Freehand Bezier", "Smooth spline path mask"),
+    LINEAR_GRADIENT("Linear Split", "Graduated horizon fade"),
+    MAGIC_AI("Magic Subject AI", "ONNX foreground person/object matte"),
+    TRACKING("Motion Track", "Region tracker following frame movement"),
+    LUMA("Luma Key", "Isolate shadows or highlights"),
+    CHROMA("Chroma Matte", "Isolate a specific hue range")
+}
+
+@Serializable
+enum class MaskCombineMode(val displayName: String) {
+    ADD("Add"),
+    SUBTRACT("Subtract"),
+    INTERSECT("Intersect")
+}
+
+@Serializable
+enum class MaskScope(val displayName: String) {
+    ALPHA_CUTOUT("Cutout Frame"),
+    ISOLATE_EFFECTS("Isolate FX Only")
+}
+
+@Serializable
+data class MaskPoint(
+    val x: Float,
+    val y: Float,
+    val cpInX: Float = x,
+    val cpInY: Float = y,
+    val cpOutX: Float = x,
+    val cpOutY: Float = y
+)
+
+@Serializable
+data class MaskKeyframe(
+    val timeOffsetMs: Long,
+    val centerX: Float = 0.5f,
+    val centerY: Float = 0.5f,
+    val width: Float = 0.55f,
+    val height: Float = 0.55f,
+    val rotationDeg: Float = 0f,
+    val cornerRadius: Float = 0.12f,
+    val feather: Float = 0.14f,
+    val expansion: Float = 0f,
+    val opacity: Float = 1f,
+    val points: List<MaskPoint> = emptyList()
+)
+
+@Serializable
+data class ClipMask(
+    val id: String = UUID.randomUUID().toString(),
+    val type: MaskType = MaskType.CIRCLE,
+    val enabled: Boolean = true,
+    val combineMode: MaskCombineMode = MaskCombineMode.ADD,
+    val scope: MaskScope = MaskScope.ALPHA_CUTOUT,
+    val inverted: Boolean = false,
+    val centerX: Float = 0.5f,
+    val centerY: Float = 0.5f,
+    val width: Float = 0.55f,
+    val height: Float = 0.55f,
+    val rotationDeg: Float = 0f,
+    val cornerRadius: Float = 0.12f,
+    val feather: Float = 0.14f,
+    val expansion: Float = 0f,
+    val opacity: Float = 1f,
+    val thresholdMin: Float = 0.25f,
+    val thresholdMax: Float = 0.92f,
+    val chromaHueDeg: Float = 120f,
+    val points: List<MaskPoint> = listOf(
+        MaskPoint(0.5f, 0.22f),
+        MaskPoint(0.78f, 0.5f),
+        MaskPoint(0.5f, 0.78f),
+        MaskPoint(0.22f, 0.5f)
+    ),
+    val rangeStartMs: Long = 0L,
+    val rangeEndMs: Long = 5000L,
+    val keyframes: List<MaskKeyframe> = emptyList()
+)
+
+@Serializable
+enum class CaptionStylePreset(val displayName: String, val description: String) {
+    YOUTUBE_CLASSIC("YouTube Box", "Classic readable translucent black box"),
+    OUTLINE_CLEAN("Clean Outline", "Bold white letters with crisp dark stroke"),
+    PILL_HIGHLIGHT("Pill Pop", "High-contrast pill backing + accent word"),
+    KARAOKE_POP("Word Highlight", "YouTube word-by-word active highlight"),
+    MINIMAL_BOLD("Minimal Bold", "Pure sans typography with subtle shadow"),
+    LOWER_THIRD("Lower 3rd Bar", "Editorial broadcast accent bar caption")
+}
+
+@Serializable
+enum class TextAlignMode(val displayName: String) {
+    LEFT("Left"),
+    CENTER("Center"),
+    RIGHT("Right")
+}
+
+@Serializable
+data class CaptionWordTiming(
+    val word: String,
+    val startMs: Long,
+    val endMs: Long
+)
+
+@Serializable
 enum class EffectType(
     val displayName: String,
     val description: String,
@@ -119,13 +307,19 @@ enum class EffectType(
 ) {
     // Video / Visual FX
     DRIFT_BLUR("Gaussian Blur", "Smooth optical blur across the frame.", false, "Blur", "Feather", "Mix"),
-    CINEMA_DOF("Cinema DOF", "Shallow depth-of-field bokeh falloff around subject.", false, "Aperture", "Focus Depth", "Rim"),
+    CINEMA_DOF("Cinema DOF", "Shallow depth-of-field bokeh falloff around subject.", false, "Aperture", "Focus Radius", "Rim Warmth"),
     GLOW("Warm Glow", "Soft highlight bloom and atmospheric halation.", false, "Bloom", "Threshold", "Warmth"),
     VIGNETTE("Cinema Vignette", "Organic edge darkening to focus attention.", false, "Amount", "Midpoint", "Feather"),
-    FILM_GRAIN("Film Grain", "35mm photochemical texture and micro-contrast.", false, "Strength", "Size", "Shadow"),
+    FILM_GRAIN("Film Grain", "35mm photochemical texture and micro-contrast.", false, "Strength", "Grain Size", "Shadow"),
     CHROMATIC("Chromatic Shift", "RGB prism fringe separation along edges.", false, "Shift", "Angle", "Falloff"),
-    ZOOM_DRIFT("Drift Zoom", "Dynamic optical push-in modulated by range.", false, "Zoom", "Ease", "Center"),
-    SHARPEN("Sharpen", "Crisp local micro-contrast detail enhancement.", false, "Amount", "Radius", "Threshold"),
+    ZOOM_DRIFT("Drift Zoom", "Dynamic optical push-in modulated by range.", false, "Zoom", "Ease", "Offset"),
+    SHARPEN("Sharpen", "Crisp local unsharp micro-contrast detail.", false, "Amount", "Radius", "Threshold"),
+    CHROMA_KEY("Chroma Key", "Remove green/blue/picked screen with spill suppression.", false, "Key Mix", "Tolerance", "Edge Spill"),
+    GLITCH_VHS("Glitch / VHS", "RGB scanline displacement & analog tape jitter.", false, "Glitch", "Scanline", "Jitter"),
+    RADIAL_BLUR("Radial Blur", "Dynamic optical zoom blur radiating from center.", false, "Amount", "Focus", "Softness"),
+    PIXELATE("Pixelate", "Crisp retro mosaic block quantization.", false, "Block Size", "Grid", "Mix"),
+    MIRROR_FLIP("Mirror / Flip", "Horizontal symmetry prism or mirror reflection.", false, "Mix", "Split Mode", "Flip"),
+    POSTERIZE("Posterize", "Stylized color banding with bold comic ink edges.", false, "Levels", "Ink Edge", "Vibrance"),
 
     // Audio DSP Rack (bmc0/dsp Biquad, Dynamics, Delay, Modulation & Spatial suite)
     EQ_PARAMETRIC("Parametric EQ", "Biquad 3-band tone sculpt (Low shelf, Presence peak, Air shelf).", true, "Presence", "Bass", "Treble"),
@@ -327,6 +521,7 @@ data class TimelineClip(
     val sourceHeight: Int = 1080,
     val speed: Float = 1.0f,
     val volume: Float = 1.0f,
+    val pan: Float = 0f,
     val muted: Boolean = false,
     val fadeInMs: Long = 0L,
     val fadeOutMs: Long = 0L,
@@ -337,6 +532,20 @@ data class TimelineClip(
     val linkedGroupId: String? = null,
     val textContent: String = "",
     val textColorHex: Long = 0xFFFFFFFF,
+    val textScale: Float = 1.0f,
+    val textStylePreset: CaptionStylePreset = CaptionStylePreset.YOUTUBE_CLASSIC,
+    val textAlign: TextAlignMode = TextAlignMode.CENTER,
+    val textIsBold: Boolean = true,
+    val textIsItalic: Boolean = false,
+    val textBgColorHex: Long = 0xB40C0C10,
+    val textOutlineColorHex: Long = 0xFF000000,
+    val textHighlightColorHex: Long = 0xFFFF9100,
+    val fontName: String = "System Bold",
+    val fontFilePath: String? = null,
+    val wordTimings: List<CaptionWordTiming> = emptyList(),
+    val shapeSpec: ClipShapeSpec? = null,
+    val masks: List<ClipMask> = emptyList(),
+    val chromaKeyColorHex: Long = 0xFF00D64B,
     val colorGrade: ColorGrade = ColorGrade(),
     val transform: ClipTransform = ClipTransform(),
     val keyframes: List<ClipKeyframe> = emptyList(),
@@ -351,8 +560,8 @@ data class TimelineClip(
     fun trackCategory(): TrackCategory = when (type) {
         MediaType.AUDIO -> TrackCategory.AUDIO
         MediaType.TEXT, MediaType.CAPTION -> TrackCategory.TEXT
-        MediaType.IMAGE, MediaType.GRAPHICS -> TrackCategory.GRAPHICS
-        MediaType.VIDEO -> TrackCategory.VIDEO
+        MediaType.SHAPE -> TrackCategory.SHAPE
+        MediaType.VIDEO, MediaType.IMAGE -> TrackCategory.VIDEO
     }
 }
 
@@ -365,6 +574,9 @@ data class TimelineTrack(
     val isLocked: Boolean = false,
     val isVisible: Boolean = true,
     val isMuted: Boolean = false,
+    val isSolo: Boolean = false,
+    val volume: Float = 1.0f,
+    val pan: Float = 0f,
     val keepWhileEmpty: Boolean = false
 )
 
@@ -378,6 +590,8 @@ data class GradenProject(
     val aspectLabel: String = "16:9",
     val isHdr: Boolean = false,
     val proxyEnabled: Boolean = true,
+    val masterVolume: Float = 1.0f,
+    val masterPlatformTarget: MasterPlatformTarget = MasterPlatformTarget.YOUTUBE,
     val tracks: List<TimelineTrack> = emptyList(),
     val clips: List<TimelineClip> = emptyList(),
     val assets: List<MediaAsset> = emptyList(),
@@ -396,7 +610,9 @@ data class ExportSettings(
     val customWidth: Int = 1920,
     val customHeight: Int = 1080,
     val fps: Int = 30,
-    val bitrateMbps: Int = 11
+    val bitrateMbps: Int = 11,
+    val masterPlatformTarget: MasterPlatformTarget = MasterPlatformTarget.YOUTUBE,
+    val normalizeAudio: Boolean = true
 ) {
     val effectiveWidth: Int
         get() = if (resolutionPreset == ResolutionPreset.CUSTOM) customWidth.coerceIn(320, 7680) else resolutionPreset.width

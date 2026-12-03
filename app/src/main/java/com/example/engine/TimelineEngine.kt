@@ -1,5 +1,6 @@
 package com.example.engine
 
+import com.example.model.MediaType
 import com.example.model.TimelineClip
 import com.example.model.TimelineTrack
 import com.example.model.TrackCategory
@@ -7,6 +8,37 @@ import java.util.UUID
 import kotlin.math.abs
 
 object TimelineEngine {
+
+    /**
+     * Culls offscreen clips outside [windowStartMs, windowEndMs] while preserving pinned (selected/dragging) clips.
+     */
+    fun filterVisibleTrackClips(
+        trackClips: List<TimelineClip>,
+        windowStartMs: Long,
+        windowEndMs: Long,
+        pinnedClipIds: Set<String> = emptySet()
+    ): List<TimelineClip> {
+        if (trackClips.size <= 12) return trackClips
+        return trackClips.filter { clip ->
+            clip.id in pinnedClipIds ||
+                (clip.endTimeMs >= windowStartMs && clip.startTimeMs <= windowEndMs)
+        }
+    }
+
+    /**
+     * Groups and sorts clips by trackId once per frame/pass so 1,000+ clip lookups run in O(clips) total.
+     */
+    fun indexClipsByTrackSorted(clips: List<TimelineClip>): Map<String, List<TimelineClip>> {
+        if (clips.isEmpty()) return emptyMap()
+        val map = HashMap<String, MutableList<TimelineClip>>(8)
+        for (clip in clips) {
+            map.getOrPut(clip.trackId) { ArrayList() }.add(clip)
+        }
+        for (list in map.values) {
+            if (list.size > 1) list.sortBy { it.startTimeMs }
+        }
+        return map
+    }
 
     /**
      * Finds the nearest non-overlapping startTimeMs on candidate.trackId at or after candidate.startTimeMs.
@@ -321,23 +353,62 @@ object TimelineEngine {
         return clips.map { clip ->
             if (clip.id != clipId) clip
             else {
-                val maxEnd = minOf(
-                    nextClipStart,
-                    clip.startTimeMs + ((clip.sourceDurationMs - clip.trimStartMs) / clip.speed.coerceAtLeast(0.25f)).toLong()
-                )
+                val isStaticExtendable = clip.type == MediaType.IMAGE ||
+                    clip.type == MediaType.TEXT ||
+                    clip.type == MediaType.CAPTION ||
+                    clip.type == MediaType.SHAPE
+                val safeSpeed = clip.speed.coerceAtLeast(0.25f)
+                val maxEnd = if (isStaticExtendable) {
+                    nextClipStart
+                } else {
+                    minOf(
+                        nextClipStart,
+                        clip.startTimeMs + ((clip.sourceDurationMs - clip.trimStartMs) / safeSpeed).toLong()
+                    )
+                }
+                val minStartBySource = if (isStaticExtendable) {
+                    prevClipEnd
+                } else {
+                    maxOf(prevClipEnd, clip.startTimeMs - (clip.trimStartMs / safeSpeed).toLong())
+                }
                 val newStart = (clip.startTimeMs + deltaStartMs)
-                    .coerceIn(prevClipEnd, (clip.endTimeMs - minDuration).coerceAtLeast(prevClipEnd))
+                    .coerceIn(minStartBySource, (clip.endTimeMs - minDuration).coerceAtLeast(minStartBySource))
                 val actualStartDelta = newStart - clip.startTimeMs
-                val newTrimStart = (clip.trimStartMs + (actualStartDelta * clip.speed).toLong()).coerceAtLeast(0L)
-                val proposedEnd = (clip.endTimeMs + deltaEndMs).coerceIn(newStart + minDuration, maxEnd.coerceAtLeast(newStart + minDuration))
+                val newTrimStart = if (isStaticExtendable) {
+                    0L
+                } else {
+                    (clip.trimStartMs + (actualStartDelta * safeSpeed).toLong()).coerceAtLeast(0L)
+                }
+                val proposedEnd = (clip.endTimeMs + deltaEndMs)
+                    .coerceIn(newStart + minDuration, maxEnd.coerceAtLeast(newStart + minDuration))
                 val newDuration = (proposedEnd - newStart).coerceAtLeast(minDuration)
+                val newSourceDuration = if (isStaticExtendable) {
+                    maxOf(clip.sourceDurationMs, newDuration)
+                } else {
+                    clip.sourceDurationMs
+                }
+                val trimmed = actualStartDelta != 0L || newDuration != clip.durationMs
                 clip.copy(
                     startTimeMs = newStart,
                     trimStartMs = newTrimStart,
-                    durationMs = newDuration
+                    durationMs = newDuration,
+                    sourceDurationMs = newSourceDuration,
+                    thumbnailPaths = if (trimmed) emptyList() else clip.thumbnailPaths
                 )
             }
         }
+    }
+
+    /**
+     * Maps timeline playheadMs to exact source media timestamp inside [clip.trimStartMs .. clip.sourceDurationMs],
+     * strictly respecting cut/trim boundaries without repeating trimmed-away frames.
+     */
+    fun computeSourceFrameMs(clip: TimelineClip, playheadMs: Long): Long {
+        val clipLocalMs = (playheadMs - clip.startTimeMs).coerceIn(0L, clip.durationMs)
+        val spanMaxSourceMs = (clip.trimStartMs + (clip.durationMs * clip.speed.coerceAtLeast(0.25f)).toLong())
+            .coerceAtMost(clip.sourceDurationMs.coerceAtLeast(1L))
+        return ((clipLocalMs * clip.speed.coerceAtLeast(0.25f)).toLong() + clip.trimStartMs)
+            .coerceIn(clip.trimStartMs, spanMaxSourceMs.coerceAtLeast(clip.trimStartMs))
     }
 
     fun rippleDelete(
@@ -429,18 +500,26 @@ object TimelineEngine {
 
                 val leftHalf = c.copy(
                     durationMs = firstDuration,
+                    fadeInMs = c.fadeInMs.coerceAtMost(firstDuration / 2L),
+                    fadeOutMs = 0L,
                     keyframes = leftKeyframes,
-                    effects = leftEffects
+                    effects = leftEffects,
+                    transitionOut = null,
+                    thumbnailPaths = emptyList()
                 )
                 val rightHalf = c.copy(
                     id = UUID.randomUUID().toString(),
                     startTimeMs = playheadMs,
                     trimStartMs = c.trimStartMs + (firstDuration * c.speed).toLong(),
                     durationMs = secondDuration,
+                    fadeInMs = 0L,
+                    fadeOutMs = c.fadeOutMs.coerceAtMost(secondDuration / 2L),
                     linkedGroupId = newRightGroupId,
                     keyframes = rightKeyframes,
                     effects = rightEffects,
-                    transitionIn = null
+                    transitionIn = null,
+                    transitionOut = c.transitionOut,
+                    thumbnailPaths = emptyList()
                 )
                 listOf(leftHalf, rightHalf)
             }

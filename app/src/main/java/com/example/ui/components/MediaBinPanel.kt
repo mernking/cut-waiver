@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -84,6 +85,8 @@ fun MediaBinPanel(
     onAssetDragMove: (Offset) -> Unit = {},
     onAssetDragEnd: () -> Unit = {},
     onClosePanel: (() -> Unit)? = null,
+    isImportingMedia: Boolean = false,
+    importProgressMessage: String? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalGradenColors.current
@@ -93,7 +96,7 @@ fun MediaBinPanel(
         assets.filter { asset ->
             when (filter) {
                 MediaFilter.ALL -> true
-                MediaFilter.VIDEO -> asset.type == MediaType.VIDEO || asset.type == MediaType.IMAGE || asset.type == MediaType.GRAPHICS
+                MediaFilter.VIDEO -> asset.type == MediaType.VIDEO || asset.type == MediaType.IMAGE || asset.type == MediaType.SHAPE
                 MediaFilter.TEXT -> asset.type == MediaType.TEXT || asset.type == MediaType.CAPTION
                 MediaFilter.AUDIO -> asset.type == MediaType.AUDIO
             }
@@ -265,6 +268,33 @@ fun MediaBinPanel(
         }
 
         Spacer(modifier = Modifier.height(5.dp))
+
+        if (isImportingMedia) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(colors.card)
+                    .border(0.7.dp, colors.accent.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .testTag("media_bin_import_loader"),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = importProgressMessage ?: "Importing files...",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                LinearProgressIndicator(
+                    color = colors.accent,
+                    trackColor = colors.panel,
+                    modifier = Modifier.fillMaxWidth().height(3.dp)
+                )
+            }
+        }
 
         if (isGridView) {
             // Compact Adaptive Grid View (smaller, lighter tiles)
@@ -591,7 +621,7 @@ private fun AssetThumbnailContent(
             imageVector = when (asset.type) {
                 MediaType.AUDIO -> Icons.Rounded.MusicNote
                 MediaType.TEXT, MediaType.CAPTION -> Icons.Rounded.Title
-                MediaType.IMAGE, MediaType.GRAPHICS -> Icons.Rounded.Image
+                MediaType.IMAGE, MediaType.SHAPE -> Icons.Rounded.Image
                 else -> Icons.Rounded.Add
             },
             contentDescription = asset.name,

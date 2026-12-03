@@ -30,21 +30,31 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.GridOn
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -69,6 +79,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -78,15 +92,24 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.example.engine.OnnxSpeechAndMaskEngine
 import com.example.engine.formatDurationShort
 import com.example.model.ActiveInspectorTab
 import com.example.model.AudioInspectorSubTab
+import com.example.model.CaptionStylePreset
+import com.example.model.ClipMask
+import com.example.model.ClipShapeSpec
 import com.example.model.ClipTransition
 import com.example.model.ClipTransform
 import com.example.model.EffectType
+import com.example.model.MaskType
 import com.example.model.MediaAsset
 import com.example.model.MediaFilter
+import com.example.model.MediaType
+import com.example.model.PreviewQualityRatio
+import com.example.model.ShapeType
 import com.example.model.SocialAspectPreset
+import com.example.model.TextAlignMode
 import com.example.model.TimelineClip
 import com.example.model.TrackCategory
 import com.example.ui.components.InspectorWorkspacePanel
@@ -107,6 +130,7 @@ fun EditorScreen(
     previewBitmap: Bitmap?,
     isWideLayout: Boolean,
     onOpenColorGrade: () -> Unit,
+    onOpenMastering: () -> Unit = {},
     onOpenExport: () -> Unit,
     onImportVisualMedia: () -> Unit,
     onImportAudio: () -> Unit,
@@ -160,12 +184,40 @@ fun EditorScreen(
     onToggleEffectKeyframe: (String) -> Unit,
     onPrevEffectKeyframe: (String) -> Unit,
     onNextEffectKeyframe: (String) -> Unit,
+    onUpdateChromaKeyColor: (Long) -> Unit = {},
+    onToggleChromaPicker: () -> Unit = {},
+    onChromaColorPicked: (Long) -> Unit = {},
+    onSelectMask: (String?) -> Unit = {},
+    onAddMask: (MaskType) -> Unit = {},
+    onUpdateMask: (String, ClipMask) -> Unit = { _, _ -> },
+    onRemoveMask: (String) -> Unit = {},
+    onToggleMaskKeyframe: (String) -> Unit = {},
+    onPrevMaskKeyframe: (String) -> Unit = {},
+    onNextMaskKeyframe: (String) -> Unit = {},
+    onMotionTrackMask: (String) -> Unit = {},
+    onAddShape: (ShapeType) -> Unit = {},
+    onUpdateShape: (ClipShapeSpec) -> Unit = {},
+    onToggleShapeKeyframe: () -> Unit = {},
+    onPrevShapeKeyframe: () -> Unit = {},
+    onNextShapeKeyframe: () -> Unit = {},
+    onImportSrtClick: () -> Unit = {},
+    onRunAutoCaptionsClick: () -> Unit = {},
+    onOpenTranscribeDialog: () -> Unit = {},
+    onDismissTranscribeDialog: () -> Unit = {},
+    onConfirmTranscribeClips: (Set<String>, String) -> Unit = { _, _ -> },
+    onDownloadTranscriptionModel: (String) -> Unit = {},
+    onUploadCustomFontClick: () -> Unit = {},
+    onUpdateTextStyle: (
+        CaptionStylePreset?, Float?, TextAlignMode?, Boolean?, Boolean?,
+        Long?, Long?, Long?, String?, String?
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
     onUpdateTransform: (ClipTransform) -> Unit,
     onUpdateVolume: (Float) -> Unit,
+    onUpdatePan: (Float) -> Unit = {},
     onUpdateFade: (Long, Long) -> Unit,
     onUpdateEq: (Float, Float, Float) -> Unit,
     onUpdatePitch: (Float) -> Unit,
-    onSetTransition: (ClipTransition?) -> Unit,
+    onSetTransition: (ClipTransition?, Boolean) -> Unit,
     onToggleKeyframeAtPlayhead: () -> Unit,
     onPrevKeyframe: () -> Unit,
     onNextKeyframe: () -> Unit,
@@ -174,7 +226,11 @@ fun EditorScreen(
     onToggleTrackVisible: (String) -> Unit,
     onToggleTrackMute: (String) -> Unit,
     onAddTrackOfCategory: (TrackCategory) -> Unit,
-    onAddGraphicBadge: () -> Unit,
+    onOpenCaptionChooser: () -> Unit = {},
+    onDismissCaptionChooser: () -> Unit = {},
+    onMatchAudioClipClick: (String) -> Unit = {},
+    onConfirmMatchAudio: (String, String) -> Unit = { _, _ -> },
+    onDismissMatchAudio: () -> Unit = {},
     onSplitClip: () -> Unit,
     onRippleDeleteClip: () -> Unit,
     onCycleSpeed: () -> Unit,
@@ -190,6 +246,9 @@ fun EditorScreen(
     onCreateProject: (String, SocialAspectPreset, Int) -> Unit,
     onOpenProject: (String) -> Unit,
     onDeleteProject: (String) -> Unit,
+    onOpenSettings: () -> Unit = {},
+    onUpdateProxyRatio: (PreviewQualityRatio) -> Unit = {},
+    onUpdatePreviewRatio: (PreviewQualityRatio) -> Unit = {},
     onClearToast: () -> Unit
 ) {
     val colors = LocalGradenColors.current
@@ -265,7 +324,12 @@ fun EditorScreen(
                         onHitTestTap = onHitTestTap,
                         onApplyGroupTransformDelta = onApplyGroupTransformDelta,
                         onImportMediaClick = onImportVisualMedia,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f),
+                        activeInspectorTab = uiState.activeInspectorTab,
+                        selectedMaskId = uiState.selectedMaskId,
+                        onUpdateClipMask = onUpdateMask,
+                        isPickingChromaColor = uiState.isPickingChromaColor,
+                        onChromaColorPicked = onChromaColorPicked
                     )
                 } else {
                     val activeVideoTracks = uiState.project.tracks.count { !it.isAudio && it.isVisible }
@@ -285,6 +349,9 @@ fun EditorScreen(
                                     audioSubTab = uiState.audioInspectorSubTab,
                                     isGridMode = uiState.isEffectsGridMode,
                                     selectedEffectId = uiState.selectedEffectId,
+                                    selectedMaskId = uiState.selectedMaskId,
+                                    uploadedFonts = uiState.appSettings.uploadedFonts,
+                                    isProcessingAiTask = uiState.isProcessingAiTask,
                                     autoKeyframeEnabled = uiState.autoKeyframeEnabled,
                                     isSoloAudition = uiState.soloAuditionClipId == inspectorClip.id,
                                     onClose = onCloseInspectorTab,
@@ -307,12 +374,33 @@ fun EditorScreen(
                                     onToggleEffectKeyframe = onToggleEffectKeyframe,
                                     onPrevEffectKeyframe = onPrevEffectKeyframe,
                                     onNextEffectKeyframe = onNextEffectKeyframe,
+                                    onUpdateChromaKeyColor = onUpdateChromaKeyColor,
+                                    isPickingChromaColor = uiState.isPickingChromaColor,
+                                    onToggleChromaPicker = onToggleChromaPicker,
+                                    onSelectMask = onSelectMask,
+                                    onAddMask = onAddMask,
+                                    onUpdateMask = { mask -> onUpdateMask(inspectorClip.id, mask) },
+                                    onRemoveMask = onRemoveMask,
+                                    onToggleMaskKeyframe = onToggleMaskKeyframe,
+                                    onPrevMaskKeyframe = onPrevMaskKeyframe,
+                                    onNextMaskKeyframe = onNextMaskKeyframe,
+                                    onMotionTrackMask = onMotionTrackMask,
+                                    onUpdateShape = onUpdateShape,
+                                    onToggleShapeKeyframe = onToggleShapeKeyframe,
+                                    onPrevShapeKeyframe = onPrevShapeKeyframe,
+                                    onNextShapeKeyframe = onNextShapeKeyframe,
+                                    onEditTextCopy = { onOpenTextDialog(inspectorClip.type == com.example.model.MediaType.CAPTION, inspectorClip.id) },
+                                    onImportSrtClick = onImportSrtClick,
+                                    onAutoCaptionClick = onOpenTranscribeDialog,
+                                    onUploadCustomFontClick = onUploadCustomFontClick,
+                                    onUpdateTextStyle = onUpdateTextStyle,
                                     onUpdateTransform = onUpdateTransform,
                                     onResetTransform = onResetTransform,
                                     onToggleKeyframeAtPlayhead = onToggleKeyframeAtPlayhead,
                                     onPrevKeyframe = onPrevKeyframe,
                                     onNextKeyframe = onNextKeyframe,
                                     onUpdateVolume = onUpdateVolume,
+                                    onUpdatePan = onUpdatePan,
                                     onToggleClipMute = onToggleClipMute,
                                     onUpdateFade = onUpdateFade,
                                     onUpdateEq = onUpdateEq,
@@ -356,13 +444,14 @@ fun EditorScreen(
                                     onAddTrackOfCategory = onAddTrackOfCategory,
                                     onAddMediaClick = { onSetShowMediaSheet(!uiState.showMediaSheet) },
                                     onAddTextClick = { onOpenTextDialog(false, null) },
-                                    onAddCaptionClick = { onOpenTextDialog(true, null) },
-                                    onAddGraphicsClick = onAddGraphicBadge,
+                                    onAddCaptionClick = onOpenCaptionChooser,
+                                    onAddShapeClick = onAddShape,
                                     onImportAudioClick = onImportAudio,
                                     onEditTextClick = { clip -> onOpenTextDialog(clip.type == com.example.model.MediaType.CAPTION, clip.id) },
                                     onSplitClick = onSplitClip,
                                     onRippleDeleteClick = onRippleDeleteClip,
                                     onOpenColorClick = onOpenColorGrade,
+                                    onOpenMasteringClick = onOpenMastering,
                                     onOpenExportClick = onOpenExport,
                                     onOpenInspectorTab = onOpenInspectorTab,
                                     onToggleKeyframeAtPlayhead = onToggleKeyframeAtPlayhead,
@@ -370,6 +459,7 @@ fun EditorScreen(
                                     onCycleSpeedClick = onCycleSpeed,
                                     onToggleClipMuteClick = onToggleClipMute,
                                     onUnlinkClick = onUnlinkClip,
+                                    onMatchAudioClipClick = onMatchAudioClipClick,
                                     onDuplicateClick = onDuplicateClip,
                                     onDeleteClick = onDeleteClip,
                                     modifier = mod
@@ -402,6 +492,8 @@ fun EditorScreen(
                                     }
                                 },
                                 onClosePanel = { onSetShowMediaSheet(false) },
+                                isImportingMedia = uiState.isImportingMedia,
+                                importProgressMessage = uiState.importProgressMessage,
                                 modifier = mod
                             )
                         }
@@ -424,7 +516,12 @@ fun EditorScreen(
                                         onHitTestTap = onHitTestTap,
                                         onApplyGroupTransformDelta = onApplyGroupTransformDelta,
                                         onImportMediaClick = onImportVisualMedia,
-                                        modifier = Modifier.weight(1f).fillMaxWidth()
+                                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                                        activeInspectorTab = uiState.activeInspectorTab,
+                                        selectedMaskId = uiState.selectedMaskId,
+                                        onUpdateClipMask = onUpdateMask,
+                                        isPickingChromaColor = uiState.isPickingChromaColor,
+                                        onChromaColorPicked = onChromaColorPicked
                                     )
                                 }
                                 TransportBar(
@@ -445,7 +542,12 @@ fun EditorScreen(
                                     onUndo = onUndo,
                                     onRedo = onRedo,
                                     onToggleProxy = onToggleProxy,
-                                    onToggleHdr = onToggleHdr
+                                    onToggleHdr = onToggleHdr,
+                                    previewRatio = uiState.appSettings.previewQualityRatio,
+                                    proxyRatio = uiState.appSettings.proxyRatio,
+                                    onSelectPreviewRatio = onUpdatePreviewRatio,
+                                    onSelectProxyRatio = onUpdateProxyRatio,
+                                    onOpenSettings = onOpenSettings
                                 )
                             }
                         }
@@ -600,6 +702,67 @@ fun EditorScreen(
                 }
             }
         }
+
+        // Top Floating Progress Loader for Media Import & AI Transcription
+        if ((uiState.isImportingMedia && !uiState.showMediaSheet) || uiState.isProcessingAiTask) {
+            val isAi = uiState.isProcessingAiTask
+            val loaderMessage = when {
+                isAi -> uiState.aiTaskMessage ?: "Processing on-device AI..."
+                else -> uiState.importProgressMessage ?: "Importing media..."
+            }
+            val pct = if (isAi) uiState.aiTaskProgress else null
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 56.dp, start = 16.dp, end = 16.dp)
+                    .zIndex(40f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.panel.copy(alpha = 0.96f))
+                    .border(0.9.dp, colors.accent.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 9.dp)
+                    .testTag(if (isAi) "ai_task_loader_banner" else "media_import_loader_banner"),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isAi) Icons.Rounded.AutoAwesome else Icons.Rounded.FileUpload,
+                        contentDescription = null,
+                        tint = colors.accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = if (pct != null) "$loaderMessage ($pct%)" else loaderMessage,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (pct != null) {
+                    LinearProgressIndicator(
+                        progress = { (pct / 100f).coerceIn(0f, 1f) },
+                        color = colors.accent,
+                        trackColor = colors.cardHigh,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        color = colors.accent,
+                        trackColor = colors.cardHigh,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                    )
+                }
+            }
+        }
     }
 
     // Projects Hub Sheet
@@ -660,6 +823,385 @@ fun EditorScreen(
             isEditing = editingClip != null,
             onDismiss = onCloseTextDialog,
             onConfirm = onAddOrUpdateTextOverlay
+        )
+    }
+
+    // Caption Workflow Chooser Dialog (Import .SRT, Auto-Generate AI, or Manual Caption)
+    if (uiState.showCaptionChooserDialog) {
+        AlertDialog(
+            onDismissRequest = onDismissCaptionChooser,
+            containerColor = colors.panel,
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.ClosedCaption, contentDescription = null, tint = colors.accent)
+                    Text("Add Captions", color = colors.textPrimary)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Choose how to add subtitles. Captions will appear on a caption track and open Style & Fonts right away.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                    CaptionChooserRow(
+                        icon = Icons.Rounded.FileUpload,
+                        title = "Import .SRT File",
+                        subtitle = "Load timed subtitle blocks from disk",
+                        tint = colors.clipBlue,
+                        testTag = "caption_chooser_srt"
+                    ) {
+                        onDismissCaptionChooser()
+                        onImportSrtClick()
+                    }
+                    CaptionChooserRow(
+                        icon = Icons.Rounded.AutoAwesome,
+                        title = if (uiState.isProcessingAiTask) "Generating Captions..." else "Auto-Generate Captions",
+                        subtitle = "Choose Whisper model & timeline clips to transcribe",
+                        tint = colors.audioGreen,
+                        testTag = "caption_chooser_auto"
+                    ) {
+                        onDismissCaptionChooser()
+                        onOpenTranscribeDialog()
+                    }
+                    CaptionChooserRow(
+                        icon = Icons.Rounded.Edit,
+                        title = "Type Manual Caption",
+                        subtitle = "Create a styled subtitle block at the playhead",
+                        tint = colors.accent,
+                        testTag = "caption_chooser_manual"
+                    ) {
+                        onDismissCaptionChooser()
+                        onOpenTextDialog(true, null)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onDismissCaptionChooser) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
+    // Audio Match ("Match to...") Reference Clip Picker Dialog
+    val matchSourceId = uiState.audioMatchSourceClipId
+    if (matchSourceId != null) {
+        val sourceClip = uiState.project.clips.firstOrNull { it.id == matchSourceId }
+        val candidates = remember(uiState.project.clips, matchSourceId) {
+            uiState.project.clips.filter {
+                it.id != matchSourceId && (it.type == MediaType.VIDEO || it.type == MediaType.AUDIO)
+            }
+        }
+        AlertDialog(
+            onDismissRequest = onDismissMatchAudio,
+            containerColor = colors.panel,
+            title = {
+                Column {
+                    Text("Match Audio Waveform", color = colors.textPrimary)
+                    if (sourceClip != null) {
+                        Text(
+                            text = "Align \"${sourceClip.name}\" to reference clip:",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            },
+            text = {
+                if (candidates.isEmpty()) {
+                    Text(
+                        text = "Add another video or audio clip on the timeline to align against.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.height(220.dp)
+                    ) {
+                        items(candidates, key = { it.id }) { ref ->
+                            val trackLabel = uiState.project.tracks.firstOrNull { it.id == ref.trackId }?.label ?: ""
+                            val isVideo = ref.type == MediaType.VIDEO
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.card)
+                                    .border(0.7.dp, colors.borderSubtle, RoundedCornerShape(10.dp))
+                                    .clickable { onConfirmMatchAudio(matchSourceId, ref.id) }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                                    .testTag("match_audio_candidate_${ref.id}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isVideo) Icons.Rounded.VideoFile else Icons.Rounded.GraphicEq,
+                                    contentDescription = null,
+                                    tint = if (isVideo) colors.clipBlue else colors.audioGreen,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = ref.name,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "$trackLabel · Start ${formatDurationShort(ref.startTimeMs)} · ${formatDurationShort(ref.durationMs)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onDismissMatchAudio) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
+    // Whisper AI Model & Clip Selection Dialog for Auto-Captions
+    if (uiState.showTranscribeDialog) {
+        val avClips = remember(uiState.project.clips) {
+            uiState.project.clips.filter {
+                (it.type == MediaType.AUDIO || it.type == MediaType.VIDEO) && it.uriString.isNotBlank()
+            }
+        }
+        var chosenModelId by remember(uiState.appSettings.selectedTranscriptionModelId) {
+            mutableStateOf(uiState.appSettings.selectedTranscriptionModelId)
+        }
+        var chosenClipIds by remember(uiState.showTranscribeDialog, uiState.selectedClipId, avClips) {
+            val preselected = uiState.selectedClipId?.takeIf { id -> avClips.any { it.id == id } }
+            mutableStateOf(
+                if (preselected != null) setOf(preselected) else avClips.map { it.id }.toSet()
+            )
+        }
+        val selectedModelDownloaded = chosenModelId in uiState.onnxStatus.downloadedModelIds
+        val isDownloading = uiState.onnxDownloadProgress != null
+
+        AlertDialog(
+            onDismissRequest = onDismissTranscribeDialog,
+            containerColor = colors.panel,
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = colors.accent)
+                    Text("Transcribe Speech", color = colors.textPrimary)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "1. Select Speech Model",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.textPrimary
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OnnxSpeechAndMaskEngine.WHISPER_MODELS.forEach { spec ->
+                            val isSelected = spec.id == chosenModelId
+                            val isReady = spec.id in uiState.onnxStatus.downloadedModelIds
+                            val sizeMb = uiState.onnxStatus.modelSizesMb[spec.id] ?: spec.approxSizeMb.toFloat()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isSelected) colors.accentContainer else colors.card)
+                                    .border(
+                                        0.8.dp,
+                                        if (isSelected) colors.accent else colors.borderSubtle,
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable { chosenModelId = spec.id }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                                    .testTag("transcribe_model_${spec.id}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = spec.displayName,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (isSelected) colors.accent else colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${spec.subtitle} · ${String.format("%.0f", sizeMb)} MB",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (isReady) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = "Downloaded",
+                                        tint = colors.audioGreen,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                } else {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(colors.accent.copy(alpha = 0.16f))
+                                            .border(0.7.dp, colors.accent, RoundedCornerShape(8.dp))
+                                            .clickable(enabled = !isDownloading) {
+                                                chosenModelId = spec.id
+                                                onDownloadTranscriptionModel(spec.id)
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            .testTag("download_transcribe_model_${spec.id}"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Download,
+                                            contentDescription = "Download model",
+                                            tint = colors.accent,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "Get",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.accent
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (isDownloading) {
+                        val dlPct = uiState.onnxDownloadProgress ?: 0
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "${uiState.onnxDownloadMessage ?: "Downloading model..."} ($dlPct%)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.accent
+                            )
+                            LinearProgressIndicator(
+                                progress = { (dlPct / 100f).coerceIn(0f, 1f) },
+                                color = colors.accent,
+                                trackColor = colors.cardHigh,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "2. Select Timeline Clips (${chosenClipIds.size}/${avClips.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.textPrimary
+                    )
+                    if (avClips.isEmpty()) {
+                        Text(
+                            text = "Add at least one video or audio clip to the timeline first.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary
+                        )
+                    } else {
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.height(145.dp)
+                        ) {
+                            items(avClips, key = { it.id }) { clip ->
+                                val checked = clip.id in chosenClipIds
+                                val trackLabel = uiState.project.tracks.firstOrNull { it.id == clip.trackId }?.label ?: ""
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (checked) colors.accentContainer.copy(alpha = 0.45f) else colors.card)
+                                        .clickable {
+                                            chosenClipIds = if (checked) {
+                                                chosenClipIds - clip.id
+                                            } else {
+                                                chosenClipIds + clip.id
+                                            }
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                        .testTag("transcribe_clip_${clip.id}"),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = checked,
+                                        onCheckedChange = { isChecked ->
+                                            chosenClipIds = if (isChecked) {
+                                                chosenClipIds + clip.id
+                                            } else {
+                                                chosenClipIds - clip.id
+                                            }
+                                        },
+                                        colors = CheckboxDefaults.colors(
+                                            checkedColor = colors.accent,
+                                            uncheckedColor = colors.textSecondary
+                                        )
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = clip.name,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "$trackLabel · ${formatDurationShort(clip.durationMs)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (!selectedModelDownloaded && !isDownloading) {
+                        Text(
+                            text = "Download the selected Whisper model above before transcribing.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { onConfirmTranscribeClips(chosenClipIds, chosenModelId) },
+                    enabled = chosenClipIds.isNotEmpty() && selectedModelDownloaded && !isDownloading && !uiState.isProcessingAiTask,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accent,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    modifier = Modifier.testTag("confirm_transcribe_clips_button")
+                ) {
+                    Text("Transcribe (${chosenClipIds.size})")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissTranscribeDialog) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+            }
         )
     }
 }
@@ -755,7 +1297,7 @@ private fun EditorTopBar(
                 ) {
                     Box {
                         Icon(
-                            imageVector = Icons.Rounded.GridOn,
+                            imageVector = rememberMagnetSnapIcon(),
                             contentDescription = if (isSnapEnabled) "Magnetic Snap Enabled" else "Magnetic Snap Disabled",
                             tint = if (isSnapEnabled) colors.accent else colors.textMuted,
                             modifier = Modifier.size(18.dp)
@@ -961,17 +1503,15 @@ private fun ProjectsSheet(
                                 color = colors.textSecondary
                             )
                         }
-                        if (!isCurrent && projects.size > 1) {
-                            IconButton(
-                                onClick = { onDeleteProject(proj.id) },
-                                modifier = Modifier.minimumInteractiveComponentSize()
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.DeleteOutline,
-                                    contentDescription = "Delete project",
-                                    tint = colors.error
-                                )
-                            }
+                        IconButton(
+                            onClick = { onDeleteProject(proj.id) },
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Delete project",
+                                tint = colors.error
+                            )
                         }
                     }
                 }
@@ -1075,4 +1615,81 @@ private fun AddTextOverlayDialog(
             }
         }
     )
+}
+
+@Composable
+private fun CaptionChooserRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    tint: Color,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    val colors = LocalGradenColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.card)
+            .border(0.7.dp, tint.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(tint.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = title, tint = tint, modifier = Modifier.size(18.dp))
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+            Text(text = subtitle, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+        }
+    }
+}
+
+@Composable
+private fun rememberMagnetSnapIcon(): ImageVector = remember {
+    ImageVector.Builder(
+        name = "MagnetSnap",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        // Horseshoe magnet U-body + pole tips
+        path(
+            fill = SolidColor(Color.Black),
+            pathFillType = PathFillType.NonZero
+        ) {
+            moveTo(5f, 3f)
+            lineTo(9f, 3f)
+            lineTo(9f, 7f)
+            lineTo(5f, 7f)
+            close()
+            moveTo(15f, 3f)
+            lineTo(19f, 3f)
+            lineTo(19f, 7f)
+            lineTo(15f, 7f)
+            close()
+            moveTo(5f, 8.5f)
+            lineTo(9f, 8.5f)
+            lineTo(9f, 13.5f)
+            curveTo(9f, 15.16f, 10.34f, 16.5f, 12f, 16.5f)
+            curveTo(13.66f, 16.5f, 15f, 15.16f, 15f, 13.5f)
+            lineTo(15f, 8.5f)
+            lineTo(19f, 8.5f)
+            lineTo(19f, 13.5f)
+            curveTo(19f, 17.37f, 15.87f, 20.5f, 12f, 20.5f)
+            curveTo(8.13f, 20.5f, 5f, 17.37f, 5f, 13.5f)
+            close()
+        }
+    }.build()
 }

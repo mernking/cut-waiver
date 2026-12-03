@@ -21,13 +21,25 @@ import kotlin.math.sin
  */
 object GLTransitionEngine {
 
-    fun evaluateProgress(clip: TimelineClip, playheadMs: Long): Float? {
+    fun evaluateProgress(clip: TimelineClip, playheadMs: Long): Float? =
+        evaluateInProgress(clip, playheadMs)
+
+    fun evaluateInProgress(clip: TimelineClip, playheadMs: Long): Float? {
         val tr = clip.transitionIn ?: return null
         if (tr.type == GLTransitionType.NONE || tr.durationMs <= 0L) return null
         val endTr = (clip.startTimeMs + tr.durationMs).coerceAtMost(clip.endTimeMs)
         if (playheadMs < clip.startTimeMs || playheadMs >= endTr) return null
         val span = (endTr - clip.startTimeMs).coerceAtLeast(1L).toFloat()
         return ((playheadMs - clip.startTimeMs) / span).coerceIn(0f, 1f)
+    }
+
+    fun evaluateOutProgress(clip: TimelineClip, playheadMs: Long): Float? {
+        val tr = clip.transitionOut ?: return null
+        if (tr.type == GLTransitionType.NONE || tr.durationMs <= 0L) return null
+        val startTr = (clip.endTimeMs - tr.durationMs).coerceAtLeast(clip.startTimeMs)
+        if (playheadMs < startTr || playheadMs >= clip.endTimeMs) return null
+        val span = (clip.endTimeMs - startTr).coerceAtLeast(1L).toFloat()
+        return ((playheadMs - startTr) / span).coerceIn(0f, 1f)
     }
 
     fun blendFrames(
@@ -87,6 +99,32 @@ object GLTransitionEngine {
                     drawBitmap(toBmp, 0f, 0f, paint)
                 }
             }
+            GLTransitionType.DIRECTIONAL_SLIDE -> {
+                val rad = Math.toRadians(transition.angleDeg.toDouble())
+                val dx = cos(rad).toFloat()
+                val dy = sin(rad).toFloat()
+                if (kotlin.math.abs(dx) >= kotlin.math.abs(dy)) {
+                    val sign = if (dx >= 0f) 1f else -1f
+                    canvas.drawBitmap(baseFrom, sign * w * p, 0f, paint)
+                    canvas.drawBitmap(toBmp, sign * w * (p - 1f), 0f, paint)
+                } else {
+                    val sign = if (dy >= 0f) 1f else -1f
+                    canvas.drawBitmap(baseFrom, 0f, sign * h * p, paint)
+                    canvas.drawBitmap(toBmp, 0f, sign * h * (p - 1f), paint)
+                }
+            }
+            GLTransitionType.DOORWAY -> {
+                canvas.drawBitmap(toBmp, 0f, 0f, paint)
+                val halfOpen = (w * 0.5f) * p
+                canvas.withSave {
+                    clipRect(0f, 0f, (w * 0.5f - halfOpen).coerceAtLeast(0f), h.toFloat())
+                    drawBitmap(baseFrom, -halfOpen, 0f, paint)
+                }
+                canvas.withSave {
+                    clipRect((w * 0.5f + halfOpen).coerceAtMost(w.toFloat()), 0f, w.toFloat(), h.toFloat())
+                    drawBitmap(baseFrom, halfOpen, 0f, paint)
+                }
+            }
             GLTransitionType.CROSS_ZOOM -> {
                 val fromScale = 1f + p * 0.7f
                 val toScale = 1.6f - p * 0.6f
@@ -100,6 +138,20 @@ object GLTransitionEngine {
                 canvas.withSave {
                     translate(w / 2f, h / 2f)
                     scale(toScale, toScale)
+                    drawBitmap(toBmp, -w / 2f, -h / 2f, paint)
+                }
+            }
+            GLTransitionType.ZOOM_CIRCLES -> {
+                canvas.drawBitmap(baseFrom, 0f, 0f, paint)
+                val maxR = Math.hypot((w / 2.0), (h / 2.0)).toFloat() * 1.15f
+                val ringScale = (0.65f + 0.35f * p)
+                val path = Path().apply {
+                    addCircle(w / 2f, h / 2f, maxR * p, Path.Direction.CW)
+                }
+                canvas.withSave {
+                    clipPath(path)
+                    translate(w / 2f, h / 2f)
+                    scale(ringScale, ringScale)
                     drawBitmap(toBmp, -w / 2f, -h / 2f, paint)
                 }
             }
@@ -128,6 +180,22 @@ object GLTransitionEngine {
                     drawBitmap(toBmp, 0f, 0f, paint)
                 }
             }
+            GLTransitionType.WINDOW_SLICE -> {
+                canvas.drawBitmap(baseFrom, 0f, 0f, paint)
+                val slices = 10
+                val sliceW = w / slices.toFloat()
+                for (i in 0 until slices) {
+                    val left = i * sliceW
+                    val threshold = (i.toFloat() / slices) * 0.45f
+                    val sliceProg = ((p - threshold) / 0.55f).coerceIn(0f, 1f)
+                    if (sliceProg > 0f) {
+                        canvas.withSave {
+                            clipRect(left, 0f, left + sliceW * sliceProg, h.toFloat())
+                            drawBitmap(toBmp, 0f, 0f, paint)
+                        }
+                    }
+                }
+            }
             GLTransitionType.SWIRL -> {
                 val rot = sin(p * PI.toFloat()) * 180f
                 val scale = 1f - 0.15f * sin(p * PI.toFloat())
@@ -144,6 +212,37 @@ object GLTransitionEngine {
                     rotate(-rot * (1f - p))
                     drawBitmap(toBmp, -w / 2f, -h / 2f, paint)
                 }
+            }
+            GLTransitionType.RIPPLE -> {
+                val wave = sin(p * PI.toFloat() * 4f) * (1f - p) * 0.08f
+                paint.alpha = ((1f - p) * 255).toInt()
+                canvas.withSave {
+                    translate(w / 2f, h / 2f)
+                    scale(1f + wave, 1f - wave * 0.6f)
+                    drawBitmap(baseFrom, -w / 2f, -h / 2f, paint)
+                }
+                paint.alpha = (p * 255).toInt()
+                canvas.drawBitmap(toBmp, 0f, 0f, paint)
+            }
+            GLTransitionType.DREAMY -> {
+                val driftX = sin(p * PI.toFloat() * 2f) * w * 0.025f * (1f - p)
+                paint.alpha = ((1f - p) * 255).toInt()
+                canvas.drawBitmap(baseFrom, driftX, 0f, paint)
+                paint.alpha = (p * 255).toInt()
+                canvas.drawBitmap(toBmp, 0f, 0f, paint)
+                val mistAlpha = (sin(p * PI.toFloat()) * 85f).toInt().coerceIn(0, 100)
+                canvas.drawColor(Color.argb(mistAlpha, 255, 240, 224))
+            }
+            GLTransitionType.LUMINANCE_MELT -> {
+                val meltScale = 1f + p * 0.08f
+                paint.alpha = ((1f - p) * 255).toInt()
+                canvas.withSave {
+                    translate(w / 2f, h / 2f)
+                    scale(meltScale, meltScale)
+                    drawBitmap(baseFrom, -w / 2f, -h / 2f, paint)
+                }
+                paint.alpha = ((p * p) * 255).toInt().coerceIn(0, 255)
+                canvas.drawBitmap(toBmp, 0f, 0f, paint)
             }
             GLTransitionType.CUBE -> {
                 val splitX = w * (1f - p)

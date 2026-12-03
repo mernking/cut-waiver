@@ -41,11 +41,13 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.MovieCreation
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Theaters
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -54,6 +56,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -72,6 +75,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.model.AppSettings
 import com.example.model.GradenProject
 import com.example.model.MediaType
 import com.example.model.SocialAspectPreset
@@ -86,8 +90,10 @@ import java.util.Locale
 fun HomeScreen(
     projects: List<GradenProject>,
     showNewProjectDialog: Boolean,
+    appSettings: AppSettings = AppSettings(),
     statusToast: String?,
     onSetShowNewProjectDialog: (Boolean) -> Unit,
+    onOpenSettings: () -> Unit = {},
     onCreateProject: (String, SocialAspectPreset, Int) -> Unit,
     onImportProjectClick: () -> Unit,
     onOpenProject: (String) -> Unit,
@@ -125,40 +131,63 @@ fun HomeScreen(
                 .testTag("home_screen_root"),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            // Brand Header matching screenshot: Orange filmstrip badge + Cut Waiver + project count
+            // Brand Header matching screenshot: Orange filmstrip badge + Cut Waiver + Settings button
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Box(
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(colors.accent, colors.accentPressed)
+                                )
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Theaters,
+                            contentDescription = "Cut Waiver logo",
+                            tint = Color.Black,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = "Cut Waiver",
+                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = "${projects.size} project${if (projects.size == 1) "" else "s"} · Proxy ${appSettings.proxyRatio.label}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onOpenSettings,
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .size(44.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(
-                            Brush.linearGradient(
-                                listOf(colors.accent, colors.accentPressed)
-                            )
-                        ),
-                    contentAlignment = Alignment.Center
+                        .clip(CircleShape)
+                        .background(colors.card)
+                        .border(0.8.dp, colors.border, CircleShape)
+                        .testTag("home_settings_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Theaters,
-                        contentDescription = "Cut Waiver logo",
-                        tint = Color.Black,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-                Column {
-                    Text(
-                        text = "Cut Waiver",
-                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                        color = colors.textPrimary
-                    )
-                    Text(
-                        text = "${projects.size} project${if (projects.size == 1) "" else "s"}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = "Settings",
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(21.dp)
                     )
                 }
             }
@@ -290,22 +319,71 @@ fun HomeScreen(
                 )
             }
 
-            // Recent Projects Grid
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 156.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                contentPadding = PaddingValues(bottom = 16.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-            ) {
-                items(projects, key = { it.id }) { proj ->
-                    RecentProjectCard(
-                        project = proj,
-                        onClick = { onOpenProject(proj.id) },
-                        onLongClick = { actionTargetProject = proj }
-                    )
+            // Recent Projects Grid or Clean Empty State
+            if (projects.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(colors.panel)
+                        .border(0.8.dp, colors.borderSubtle, RoundedCornerShape(18.dp))
+                        .padding(24.dp)
+                        .testTag("home_empty_projects_state"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MovieCreation,
+                            contentDescription = "No projects",
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(40.dp)
+                        )
+                        Text(
+                            text = "No projects yet",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = "Start a new Cut Waiver edit or import a .cwaiver project file.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary
+                        )
+                        Button(
+                            onClick = { onSetShowNewProjectDialog(true) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.accent,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.testTag("home_empty_create_button")
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Create New Project")
+                        }
+                    }
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 156.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    items(projects, key = { it.id }) { proj ->
+                        RecentProjectCard(
+                            project = proj,
+                            onClick = { onOpenProject(proj.id) },
+                            onLongClick = { actionTargetProject = proj }
+                        )
+                    }
                 }
             }
         }
@@ -360,15 +438,13 @@ fun HomeScreen(
                         actionTargetProject = null
                         onDuplicateProject(menuProj.id)
                     }
-                    if (projects.size > 1) {
-                        HomeMenuActionRow(
-                            icon = Icons.Rounded.DeleteOutline,
-                            label = "Delete project",
-                            tint = colors.error
-                        ) {
-                            actionTargetProject = null
-                            onDeleteProject(menuProj.id)
-                        }
+                    HomeMenuActionRow(
+                        icon = Icons.Rounded.DeleteOutline,
+                        label = "Delete project",
+                        tint = colors.error
+                    ) {
+                        actionTargetProject = null
+                        onDeleteProject(menuProj.id)
                     }
                 }
             },

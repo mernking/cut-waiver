@@ -1,0 +1,1031 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CenterFocusStrong
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ClosedCaption
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Diamond
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.FontDownload
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.RangeSlider
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.engine.ShapeAndMaskEngine
+import com.example.engine.SrtParserAndFontEngine
+import com.example.engine.TransformMath
+import com.example.engine.formatDurationShort
+import com.example.model.CaptionStylePreset
+import com.example.model.ClipMask
+import com.example.model.ClipShapeSpec
+import com.example.model.CustomFontEntry
+import com.example.model.MaskCombineMode
+import com.example.model.MaskScope
+import com.example.model.MaskType
+import com.example.model.ShapeType
+import com.example.model.TextAlignMode
+import com.example.model.TimelineClip
+import com.example.ui.theme.LocalGradenColors
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+@Composable
+fun MaskInspectorPane(
+    clip: TimelineClip,
+    playheadMs: Long,
+    selectedMaskId: String?,
+    autoKeyframeEnabled: Boolean,
+    isProcessingAiTask: Boolean,
+    onSelectMask: (String?) -> Unit,
+    onAddMask: (MaskType) -> Unit,
+    onUpdateMask: (ClipMask) -> Unit,
+    onRemoveMask: (String) -> Unit,
+    onToggleMaskKeyframe: (String) -> Unit,
+    onPrevMaskKeyframe: (String) -> Unit,
+    onNextMaskKeyframe: (String) -> Unit,
+    onMotionTrackMask: (String) -> Unit
+) {
+    val colors = LocalGradenColors.current
+    val activeMask = clip.masks.firstOrNull { it.id == selectedMaskId } ?: clip.masks.firstOrNull()
+    val localMs = TransformMath.clampClipLocalMs(clip, playheadMs)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Add Mask Picker Row (all 9 MaskTypes)
+        Text("Add Mask Layer", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            MaskType.entries.forEach { mType ->
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.card)
+                        .border(0.7.dp, colors.border, RoundedCornerShape(10.dp))
+                        .clickable { onAddMask(mType) }
+                        .padding(horizontal = 9.dp, vertical = 6.dp)
+                        .testTag("add_mask_${mType.name.lowercase()}"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.accent, modifier = Modifier.size(13.dp))
+                    Text(mType.displayName, style = MaterialTheme.typography.labelSmall, color = colors.textPrimary)
+                }
+            }
+        }
+
+        // Attached Masks Pills
+        if (clip.masks.isEmpty()) {
+            Text(
+                text = "Tap a mask type above to isolate parts of this clip or apply FX inside a region.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary
+            )
+            return
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            clip.masks.forEachIndexed { idx, mask ->
+                val isSel = mask.id == activeMask?.id
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isSel) colors.accentContainer else colors.panel)
+                        .border(0.8.dp, if (isSel) colors.accent else colors.borderSubtle, RoundedCornerShape(10.dp))
+                        .clickable { onSelectMask(mask.id) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .testTag("mask_pill_$idx"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = "${idx + 1}. ${mask.type.displayName}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isSel) colors.accent else colors.textPrimary
+                    )
+                    Icon(
+                        imageVector = if (mask.enabled) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                        contentDescription = "Toggle mask",
+                        tint = if (mask.enabled) colors.textSecondary else colors.error,
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clickable { onUpdateMask(mask.copy(enabled = !mask.enabled)) }
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "Remove mask",
+                        tint = colors.error,
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clickable { onRemoveMask(mask.id) }
+                    )
+                }
+            }
+        }
+
+        if (activeMask != null) {
+            val eval = ShapeAndMaskEngine.evaluateMaskAt(activeMask, localMs)
+            val hasKf = activeMask.keyframes.any { abs(it.timeOffsetMs - localMs) <= 60L }
+
+            // Combine Mode + Scope + Invert Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                MaskCombineMode.entries.forEach { mode ->
+                    val sel = activeMask.combineMode == mode
+                    ChipPill(
+                        label = mode.displayName,
+                        selected = sel,
+                        accent = colors.clipBlue,
+                        onClick = { onUpdateMask(activeMask.copy(combineMode = mode)) },
+                        testTag = "mask_combine_${mode.name.lowercase()}"
+                    )
+                }
+                MaskScope.entries.forEach { scope ->
+                    val sel = activeMask.scope == scope
+                    ChipPill(
+                        label = scope.displayName,
+                        selected = sel,
+                        accent = colors.accent,
+                        onClick = { onUpdateMask(activeMask.copy(scope = scope)) },
+                        testTag = "mask_scope_${scope.name.lowercase()}"
+                    )
+                }
+                ChipPill(
+                    label = if (activeMask.inverted) "Inverted" else "Invert",
+                    selected = activeMask.inverted,
+                    accent = colors.error,
+                    onClick = { onUpdateMask(activeMask.copy(inverted = !activeMask.inverted)) },
+                    testTag = "mask_invert_toggle"
+                )
+            }
+
+            if (activeMask.type == MaskType.TRACKING) {
+                Button(
+                    onClick = { onMotionTrackMask(activeMask.id) },
+                    enabled = !isProcessingAiTask,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accentContainer,
+                        contentColor = colors.accent
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("mask_run_motion_track")
+                ) {
+                    Icon(Icons.Rounded.CenterFocusStrong, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.size(6.dp))
+                    Text(if (isProcessingAiTask) "Tracking frames..." else "Auto Motion Track Across Clip")
+                }
+            }
+
+            // Keyframe Header Bar
+            KeyframeControlsBar(
+                label = "${activeMask.type.displayName} Keyframes (${activeMask.keyframes.size})",
+                hasKfHere = hasKf,
+                autoOn = autoKeyframeEnabled,
+                accent = colors.accent,
+                onPrev = { onPrevMaskKeyframe(activeMask.id) },
+                onToggle = { onToggleMaskKeyframe(activeMask.id) },
+                onNext = { onNextMaskKeyframe(activeMask.id) }
+            )
+
+            // Mask Geometry Sliders (Drag directly on preview too!)
+            val updateGeo: (ClipMask.() -> ClipMask) -> Unit = { transform ->
+                onUpdateMask(
+                    activeMask.copy(
+                        centerX = eval.centerX,
+                        centerY = eval.centerY,
+                        width = eval.width,
+                        height = eval.height,
+                        rotationDeg = eval.rotationDeg,
+                        cornerRadius = eval.cornerRadius,
+                        feather = eval.feather,
+                        expansion = eval.expansion,
+                        opacity = eval.opacity
+                    ).transform()
+                )
+            }
+
+            if (activeMask.type != MaskType.LUMA && activeMask.type != MaskType.CHROMA && activeMask.type != MaskType.MAGIC_AI) {
+                CompactSlider("Center X", "${(eval.centerX * 100).toInt()}%", eval.centerX, 0f..1f, colors.accent) {
+                    updateGeo { copy(centerX = it) }
+                }
+                CompactSlider("Center Y", "${(eval.centerY * 100).toInt()}%", eval.centerY, 0f..1f, colors.accent) {
+                    updateGeo { copy(centerY = it) }
+                }
+                CompactSlider("Width", "${(eval.width * 100).toInt()}%", eval.width, 0.05f..1.4f, colors.accent) {
+                    updateGeo { copy(width = it) }
+                }
+                CompactSlider("Height", "${(eval.height * 100).toInt()}%", eval.height, 0.05f..1.4f, colors.accent) {
+                    updateGeo { copy(height = it) }
+                }
+                CompactSlider("Rotation", String.format(Locale.US, "%.0f°", eval.rotationDeg), eval.rotationDeg, -180f..180f, colors.accent) {
+                    updateGeo { copy(rotationDeg = it) }
+                }
+            }
+
+            if (activeMask.type == MaskType.RECTANGLE) {
+                CompactSlider("Corner Radius", "${(eval.cornerRadius * 100).toInt()}%", eval.cornerRadius, 0f..0.5f, colors.accent) {
+                    updateGeo { copy(cornerRadius = it) }
+                }
+            }
+            if (activeMask.type == MaskType.LUMA) {
+                CompactSlider("Luma Min", "${(activeMask.thresholdMin * 100).toInt()}%", activeMask.thresholdMin, 0f..1f, colors.accent) {
+                    onUpdateMask(activeMask.copy(thresholdMin = it.coerceAtMost(activeMask.thresholdMax)))
+                }
+                CompactSlider("Luma Max", "${(activeMask.thresholdMax * 100).toInt()}%", activeMask.thresholdMax, 0f..1f, colors.accent) {
+                    onUpdateMask(activeMask.copy(thresholdMax = it.coerceAtLeast(activeMask.thresholdMin)))
+                }
+            }
+            if (activeMask.type == MaskType.CHROMA) {
+                CompactSlider("Target Hue", "${activeMask.chromaHueDeg.toInt()}°", activeMask.chromaHueDeg, 0f..360f, colors.audioGreen) {
+                    onUpdateMask(activeMask.copy(chromaHueDeg = it))
+                }
+            }
+
+            CompactSlider("Feather", "${(eval.feather * 100).toInt()}%", eval.feather, 0f..0.8f, colors.accent) {
+                updateGeo { copy(feather = it) }
+            }
+            CompactSlider("Expansion", String.format(Locale.US, "%+.0f%%", eval.expansion * 100f), eval.expansion, -0.35f..0.35f, colors.accent) {
+                updateGeo { copy(expansion = it) }
+            }
+            CompactSlider("Mask Opacity", "${(eval.opacity * 100).toInt()}%", eval.opacity, 0f..1f, colors.accent) {
+                updateGeo { copy(opacity = it) }
+            }
+
+            // Clip Active Range Slider
+            val maxDurF = clip.durationMs.coerceAtLeast(400L).toFloat()
+            Text(
+                text = "Mask Range · ${formatDurationShort(activeMask.rangeStartMs)} – ${formatDurationShort(activeMask.rangeEndMs)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textSecondary
+            )
+            RangeSlider(
+                value = activeMask.rangeStartMs.toFloat().coerceIn(0f, maxDurF)..activeMask.rangeEndMs.toFloat().coerceIn(0f, maxDurF),
+                onValueChange = { r ->
+                    onUpdateMask(activeMask.copy(rangeStartMs = r.start.toLong(), rangeEndMs = r.endInclusive.toLong()))
+                },
+                valueRange = 0f..maxDurF,
+                colors = SliderDefaults.colors(thumbColor = colors.accent, activeTrackColor = colors.accent, inactiveTrackColor = colors.border),
+                modifier = Modifier.fillMaxWidth().height(24.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun ShapeInspectorPane(
+    clip: TimelineClip,
+    playheadMs: Long,
+    autoKeyframeEnabled: Boolean,
+    onUpdateShape: (ClipShapeSpec) -> Unit,
+    onToggleShapeKeyframe: () -> Unit,
+    onPrevShapeKeyframe: () -> Unit,
+    onNextShapeKeyframe: () -> Unit
+) {
+    val colors = LocalGradenColors.current
+    val spec = clip.shapeSpec ?: ClipShapeSpec()
+    val localMs = TransformMath.clampClipLocalMs(clip, playheadMs)
+    val eval = ShapeAndMaskEngine.evaluateShapeAt(spec, localMs)
+    val hasKf = spec.keyframes.any { abs(it.timeOffsetMs - localMs) <= 60L }
+
+    val updateSpec: (ClipShapeSpec.() -> ClipShapeSpec) -> Unit = { fn ->
+        onUpdateShape(
+            spec.copy(
+                cornerRadiusDp = eval.cornerRadiusDp,
+                sides = eval.sides,
+                innerRadiusRatio = eval.innerRadiusRatio,
+                strokeWidthDp = eval.strokeWidthDp,
+                fillColorHex = eval.fillColorHex,
+                strokeColorHex = eval.strokeColorHex,
+                widthFraction = eval.widthFraction,
+                heightFraction = eval.heightFraction
+            ).fn()
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text("Shape Type", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            ShapeType.entries.forEach { sType ->
+                ChipPill(
+                    label = sType.displayName,
+                    selected = spec.type == sType,
+                    accent = colors.accent,
+                    onClick = { updateSpec { copy(type = sType) } },
+                    testTag = "shape_type_${sType.name.lowercase()}"
+                )
+            }
+        }
+
+        KeyframeControlsBar(
+            label = "Shape Keyframes (${spec.keyframes.size})",
+            hasKfHere = hasKf,
+            autoOn = autoKeyframeEnabled,
+            accent = colors.accent,
+            onPrev = onPrevShapeKeyframe,
+            onToggle = onToggleShapeKeyframe,
+            onNext = onNextShapeKeyframe
+        )
+
+        CompactSlider("Width", "${(eval.widthFraction * 100).toInt()}%", eval.widthFraction, 0.08f..0.95f, colors.accent) {
+            updateSpec { copy(widthFraction = it) }
+        }
+        CompactSlider("Height", "${(eval.heightFraction * 100).toInt()}%", eval.heightFraction, 0.08f..0.95f, colors.accent) {
+            updateSpec { copy(heightFraction = it) }
+        }
+        if (spec.type.supportsRadius) {
+            CompactSlider("Corner Radius", "${eval.cornerRadiusDp.toInt()} dp", eval.cornerRadiusDp, 0f..140f, colors.accent) {
+                updateSpec { copy(cornerRadiusDp = it) }
+            }
+        }
+        if (spec.type.supportsSides) {
+            CompactSlider("Sides / Points", "${eval.sides}", eval.sides.toFloat(), 3f..14f, colors.accent) {
+                updateSpec { copy(sides = it.roundToInt().coerceIn(3, 16)) }
+            }
+        }
+        if (spec.type == ShapeType.STAR) {
+            CompactSlider("Inner Ratio", "${(eval.innerRadiusRatio * 100).toInt()}%", eval.innerRadiusRatio, 0.2f..0.85f, colors.accent) {
+                updateSpec { copy(innerRadiusRatio = it) }
+            }
+        }
+        CompactSlider("Stroke Width", "${eval.strokeWidthDp.toInt()} dp", eval.strokeWidthDp, 0f..36f, colors.accent) {
+            updateSpec { copy(strokeWidthDp = it) }
+        }
+        CompactSlider("Fill Opacity", "${(spec.fillAlpha * 100).toInt()}%", spec.fillAlpha, 0f..1f, colors.accent) {
+            updateSpec { copy(fillAlpha = it) }
+        }
+
+        // Fill & Stroke Color Swatches
+        val swatches = listOf(0xFFFF9100L, 0xFFFFFFFFL, 0xFF3B82F6L, 0xFF22C55EL, 0xFFEF4444L, 0xFFA855F7L, 0xFF111827L)
+        SwatchRow("Fill Color", swatches, eval.fillColorHex, colors.accent) { hex ->
+            updateSpec { copy(fillColorHex = hex) }
+        }
+        SwatchRow("Stroke Color", swatches, eval.strokeColorHex, colors.accent) { hex ->
+            updateSpec { copy(strokeColorHex = hex) }
+        }
+    }
+}
+
+@Composable
+fun TextStyleInspectorPane(
+    clip: TimelineClip,
+    uploadedFonts: List<CustomFontEntry>,
+    isProcessingAiTask: Boolean,
+    onEditTextClick: () -> Unit,
+    onImportSrtClick: () -> Unit,
+    onRunAutoCaptionsClick: () -> Unit,
+    onUploadCustomFontClick: () -> Unit,
+    onUpdateTextStyle: (
+        preset: CaptionStylePreset?,
+        textScale: Float?,
+        align: TextAlignMode?,
+        isBold: Boolean?,
+        isItalic: Boolean?,
+        textColorHex: Long?,
+        bgColorHex: Long?,
+        highlightColorHex: Long?,
+        fontName: String?,
+        fontFilePath: String?
+    ) -> Unit
+) {
+    val colors = LocalGradenColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Quick Actions: Edit Copy / Import .srt / ONNX Auto-Captions
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            ActionMiniPill(
+                icon = Icons.Rounded.Edit,
+                label = "Edit Text",
+                tint = colors.accent,
+                onClick = onEditTextClick,
+                modifier = Modifier.weight(1f),
+                testTag = "text_style_edit_copy"
+            )
+            ActionMiniPill(
+                icon = Icons.Rounded.FileUpload,
+                label = "Import .srt",
+                tint = colors.clipBlue,
+                onClick = onImportSrtClick,
+                modifier = Modifier.weight(1f),
+                testTag = "text_style_import_srt"
+            )
+            ActionMiniPill(
+                icon = Icons.Rounded.AutoAwesome,
+                label = if (isProcessingAiTask) "Analyzing..." else "Auto Caption",
+                tint = colors.audioGreen,
+                onClick = onRunAutoCaptionsClick,
+                modifier = Modifier.weight(1f),
+                testTag = "text_style_auto_caption"
+            )
+        }
+
+        // YouTube Caption Presets
+        Text("YouTube Caption Preset", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            CaptionStylePreset.entries.forEach { preset ->
+                ChipPill(
+                    label = preset.displayName,
+                    selected = clip.textStylePreset == preset,
+                    accent = colors.textPurple,
+                    onClick = { onUpdateTextStyle(preset, null, null, null, null, null, null, null, null, null) },
+                    testTag = "caption_preset_${preset.name.lowercase()}"
+                )
+            }
+        }
+
+        // Font Family Visual Aa Preview Strip + All Fonts Grid Dialog
+        var showAllFontsModal by remember { mutableStateOf(false) }
+        val builtinFonts = remember {
+            listOf(
+                CustomFontEntry("System Bold", ""),
+                CustomFontEntry("System Sans", ""),
+                CustomFontEntry("System Serif", ""),
+                CustomFontEntry("System Mono", "")
+            )
+        }
+        val allFonts = remember(uploadedFonts) { builtinFonts + uploadedFonts }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Font · ${clip.fontName}",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.cardHigh)
+                        .border(0.7.dp, colors.border, RoundedCornerShape(10.dp))
+                        .clickable { showAllFontsModal = true }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .testTag("text_style_all_fonts_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(Icons.Rounded.GridView, contentDescription = "All Fonts", tint = colors.textPrimary, modifier = Modifier.size(13.dp))
+                    Text("All Fonts (${allFonts.size})", style = MaterialTheme.typography.labelSmall, color = colors.textPrimary)
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.cardHigh)
+                        .border(0.7.dp, colors.accent, RoundedCornerShape(10.dp))
+                        .clickable(onClick = onUploadCustomFontClick)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .testTag("text_style_upload_font"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(Icons.Rounded.FolderOpen, contentDescription = "Import Font Folder", tint = colors.accent, modifier = Modifier.size(13.dp))
+                    Text("Font Folder", style = MaterialTheme.typography.labelSmall, color = colors.accent)
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            allFonts.forEach { font ->
+                val isBuiltIn = font.filePath.isBlank()
+                val isSelected = if (isBuiltIn) {
+                    clip.fontName == font.name && clip.fontFilePath.isNullOrBlank()
+                } else {
+                    clip.fontFilePath == font.filePath
+                }
+                FontSpecimenCard(
+                    font = font,
+                    selected = isSelected,
+                    compact = true,
+                    onClick = {
+                        onUpdateTextStyle(null, null, null, null, null, null, null, null, font.name, font.filePath)
+                    },
+                    testTag = if (isBuiltIn) {
+                        "font_sys_${font.name.lowercase().replace(' ', '_')}"
+                    } else {
+                        "font_custom_${font.name.lowercase()}"
+                    }
+                )
+            }
+        }
+
+        if (showAllFontsModal) {
+            AllFontsPickerModal(
+                fonts = allFonts,
+                selectedFontName = clip.fontName,
+                selectedFontPath = clip.fontFilePath,
+                onSelectFont = { entry ->
+                    onUpdateTextStyle(null, null, null, null, null, null, null, null, entry.name, entry.filePath)
+                    showAllFontsModal = false
+                },
+                onImportFolder = onUploadCustomFontClick,
+                onDismiss = { showAllFontsModal = false }
+            )
+        }
+
+        // Alignment + Bold / Italic
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            TextAlignMode.entries.forEach { align ->
+                ChipPill(
+                    label = align.displayName,
+                    selected = clip.textAlign == align,
+                    accent = colors.textPurple,
+                    onClick = { onUpdateTextStyle(null, null, align, null, null, null, null, null, null, null) },
+                    testTag = "text_align_${align.name.lowercase()}"
+                )
+            }
+            ChipPill(
+                label = "B",
+                selected = clip.textIsBold,
+                accent = colors.accent,
+                onClick = { onUpdateTextStyle(null, null, null, !clip.textIsBold, null, null, null, null, null, null) },
+                testTag = "text_bold_toggle"
+            )
+            ChipPill(
+                label = "I",
+                selected = clip.textIsItalic,
+                accent = colors.accent,
+                onClick = { onUpdateTextStyle(null, null, null, null, !clip.textIsItalic, null, null, null, null, null) },
+                testTag = "text_italic_toggle"
+            )
+        }
+
+        CompactSlider("Text Size", "${(clip.textScale * 100).toInt()}%", clip.textScale, 0.5f..2.6f, colors.textPurple) {
+            onUpdateTextStyle(null, it, null, null, null, null, null, null, null, null)
+        }
+
+        val textSwatches = listOf(0xFFFFFFFFL, 0xFFFFD600L, 0xFFFF9100L, 0xFF38BDF8L, 0xFF22C55EL, 0xFFEF4444L, 0xFF111111L)
+        val bgSwatches = listOf(0xB40C0C10L, 0xEE000000L, 0xD91E293BL, 0xCCF97316L, 0xCCFFFFFFL, 0x00000000L)
+        SwatchRow("Text Color", textSwatches, clip.textColorHex, colors.textPurple) { hex ->
+            onUpdateTextStyle(null, null, null, null, null, hex, null, null, null, null)
+        }
+        SwatchRow("Box / Backdrop", bgSwatches, clip.textBgColorHex, colors.textPurple) { hex ->
+            onUpdateTextStyle(null, null, null, null, null, null, hex, null, null, null)
+        }
+        SwatchRow("Word Highlight", textSwatches, clip.textHighlightColorHex, colors.accent) { hex ->
+            onUpdateTextStyle(null, null, null, null, null, null, null, hex, null, null)
+        }
+    }
+}
+
+@Composable
+private fun KeyframeControlsBar(
+    label: String,
+    hasKfHere: Boolean,
+    autoOn: Boolean,
+    accent: Color,
+    onPrev: () -> Unit,
+    onToggle: () -> Unit,
+    onNext: () -> Unit
+) {
+    val colors = LocalGradenColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.panel)
+            .border(0.6.dp, colors.borderSubtle, RoundedCornerShape(10.dp))
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (autoOn) {
+                Text("AUTO", style = MaterialTheme.typography.labelSmall, color = accent)
+            }
+            Icon(Icons.Rounded.ChevronLeft, contentDescription = "Prev keyframe", tint = colors.textSecondary, modifier = Modifier.size(18.dp).clickable(onClick = onPrev))
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (hasKfHere) colors.accentContainer else colors.card)
+                    .border(0.7.dp, if (hasKfHere) accent else colors.border, RoundedCornerShape(8.dp))
+                    .clickable(onClick = onToggle)
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Icon(Icons.Rounded.Diamond, contentDescription = "Toggle keyframe", tint = if (hasKfHere) accent else colors.textSecondary, modifier = Modifier.size(11.dp))
+                Text(if (hasKfHere) "Keyed" else "+ Key", style = MaterialTheme.typography.labelSmall, color = if (hasKfHere) accent else colors.textPrimary)
+            }
+            Icon(Icons.Rounded.ChevronRight, contentDescription = "Next keyframe", tint = colors.textSecondary, modifier = Modifier.size(18.dp).clickable(onClick = onNext))
+        }
+    }
+}
+
+@Composable
+private fun CompactSlider(
+    label: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    accent: Color,
+    onChange: (Float) -> Unit
+) {
+    val colors = LocalGradenColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+            Text(valueText, style = MaterialTheme.typography.labelSmall, color = accent)
+        }
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onChange,
+            valueRange = range,
+            colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent, inactiveTrackColor = colors.border),
+            modifier = Modifier.fillMaxWidth().height(22.dp)
+        )
+    }
+}
+
+@Composable
+private fun ChipPill(
+    label: String,
+    selected: Boolean,
+    accent: Color,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val colors = LocalGradenColors.current
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) accent.copy(alpha = 0.22f) else colors.card)
+            .border(0.8.dp, if (selected) accent else colors.borderSubtle, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 5.dp)
+            .testTag(testTag)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
+            color = if (selected) accent else colors.textPrimary
+        )
+    }
+}
+
+@Composable
+private fun ActionMiniPill(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    testTag: String
+) {
+    val colors = LocalGradenColors.current
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(tint.copy(alpha = 0.14f))
+            .border(0.8.dp, tint.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 7.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(14.dp))
+        Spacer(Modifier.size(4.dp))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun SwatchRow(
+    label: String,
+    swatches: List<Long>,
+    selectedHex: Long,
+    accent: Color,
+    onSelect: (Long) -> Unit
+) {
+    val colors = LocalGradenColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            swatches.forEach { hex ->
+                val isSel = selectedHex == hex
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(Color(hex))
+                        .border(if (isSel) 2.dp else 0.6.dp, if (isSel) accent else colors.border, CircleShape)
+                        .clickable { onSelect(hex) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberComposeFontFamily(font: CustomFontEntry): FontFamily {
+    return remember(font.filePath, font.name) {
+        if (font.filePath.isNotBlank()) {
+            val tf = SrtParserAndFontEngine.loadTypefaceForUi(font.filePath, font.name)
+            if (tf != null) FontFamily(tf) else FontFamily.SansSerif
+        } else {
+            when (font.name) {
+                "System Serif" -> FontFamily.Serif
+                "System Mono" -> FontFamily.Monospace
+                else -> FontFamily.SansSerif
+            }
+        }
+    }
+}
+
+@Composable
+private fun FontSpecimenCard(
+    font: CustomFontEntry,
+    selected: Boolean,
+    compact: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val colors = LocalGradenColors.current
+    val composeFont = rememberComposeFontFamily(font)
+    val fontWeight = if (font.name.contains("Bold", ignoreCase = true)) FontWeight.Bold else FontWeight.Medium
+
+    Column(
+        modifier = Modifier
+            .then(if (compact) Modifier.width(86.dp) else Modifier.fillMaxWidth())
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) colors.cardHigh else colors.panel)
+            .border(
+                width = if (selected) 1.4.dp else 0.6.dp,
+                color = if (selected) colors.accent else colors.borderSubtle,
+                shape = RoundedCornerShape(12.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = if (compact) 8.dp else 10.dp, vertical = if (compact) 8.dp else 14.dp)
+            .testTag(testTag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp)
+    ) {
+        Text(
+            text = "Aa",
+            fontFamily = composeFont,
+            fontWeight = fontWeight,
+            fontSize = if (compact) 26.sp else 38.sp,
+            lineHeight = if (compact) 30.sp else 42.sp,
+            color = if (selected) colors.accent else Color.White,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = font.name.removePrefix("System "),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (selected) colors.accent else colors.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+@Composable
+private fun AllFontsPickerModal(
+    fonts: List<CustomFontEntry>,
+    selectedFontName: String,
+    selectedFontPath: String?,
+    onSelectFont: (CustomFontEntry) -> Unit,
+    onImportFolder: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalGradenColors.current
+    var searchQuery by remember { mutableStateOf("") }
+    var showSearch by remember { mutableStateOf(false) }
+
+    val filtered = remember(fonts, searchQuery) {
+        if (searchQuery.isBlank()) fonts
+        else fonts.filter { it.name.contains(searchQuery.trim(), ignoreCase = true) }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = colors.canvas,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("all_fonts_modal")
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Dark Top Bar matching All Fonts modal reference
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.panel)
+                        .border(0.5.dp, colors.borderSubtle)
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    IconButton(
+                        onClick = { showSearch = !showSearch },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("all_fonts_search_toggle")
+                    ) {
+                        Icon(Icons.Rounded.Search, contentDescription = "Search Fonts", tint = colors.textPrimary)
+                    }
+                    Text(
+                        text = "All Fonts",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textPrimary
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.card)
+                                .border(0.7.dp, colors.accent, RoundedCornerShape(10.dp))
+                                .clickable(onClick = onImportFolder)
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .testTag("all_fonts_import_folder"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = "Import Folder", tint = colors.accent, modifier = Modifier.size(15.dp))
+                            Text("Font Folder", style = MaterialTheme.typography.labelSmall, color = colors.accent)
+                        }
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("all_fonts_close_button")
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close All Fonts", tint = colors.textPrimary)
+                        }
+                    }
+                }
+
+                if (showSearch) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Search fonts...", color = colors.textMuted) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.accent,
+                            unfocusedBorderColor = colors.border,
+                            focusedTextColor = colors.textPrimary,
+                            unfocusedTextColor = colors.textPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(4),
+                    contentPadding = PaddingValues(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                ) {
+                    items(filtered, key = { "${it.name}_${it.filePath}" }) { font ->
+                        val isBuiltIn = font.filePath.isBlank()
+                        val isSelected = if (isBuiltIn) {
+                            selectedFontName == font.name && selectedFontPath.isNullOrBlank()
+                        } else {
+                            selectedFontPath == font.filePath
+                        }
+                        FontSpecimenCard(
+                            font = font,
+                            selected = isSelected,
+                            compact = false,
+                            onClick = { onSelectFont(font) },
+                            testTag = "all_fonts_card_${font.name.lowercase().replace(' ', '_')}"
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

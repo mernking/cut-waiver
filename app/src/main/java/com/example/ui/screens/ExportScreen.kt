@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +40,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -59,6 +62,7 @@ import com.example.engine.formatTimecode
 import com.example.model.BitDepthOption
 import com.example.model.ExportFormat
 import com.example.model.ExportStatus
+import com.example.model.MasterPlatformTarget
 import com.example.model.ResolutionPreset
 import com.example.model.VideoCodecOption
 import com.example.ui.theme.LocalGradenColors
@@ -75,6 +79,8 @@ fun ExportScreen(
     onSelectResolution: (ResolutionPreset) -> Unit,
     onUpdateCustomResolution: (Int, Int) -> Unit,
     onSelectFps: (Int) -> Unit,
+    onSelectMasterTarget: (MasterPlatformTarget) -> Unit = {},
+    onToggleNormalizeAudio: () -> Unit = {},
     onRenderClick: () -> Unit,
     onCancelExport: () -> Unit,
     onDismissExportStatus: () -> Unit
@@ -160,7 +166,7 @@ fun ExportScreen(
                 // Location Row
                 SettingRow(label = "Location") {
                     Text(
-                        text = "Movies / Cut Waiver",
+                        text = uiState.appSettings.customExportsPathLabel,
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textPrimary
                     )
@@ -385,6 +391,69 @@ fun ExportScreen(
                     }
                 }
 
+                HorizontalDivider(color = colors.borderSubtle)
+
+                Text(
+                    text = "AUDIO MASTERING",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textMuted
+                )
+
+                SettingRow(label = "Auto-Normalize Audio") {
+                    Switch(
+                        checked = settings.normalizeAudio,
+                        onCheckedChange = { onToggleNormalizeAudio() },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                            checkedTrackColor = colors.audioGreen,
+                            uncheckedTrackColor = colors.card
+                        ),
+                        modifier = Modifier.testTag("export_normalize_audio_switch")
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Platform Target (${settings.masterPlatformTarget.subtitle})",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        MasterPlatformTarget.entries.forEach { target ->
+                            val selected = settings.masterPlatformTarget == target
+                            Column(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) colors.audioGreenContainer else colors.card)
+                                    .border(
+                                        width = if (selected) 1.2.dp else 0.6.dp,
+                                        color = if (selected) colors.audioGreen else colors.borderSubtle,
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable { onSelectMasterTarget(target) }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    .testTag("export_master_target_${target.name.lowercase()}")
+                            ) {
+                                Text(
+                                    text = target.displayName,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (selected) colors.audioGreen else colors.textPrimary
+                                )
+                                Text(
+                                    text = target.subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textMuted
+                                )
+                            }
+                        }
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(12.dp))
             }
 
@@ -407,7 +476,7 @@ fun ExportScreen(
                         color = colors.textPrimary
                     )
                     Text(
-                        text = "${settings.bitrateMbps} Mbps · ≈ ${formatBytesHuman(estBytes)} · ${settings.format.label}",
+                        text = "${settings.bitrateMbps} Mbps · ≈ ${formatBytesHuman(estBytes)} · ${if (settings.normalizeAudio) settings.masterPlatformTarget.displayName else "Raw Audio"}",
                         style = TimecodeSmallStyle,
                         color = colors.textSecondary
                     )
@@ -482,7 +551,7 @@ fun ExportScreen(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "Saved to Movies/Cut Waiver (${formatBytesHuman(status.fileSizeBytes)})",
+                            text = "Saved to ${uiState.appSettings.customExportsPathLabel} (${formatBytesHuman(status.fileSizeBytes)})",
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textSecondary
                         )
