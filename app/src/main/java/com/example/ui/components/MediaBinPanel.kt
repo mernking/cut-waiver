@@ -5,7 +5,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,24 +31,37 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DragIndicator
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Title
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -58,6 +72,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -69,12 +84,20 @@ import androidx.compose.ui.unit.sp
 import com.example.engine.formatDurationShort
 import com.example.model.MediaAsset
 import com.example.model.MediaFilter
+import com.example.model.MediaFolder
 import com.example.model.MediaType
 import com.example.ui.theme.LocalGradenColors
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+private const val FOLDER_ALL = "__ALL__"
+private const val FOLDER_ROOT = "__ROOT__"
 
 @Composable
 fun MediaBinPanel(
     assets: List<MediaAsset>,
+    folders: List<MediaFolder> = emptyList(),
     filter: MediaFilter,
     onFilterChange: (MediaFilter) -> Unit,
     onImportVisualMedia: () -> Unit,
@@ -84,6 +107,10 @@ fun MediaBinPanel(
     onAssetDragStart: (MediaAsset, Offset) -> Unit = { _, _ -> },
     onAssetDragMove: (Offset) -> Unit = {},
     onAssetDragEnd: () -> Unit = {},
+    onDeleteAssets: (Set<String>) -> Unit = {},
+    onCreateFolder: (String) -> Unit = {},
+    onDeleteFolder: (String) -> Unit = {},
+    onMoveAssetsToFolder: (Set<String>, String?) -> Unit = { _, _ -> },
     onClosePanel: (() -> Unit)? = null,
     isImportingMedia: Boolean = false,
     importProgressMessage: String? = null,
@@ -91,15 +118,46 @@ fun MediaBinPanel(
 ) {
     val colors = LocalGradenColors.current
     var isGridView by rememberSaveable { mutableStateOf(true) }
+    var activeFolderKey by rememberSaveable { mutableStateOf(FOLDER_ALL) }
+    var isSelectionMode by rememberSaveable { mutableStateOf(false) }
+    var checkedAssetIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
+    var showMoveToFolderDialog by remember { mutableStateOf(false) }
 
-    val filteredAssets = remember(assets, filter) {
+    // Ensure activeFolderKey stays valid if a folder is deleted
+    LaunchedEffect(folders) {
+        if (activeFolderKey != FOLDER_ALL && activeFolderKey != FOLDER_ROOT &&
+            folders.none { it.id == activeFolderKey }
+        ) {
+            activeFolderKey = FOLDER_ALL
+        }
+    }
+
+    // Prune checked IDs that no longer exist
+    LaunchedEffect(assets) {
+        val existingIds = assets.map { it.id }.toSet()
+        val pruned = checkedAssetIds.intersect(existingIds)
+        if (pruned != checkedAssetIds) {
+            checkedAssetIds = pruned
+            if (pruned.isEmpty()) isSelectionMode = false
+        }
+    }
+
+    val filteredAssets = remember(assets, filter, activeFolderKey) {
         assets.filter { asset ->
-            when (filter) {
+            val typeMatch = when (filter) {
                 MediaFilter.ALL -> true
                 MediaFilter.VIDEO -> asset.type == MediaType.VIDEO || asset.type == MediaType.IMAGE || asset.type == MediaType.SHAPE
                 MediaFilter.TEXT -> asset.type == MediaType.TEXT || asset.type == MediaType.CAPTION
                 MediaFilter.AUDIO -> asset.type == MediaType.AUDIO
             }
+            val folderMatch = when (activeFolderKey) {
+                FOLDER_ALL -> true
+                FOLDER_ROOT -> asset.folderId == null
+                else -> asset.folderId == activeFolderKey
+            }
+            typeMatch && folderMatch
         }
     }
 
@@ -108,6 +166,17 @@ fun MediaBinPanel(
     }
     val otherProjectAssets = remember(filteredAssets) {
         filteredAssets.filter { it.fromOtherProject }
+    }
+
+    val toggleCheck: (MediaAsset) -> Unit = { asset ->
+        isSelectionMode = true
+        checkedAssetIds = if (asset.id in checkedAssetIds) {
+            val next = checkedAssetIds - asset.id
+            if (next.isEmpty()) isSelectionMode = false
+            next
+        } else {
+            checkedAssetIds + asset.id
+        }
     }
 
     Column(
@@ -228,42 +297,231 @@ fun MediaBinPanel(
 
         Spacer(modifier = Modifier.height(4.dp))
 
-        // Subtle Count + Quick Audio import strip
+        // Folder Bar: All | Root | Custom Folders... | + Folder
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Text(
-                text = "${currentProjectAssets.size} item${if (currentProjectAssets.size == 1) "" else "s"} · Hold & drag to track",
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Normal,
-                color = colors.textMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
+            FolderChip(
+                label = "All Folders",
+                selected = activeFolderKey == FOLDER_ALL,
+                onClick = { activeFolderKey = FOLDER_ALL },
+                testTag = "media_folder_all"
             )
+            FolderChip(
+                label = "Root",
+                selected = activeFolderKey == FOLDER_ROOT,
+                onClick = { activeFolderKey = FOLDER_ROOT },
+                testTag = "media_folder_root"
+            )
+            folders.forEach { folder ->
+                val isSel = activeFolderKey == folder.id
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isSel) colors.accentContainer else colors.card)
+                        .border(0.6.dp, if (isSel) colors.accent else colors.borderSubtle, RoundedCornerShape(10.dp))
+                        .clickable { activeFolderKey = folder.id }
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .testTag("media_folder_${folder.id}"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Folder,
+                        contentDescription = folder.name,
+                        tint = if (isSel) colors.accent else colors.textSecondary,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Text(
+                        text = folder.name,
+                        fontSize = 10.sp,
+                        fontWeight = if (isSel) FontWeight.Medium else FontWeight.Normal,
+                        color = if (isSel) colors.accent else colors.textSecondary,
+                        maxLines = 1
+                    )
+                    if (isSel) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Remove folder ${folder.name}",
+                            tint = colors.error,
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clickable {
+                                    activeFolderKey = FOLDER_ALL
+                                    onDeleteFolder(folder.id)
+                                }
+                        )
+                    }
+                }
+            }
             Row(
-                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable(onClick = onImportAudio)
-                    .padding(horizontal = 5.dp, vertical = 2.dp)
-                    .testTag("media_bin_import_audio")
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.card)
+                    .border(0.6.dp, colors.accent.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                    .clickable {
+                        newFolderName = ""
+                        showCreateFolderDialog = true
+                    }
+                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                    .testTag("media_bin_create_folder"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.AudioFile,
-                    contentDescription = "Import audio",
-                    tint = colors.audioGreen,
-                    modifier = Modifier.size(13.dp)
+                    imageVector = Icons.Rounded.CreateNewFolder,
+                    contentDescription = "New Folder",
+                    tint = colors.accent,
+                    modifier = Modifier.size(12.dp)
                 )
-                Spacer(modifier = Modifier.width(3.dp))
                 Text(
-                    text = "+Audio",
+                    text = "+ Folder",
+                    fontSize = 10.sp,
+                    color = colors.accent
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        if (isSelectionMode) {
+            // Multi-select Management Bar (Delete, Move to Folder, Select All, Done)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(colors.cardHigh)
+                    .border(0.7.dp, colors.accent.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .testTag("media_bin_selection_bar"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "${checkedAssetIds.size} selected",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.accent
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val visibleIds = filteredAssets.map { it.id }.toSet()
+                    val allChecked = visibleIds.isNotEmpty() && visibleIds.all { it in checkedAssetIds }
+                    Text(
+                        text = if (allChecked) "None" else "All",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textPrimary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(colors.panel)
+                            .clickable {
+                                checkedAssetIds = if (allChecked) emptySet() else visibleIds
+                            }
+                            .padding(horizontal = 7.dp, vertical = 4.dp)
+                            .testTag("media_bin_select_all")
+                    )
+                    if (checkedAssetIds.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(colors.panel)
+                                .clickable { showMoveToFolderDialog = true }
+                                .padding(horizontal = 7.dp, vertical = 4.dp)
+                                .testTag("media_bin_move_selected"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.DriveFileMove,
+                                contentDescription = "Move to folder",
+                                tint = colors.clipBlue,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text("Move", style = MaterialTheme.typography.labelSmall, color = colors.clipBlue)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(colors.error.copy(alpha = 0.16f))
+                                .clickable {
+                                    val toDelete = checkedAssetIds
+                                    checkedAssetIds = emptySet()
+                                    isSelectionMode = false
+                                    onDeleteAssets(toDelete)
+                                }
+                                .padding(horizontal = 7.dp, vertical = 4.dp)
+                                .testTag("media_bin_delete_selected"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Delete selected files",
+                                tint = colors.error,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text("Delete", style = MaterialTheme.typography.labelSmall, color = colors.error)
+                        }
+                    }
+                    Text(
+                        text = "Done",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(colors.accentContainer)
+                            .clickable {
+                                checkedAssetIds = emptySet()
+                                isSelectionMode = false
+                            }
+                            .padding(horizontal = 7.dp, vertical = 4.dp)
+                            .testTag("media_bin_selection_done")
+                    )
+                }
+            }
+        } else {
+            // Subtle Count + Quick Audio import strip
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "${currentProjectAssets.size} item${if (currentProjectAssets.size == 1) "" else "s"} · Hold to select · Hold+drag to track",
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Normal,
-                    color = colors.audioGreen
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = onImportAudio)
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                        .testTag("media_bin_import_audio")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AudioFile,
+                        contentDescription = "Import audio",
+                        tint = colors.audioGreen,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text(
+                        text = "+Audio",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Normal,
+                        color = colors.audioGreen
+                    )
+                }
             }
         }
 
@@ -297,7 +555,6 @@ fun MediaBinPanel(
         }
 
         if (isGridView) {
-            // Compact Adaptive Grid View (smaller, lighter tiles)
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 96.dp),
                 contentPadding = PaddingValues(bottom = 6.dp),
@@ -308,7 +565,12 @@ fun MediaBinPanel(
                 items(currentProjectAssets, key = { it.id }) { asset ->
                     MediaAssetCompactTile(
                         asset = asset,
-                        onClick = { onAssetClick(asset) },
+                        isSelectionMode = isSelectionMode,
+                        isChecked = asset.id in checkedAssetIds,
+                        onClick = {
+                            if (isSelectionMode) toggleCheck(asset) else onAssetClick(asset)
+                        },
+                        onLongHoldWithoutDrag = { toggleCheck(asset) },
                         onDragStart = { rootOffset -> onAssetDragStart(asset, rootOffset) },
                         onDragMove = onAssetDragMove,
                         onDragEnd = onAssetDragEnd
@@ -328,7 +590,12 @@ fun MediaBinPanel(
                     items(otherProjectAssets, key = { "other_${it.id}" }) { asset ->
                         MediaAssetCompactTile(
                             asset = asset,
-                            onClick = { onAssetClick(asset) },
+                            isSelectionMode = isSelectionMode,
+                            isChecked = asset.id in checkedAssetIds,
+                            onClick = {
+                                if (isSelectionMode) toggleCheck(asset) else onAssetClick(asset)
+                            },
+                            onLongHoldWithoutDrag = { toggleCheck(asset) },
                             onDragStart = { rootOffset -> onAssetDragStart(asset, rootOffset) },
                             onDragMove = onAssetDragMove,
                             onDragEnd = onAssetDragEnd
@@ -337,7 +604,6 @@ fun MediaBinPanel(
                 }
             }
         } else {
-            // Compact List View (lightweight rows with thumb + title + metadata)
             LazyColumn(
                 contentPadding = PaddingValues(bottom = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -346,7 +612,12 @@ fun MediaBinPanel(
                 items(currentProjectAssets, key = { it.id }) { asset ->
                     MediaAssetListRow(
                         asset = asset,
-                        onClick = { onAssetClick(asset) },
+                        isSelectionMode = isSelectionMode,
+                        isChecked = asset.id in checkedAssetIds,
+                        onClick = {
+                            if (isSelectionMode) toggleCheck(asset) else onAssetClick(asset)
+                        },
+                        onLongHoldWithoutDrag = { toggleCheck(asset) },
                         onDragStart = { rootOffset -> onAssetDragStart(asset, rootOffset) },
                         onDragMove = onAssetDragMove,
                         onDragEnd = onAssetDragEnd
@@ -366,7 +637,12 @@ fun MediaBinPanel(
                     items(otherProjectAssets, key = { "other_${it.id}" }) { asset ->
                         MediaAssetListRow(
                             asset = asset,
-                            onClick = { onAssetClick(asset) },
+                            isSelectionMode = isSelectionMode,
+                            isChecked = asset.id in checkedAssetIds,
+                            onClick = {
+                                if (isSelectionMode) toggleCheck(asset) else onAssetClick(asset)
+                            },
+                            onLongHoldWithoutDrag = { toggleCheck(asset) },
                             onDragStart = { rootOffset -> onAssetDragStart(asset, rootOffset) },
                             onDragMove = onAssetDragMove,
                             onDragEnd = onAssetDragEnd
@@ -375,6 +651,112 @@ fun MediaBinPanel(
                 }
             }
         }
+    }
+
+    if (showCreateFolderDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreateFolderDialog = false },
+            containerColor = colors.panel,
+            title = { Text("New Media Folder", color = colors.textPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = newFolderName,
+                    onValueChange = { newFolderName = it },
+                    placeholder = { Text("Folder name (e.g. B-Roll, SFX)", color = colors.textMuted) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colors.accent,
+                        unfocusedBorderColor = colors.border,
+                        focusedTextColor = colors.textPrimary,
+                        unfocusedTextColor = colors.textPrimary
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("create_folder_name_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = newFolderName.trim()
+                        if (trimmed.isNotEmpty()) {
+                            onCreateFolder(trimmed)
+                            showCreateFolderDialog = false
+                        }
+                    },
+                    enabled = newFolderName.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accent,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    modifier = Modifier.testTag("confirm_create_folder_button")
+                ) {
+                    Text("Create")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateFolderDialog = false }) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
+    if (showMoveToFolderDialog) {
+        AlertDialog(
+            onDismissRequest = { showMoveToFolderDialog = false },
+            containerColor = colors.panel,
+            title = { Text("Move ${checkedAssetIds.size} Item(s)", color = colors.textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.card)
+                            .border(0.6.dp, colors.borderSubtle, RoundedCornerShape(8.dp))
+                            .clickable {
+                                onMoveAssetsToFolder(checkedAssetIds, null)
+                                showMoveToFolderDialog = false
+                                checkedAssetIds = emptySet()
+                                isSelectionMode = false
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                            .testTag("move_dest_root"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.Folder, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
+                        Text("Root (Unfiled)", style = MaterialTheme.typography.labelMedium, color = colors.textPrimary)
+                    }
+                    folders.forEach { folder ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(colors.card)
+                                .border(0.6.dp, colors.borderSubtle, RoundedCornerShape(8.dp))
+                                .clickable {
+                                    onMoveAssetsToFolder(checkedAssetIds, folder.id)
+                                    showMoveToFolderDialog = false
+                                    checkedAssetIds = emptySet()
+                                    isSelectionMode = false
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .testTag("move_dest_${folder.id}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.Folder, contentDescription = null, tint = colors.accent, modifier = Modifier.size(16.dp))
+                            Text(folder.name, style = MaterialTheme.typography.labelMedium, color = colors.textPrimary)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showMoveToFolderDialog = false }) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+            }
+        )
     }
 }
 
@@ -404,9 +786,39 @@ private fun FilterChipPill(
 }
 
 @Composable
+private fun FolderChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val colors = LocalGradenColors.current
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) colors.accentContainer else colors.card)
+            .border(0.6.dp, if (selected) colors.accent else colors.borderSubtle, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+            .testTag(testTag)
+    ) {
+        Text(
+            text = label,
+            fontSize = 10.sp,
+            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            color = if (selected) colors.accent else colors.textSecondary,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
 private fun MediaAssetCompactTile(
     asset: MediaAsset,
+    isSelectionMode: Boolean,
+    isChecked: Boolean,
     onClick: () -> Unit,
+    onLongHoldWithoutDrag: () -> Unit,
     onDragStart: (Offset) -> Unit,
     onDragMove: (Offset) -> Unit,
     onDragEnd: () -> Unit
@@ -415,35 +827,90 @@ private fun MediaAssetCompactTile(
     var tileRootTopLeft by remember { mutableStateOf(Offset.Zero) }
     val liveTopLeft by rememberUpdatedState(tileRootTopLeft)
     val liveAsset by rememberUpdatedState(asset)
+    val liveOnClick by rememberUpdatedState(onClick)
+    val liveOnLongHold by rememberUpdatedState(onLongHoldWithoutDrag)
     val liveOnDragStart by rememberUpdatedState(onDragStart)
     val liveOnDragMove by rememberUpdatedState(onDragMove)
     val liveOnDragEnd by rememberUpdatedState(onDragEnd)
+    val gestureScope = rememberCoroutineScope()
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(7.dp))
-            .background(colors.card)
-            .border(0.5.dp, colors.borderSubtle, RoundedCornerShape(7.dp))
+            .background(if (isChecked) colors.accentContainer.copy(alpha = 0.45f) else colors.card)
+            .border(
+                width = if (isChecked) 1.3.dp else 0.5.dp,
+                color = if (isChecked) colors.accent else colors.borderSubtle,
+                shape = RoundedCornerShape(7.dp)
+            )
             .onGloballyPositioned { coords ->
                 tileRootTopLeft = coords.positionInRoot()
             }
-            .clickable(onClick = onClick)
             .pointerInput(asset.id) {
-                var currentRootPos = Offset.Zero
-                detectDragGesturesAfterLongPress(
-                    onDragStart = { localOffset ->
-                        currentRootPos = liveTopLeft + localOffset
-                        liveOnDragStart(currentRootPos)
-                    },
-                    onDragCancel = { liveOnDragEnd() },
-                    onDragEnd = { liveOnDragEnd() },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        currentRootPos += dragAmount
-                        liveOnDragMove(currentRootPos)
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var longHeld = false
+                    var dragStarted = false
+                    var movedBeforeHold = false
+                    var totalMove = 0f
+                    var currentRootPos = liveTopLeft + down.position
+                    val slop = viewConfiguration.touchSlop
+                    val lpJob: Job = gestureScope.launch {
+                        delay(380L)
+                        if (!movedBeforeHold) {
+                            longHeld = true
+                        }
                     }
-                )
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                                ?: event.changes.firstOrNull()
+                                ?: break
+                            if (!change.pressed) {
+                                if (dragStarted) {
+                                    change.consume()
+                                    liveOnDragEnd()
+                                } else if (longHeld && !movedBeforeHold) {
+                                    // Long press released WITHOUT drag -> toggle selection checkbox!
+                                    change.consume()
+                                    liveOnLongHold()
+                                } else if (!movedBeforeHold) {
+                                    // Clean tap
+                                    change.consume()
+                                    liveOnClick()
+                                }
+                                break
+                            }
+                            val delta = change.positionChange()
+                            totalMove += delta.getDistance()
+                            if (!longHeld) {
+                                if (totalMove > slop) {
+                                    movedBeforeHold = true
+                                    lpJob.cancel()
+                                }
+                            } else {
+                                if (!dragStarted && totalMove > slop) {
+                                    dragStarted = true
+                                    currentRootPos = liveTopLeft + change.position
+                                    liveOnDragStart(currentRootPos)
+                                }
+                                if (dragStarted) {
+                                    change.consume()
+                                    currentRootPos += delta
+                                    liveOnDragMove(currentRootPos)
+                                }
+                            }
+                        }
+                    } finally {
+                        lpJob.cancel()
+                        if (dragStarted) {
+                            liveOnDragEnd()
+                        }
+                    }
+                }
             }
             .testTag("media_asset_${asset.id}")
     ) {
@@ -454,7 +921,29 @@ private fun MediaAssetCompactTile(
         ) {
             AssetThumbnailContent(asset = asset, iconSize = 18.dp)
 
-            // Compact duration tag in bottom-right
+            if (isSelectionMode) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(4.dp)
+                        .size(18.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(if (isChecked) colors.accent else Color.Black.copy(alpha = 0.65f))
+                        .border(1.dp, if (isChecked) colors.accent else Color.White, RoundedCornerShape(4.dp))
+                        .testTag("media_asset_checkbox_${asset.id}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isChecked) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Selected ${asset.name}",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
+            }
+
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -471,7 +960,6 @@ private fun MediaAssetCompactTile(
                 )
             }
 
-            // Subtle drag grip
             Icon(
                 imageVector = Icons.Rounded.DragIndicator,
                 contentDescription = "Drag ${liveAsset.name}",
@@ -487,7 +975,7 @@ private fun MediaAssetCompactTile(
             text = asset.name,
             fontSize = 10.sp,
             fontWeight = FontWeight.Normal,
-            color = colors.textSecondary,
+            color = if (isChecked) colors.accent else colors.textSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 5.dp, vertical = 3.dp)
@@ -498,7 +986,10 @@ private fun MediaAssetCompactTile(
 @Composable
 private fun MediaAssetListRow(
     asset: MediaAsset,
+    isSelectionMode: Boolean,
+    isChecked: Boolean,
     onClick: () -> Unit,
+    onLongHoldWithoutDrag: () -> Unit,
     onDragStart: (Offset) -> Unit,
     onDragMove: (Offset) -> Unit,
     onDragEnd: () -> Unit
@@ -507,42 +998,116 @@ private fun MediaAssetListRow(
     var rowRootTopLeft by remember { mutableStateOf(Offset.Zero) }
     val liveTopLeft by rememberUpdatedState(rowRootTopLeft)
     val liveAsset by rememberUpdatedState(asset)
+    val liveOnClick by rememberUpdatedState(onClick)
+    val liveOnLongHold by rememberUpdatedState(onLongHoldWithoutDrag)
     val liveOnDragStart by rememberUpdatedState(onDragStart)
     val liveOnDragMove by rememberUpdatedState(onDragMove)
     val liveOnDragEnd by rememberUpdatedState(onDragEnd)
+    val gestureScope = rememberCoroutineScope()
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(44.dp)
             .clip(RoundedCornerShape(7.dp))
-            .background(colors.card)
-            .border(0.5.dp, colors.borderSubtle, RoundedCornerShape(7.dp))
+            .background(if (isChecked) colors.accentContainer.copy(alpha = 0.45f) else colors.card)
+            .border(
+                width = if (isChecked) 1.3.dp else 0.5.dp,
+                color = if (isChecked) colors.accent else colors.borderSubtle,
+                shape = RoundedCornerShape(7.dp)
+            )
             .onGloballyPositioned { coords ->
                 rowRootTopLeft = coords.positionInRoot()
             }
-            .clickable(onClick = onClick)
             .pointerInput(asset.id) {
-                var currentRootPos = Offset.Zero
-                detectDragGesturesAfterLongPress(
-                    onDragStart = { localOffset ->
-                        currentRootPos = liveTopLeft + localOffset
-                        liveOnDragStart(currentRootPos)
-                    },
-                    onDragCancel = { liveOnDragEnd() },
-                    onDragEnd = { liveOnDragEnd() },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        currentRootPos += dragAmount
-                        liveOnDragMove(currentRootPos)
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var longHeld = false
+                    var dragStarted = false
+                    var movedBeforeHold = false
+                    var totalMove = 0f
+                    var currentRootPos = liveTopLeft + down.position
+                    val slop = viewConfiguration.touchSlop
+                    val lpJob: Job = gestureScope.launch {
+                        delay(380L)
+                        if (!movedBeforeHold) {
+                            longHeld = true
+                        }
                     }
-                )
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                                ?: event.changes.firstOrNull()
+                                ?: break
+                            if (!change.pressed) {
+                                if (dragStarted) {
+                                    change.consume()
+                                    liveOnDragEnd()
+                                } else if (longHeld && !movedBeforeHold) {
+                                    change.consume()
+                                    liveOnLongHold()
+                                } else if (!movedBeforeHold) {
+                                    change.consume()
+                                    liveOnClick()
+                                }
+                                break
+                            }
+                            val delta = change.positionChange()
+                            totalMove += delta.getDistance()
+                            if (!longHeld) {
+                                if (totalMove > slop) {
+                                    movedBeforeHold = true
+                                    lpJob.cancel()
+                                }
+                            } else {
+                                if (!dragStarted && totalMove > slop) {
+                                    dragStarted = true
+                                    currentRootPos = liveTopLeft + change.position
+                                    liveOnDragStart(currentRootPos)
+                                }
+                                if (dragStarted) {
+                                    change.consume()
+                                    currentRootPos += delta
+                                    liveOnDragMove(currentRootPos)
+                                }
+                            }
+                        }
+                    } finally {
+                        lpJob.cancel()
+                        if (dragStarted) {
+                            liveOnDragEnd()
+                        }
+                    }
+                }
             }
             .padding(horizontal = 6.dp, vertical = 4.dp)
             .testTag("media_asset_row_${asset.id}"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        if (isSelectionMode) {
+            Box(
+                modifier = Modifier
+                    .size(18.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(if (isChecked) colors.accent else colors.panel)
+                    .border(1.dp, if (isChecked) colors.accent else colors.border, RoundedCornerShape(4.dp))
+                    .testTag("media_asset_row_checkbox_${asset.id}"),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isChecked) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "Selected ${asset.name}",
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+            }
+        }
+
         Box(
             modifier = Modifier
                 .width(50.dp)
@@ -560,7 +1125,7 @@ private fun MediaAssetListRow(
                 text = asset.name,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Normal,
-                color = colors.textPrimary,
+                color = if (isChecked) colors.accent else colors.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )

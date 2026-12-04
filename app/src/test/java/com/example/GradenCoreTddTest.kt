@@ -1192,4 +1192,300 @@ class GradenCoreTddTest {
         val mel = com.example.engine.OnnxSpeechAndMaskEngine.computeWhisperMelSpectrogram(FloatArray(16_000))
         assertEquals(80 * 3000, mel.size)
     }
+
+    @Test
+    fun `none caption preset comes first and whisper decoders prioritize self-contained non-merged onnx`() {
+        assertEquals(com.example.model.CaptionStylePreset.NONE, com.example.model.CaptionStylePreset.entries.first())
+        assertEquals("None", com.example.model.CaptionStylePreset.NONE.displayName)
+
+        com.example.engine.OnnxSpeechAndMaskEngine.WHISPER_MODELS.forEach { spec ->
+            val firstDecoder = spec.decoderUrls.first()
+            assertFalse(
+                "First decoder mirror for ${spec.id} must be self-contained non-merged decoder, not $firstDecoder",
+                firstDecoder.contains("merged")
+            )
+        }
+    }
+
+    @Test
+    fun `media folders, proxyVideoPath, and copied clip effects serialize and behave cleanly`() {
+        val folder = com.example.model.MediaFolder(id = "f1", name = "B-Roll", createdAtMs = 1234L)
+        val asset = com.example.model.MediaAsset(
+            id = "a1",
+            name = "Clip.mp4",
+            uriString = "file:///tmp/clip.mp4",
+            type = MediaType.VIDEO,
+            durationMs = 8000L,
+            proxyVideoPath = "file:///tmp/proxy_clip.mp4",
+            folderId = folder.id
+        )
+        val proj = GradenProject(
+            name = "Folder Project",
+            fps = 30,
+            assets = listOf(asset),
+            mediaFolders = listOf(folder)
+        )
+        val json = com.example.engine.MediaPipeline.serializeProjectJson(proj)
+        val restored = com.example.engine.MediaPipeline.deserializeProjectJson(json)
+        assertNotNull(restored)
+        assertEquals(1, restored!!.mediaFolders.size)
+        assertEquals("B-Roll", restored.mediaFolders[0].name)
+        assertEquals("f1", restored.assets[0].folderId)
+        assertEquals("file:///tmp/proxy_clip.mp4", restored.assets[0].proxyVideoPath)
+
+        val copied = com.example.model.CopiedClipEffects(
+            isAudioSource = false,
+            sourceClipName = "Clip.mp4",
+            effects = listOf(ClipEffect(type = EffectType.GLOW, intensity = 0.7f))
+        )
+        assertFalse(copied.isAudioSource)
+        assertEquals(1, copied.effects.size)
+
+        // Long audio waveform slicing (e.g. 20 minutes) scales proportionally without empty output
+        val longPeaks = List(520) { idx -> if (idx % 2 == 0) 0.8f else 0.35f }
+        val slicedLong = AudioWaveformExtractor.sliceWaveformForClip(
+            sourcePeaks = longPeaks,
+            trimStartMs = 300_000L,
+            clipDurationMs = 600_000L,
+            speed = 1.0f,
+            sourceDurationMs = 1_200_000L,
+            targetBars = 120
+        )
+        assertEquals(120, slicedLong.size)
+        assertTrue(slicedLong.all { it > 0.1f })
+    }
+
+    private fun writeSyntheticPcmWav(
+        file: java.io.File,
+        sampleRate: Int,
+        channels: Int,
+        bitsPerSample: Int,
+        totalFrames: Int,
+        generator: (frameIdx: Int, ch: Int) -> Double
+    ) {
+        val bytesPerSample = bitsPerSample / 8
+        val dataSize = totalFrames * channels * bytesPerSample
+        val bb = java.nio.ByteBuffer.allocate(44 + dataSize).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        bb.put("RIFF".toByteArray(Charsets.US_ASCII))
+        bb.putInt(36 + dataSize)
+        bb.put("WAVE".toByteArray(Charsets.US_ASCII))
+        bb.put("fmt ".toByteArray(Charsets.US_ASCII))
+        bb.putInt(16)
+        bb.putShort(1) // PCM
+        bb.putShort(channels.toShort())
+        bb.putInt(sampleRate)
+        bb.putInt(sampleRate * channels * bytesPerSample)
+        bb.putShort((channels * bytesPerSample).toShort())
+        bb.putShort(bitsPerSample.toShort())
+        bb.put("data".toByteArray(Charsets.US_ASCII))
+        bb.putInt(dataSize)
+        for (f in 0 until totalFrames) {
+            for (c in 0 until channels) {
+                val v = generator(f, c).coerceIn(-1.0, 1.0)
+                when (bitsPerSample) {
+                    16 -> bb.putShort((v * 32767.0).toInt().coerceIn(-32768, 32767).toShort())
+                    24 -> {
+                        val s24 = (v * 8388607.0).toInt().coerceIn(-8388608, 8388607)
+                        bb.put((s24 and 0xFF).toByte())
+                        bb.put(((s24 shr 8) and 0xFF).toByte())
+                        bb.put(((s24 shr 16) and 0xFF).toByte())
+                    }
+                    else -> bb.put(((v * 127.0).toInt() + 128).coerceIn(0, 255).toByte())
+                }
+            }
+        }
+        file.writeBytes(bb.array())
+    }
+
+    @Test
+    fun `whisper FP16 conversion and ConvInteger quantized ONNX guard work accurately`() {
+        val samples = floatArrayOf(0f, -0f, 1.0f, -1.0f, 0.125f, -0.375f, 12.5f, -42.25f)
+        for (x in samples) {
+            val fp16 = com.example.engine.OnnxSpeechAndMaskEngine.floatToFloat16Bits(x)
+            val roundTrip = com.example.engine.OnnxSpeechAndMaskEngine.float16BitsToFloat(fp16)
+            assertEquals("FP16 roundtrip for $x", x, roundTrip, kotlin.math.abs(x) * 0.002f + 1e-4f)
+        }
+
+        val badBytes = "onnx-header-\u0000ConvInteger\u0000-node".toByteArray(Charsets.US_ASCII)
+        val cleanBytes = "onnx-header-Conv-Float16-node".toByteArray(Charsets.US_ASCII)
+        assertTrue(com.example.engine.OnnxSpeechAndMaskEngine.containsConvIntegerOp(badBytes))
+        assertFalse(com.example.engine.OnnxSpeechAndMaskEngine.containsConvIntegerOp(cleanBytes))
+
+        val tmpBad = java.io.File.createTempFile("whisper_bad_", ".onnx")
+        val tmpGood = java.io.File.createTempFile("whisper_fp16_", ".onnx")
+        try {
+            tmpBad.writeBytes(badBytes)
+            tmpGood.writeBytes(cleanBytes)
+            assertTrue(com.example.engine.OnnxSpeechAndMaskEngine.isIncompatibleQuantizedOnnxFile(tmpBad))
+            assertFalse(com.example.engine.OnnxSpeechAndMaskEngine.isIncompatibleQuantizedOnnxFile(tmpGood))
+        } finally {
+            tmpBad.delete()
+            tmpGood.delete()
+        }
+    }
+
+    @Test
+    fun `slabbed resampler and 16bit and 24bit WAV decoding handle long music and short clips without OOM`() {
+        val wav16 = java.io.File.createTempFile("audio_16bit_", ".wav")
+        val wav24 = java.io.File.createTempFile("audio_24bit_", ".wav")
+        try {
+            // 1.8s 48kHz stereo 16-bit WAV (with active burst + silence)
+            val sr = 48_000
+            val frames16 = (sr * 1.8).toInt()
+            writeSyntheticPcmWav(wav16, sr, 2, 16, frames16) { f, ch ->
+                val t = f.toDouble() / sr
+                if (t in 0.2..0.9 || t in 1.2..1.6) {
+                    val freq = if (ch == 0) 440.0 else 554.37
+                    0.55 * kotlin.math.sin(2.0 * Math.PI * freq * t)
+                } else 0.0
+            }
+            val decoded16 = com.example.engine.AudioDecoderSupport.decodeWavFileToStereo(wav16, 44100, 900)
+            assertNotNull(decoded16)
+            val expectedFrames16 = (1.8 * 44100).toInt()
+            assertTrue(
+                "Expected ~${expectedFrames16 * 2} stereo shorts, got ${decoded16!!.size}",
+                decoded16.size in ((expectedFrames16 - 500) * 2)..((expectedFrames16 + 500) * 2)
+            )
+            assertTrue("Decoded PCM should contain real signal peaks", decoded16.maxOf { kotlin.math.abs(it.toInt()) } > 8000)
+
+            // 1.0s 48kHz stereo 24-bit WAV
+            writeSyntheticPcmWav(wav24, sr, 2, 24, sr) { f, _ ->
+                0.65 * kotlin.math.sin(2.0 * Math.PI * 330.0 * f / sr)
+            }
+            val decoded24 = com.example.engine.AudioDecoderSupport.decodeWavFileToStereo(wav24, 44100, 900)
+            assertNotNull(decoded24)
+            assertTrue("24-bit WAV should preserve loud amplitude", decoded24!!.maxOf { kotlin.math.abs(it.toInt()) } > 10000)
+
+            // Waveform extraction directly on synthetic WAV preserves silence zeros and signal bursts
+            val peaks = AudioWaveformExtractor.extractFromWavFile(wav16, targetBuckets = 180)
+            assertEquals(180, peaks.size)
+            assertTrue("Silent tail should drop near 0", peaks.takeLast(12).average() < 0.05)
+            assertTrue("Spoken/music mid section should peak strongly", peaks.subList(30, 80).max() > 0.6f)
+
+            // Stream 125 seconds @ 48kHz into SlabbedStereoResampler -> zero OOM, bounded exact frame output
+            val longResampler = com.example.engine.AudioDecoderSupport.SlabbedStereoResampler(
+                targetRate = 44100,
+                maxTargetSeconds = 900
+            )
+            val chunkFrames = 2400
+            val chunkBytes = chunkFrames * 4
+            val chunkArr = ByteArray(chunkBytes)
+            val chunkBb = java.nio.ByteBuffer.wrap(chunkArr).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            for (f in 0 until chunkFrames) {
+                val s = (12000.0 * kotlin.math.sin(2.0 * Math.PI * 220.0 * f / 48000.0)).toInt().toShort()
+                chunkBb.putShort(f * 4, s)
+                chunkBb.putShort(f * 4 + 2, s)
+            }
+            repeat(2500) { // 2500 * 50ms = 125 seconds
+                longResampler.pushPcmBuffer(chunkBb, 0, chunkBytes, 2, 48000, 2)
+            }
+            val longStereo = longResampler.buildInterleavedStereo()
+            assertTrue("125s stream should produce > 5.4M stereo frames", longResampler.totalOutFrames > 5_400_000)
+            assertEquals(longResampler.totalOutFrames * 2, longStereo.size)
+        } finally {
+            wav16.delete()
+            wav24.delete()
+        }
+    }
+
+    @Test
+    fun `timeline zoom clip bar layout never overlaps adjacent clips across all zoom levels`() {
+        val clips = listOf(
+            sampleClip("c1", "A1", MediaType.AUDIO, startMs = 0L, durationMs = 600L),
+            sampleClip("c2", "A1", MediaType.AUDIO, startMs = 600L, durationMs = 1200L),
+            sampleClip("c3", "A1", MediaType.AUDIO, startMs = 1800L, durationMs = 450L),
+            sampleClip("c4", "A1", MediaType.AUDIO, startMs = 2400L, durationMs = 18000L)
+        )
+        val zoomLevels = listOf(12f, 20f, 35f, 60f, 86f, 150f, 360f)
+        for (zoom in zoomLevels) {
+            val layouts = clips.mapIndexed { idx, clip ->
+                val nextStart = clips.getOrNull(idx + 1)?.startTimeMs
+                TimelineEngine.computeClipBarLayout(
+                    clipStartMs = clip.startTimeMs,
+                    clipDurationMs = clip.durationMs,
+                    nextClipOnTrackStartMs = nextStart,
+                    zoomPxPerSec = zoom
+                )
+            }
+            for (i in 0 until layouts.size - 1) {
+                val cur = layouts[i]
+                val next = layouts[i + 1]
+                assertTrue(
+                    "Overlap at zoom=$zoom: clip $i ends at ${cur.startPx + cur.widthPx}, next starts at ${next.startPx}",
+                    cur.startPx + cur.widthPx <= next.startPx + 0.001f
+                )
+            }
+            // Extreme zoom-out hides oversized trim handles on cramped 600ms clips
+            if (zoom <= 20f) {
+                assertFalse("Trim handles must collapse when zoomed out ($zoom)", layouts[0].showTrimHandles)
+            }
+        }
+    }
+
+    @Test
+    fun `cut silent space detects pauses on 16kHz PCM and cuts linked video plus audio in sync`() {
+        val sr = 16_000
+        // 4.0 seconds: [0.0..0.8s speech] [0.8..1.6s silence] [1.6..2.5s speech] [2.5..3.3s silence] [3.3..4.0s speech]
+        val pcm = FloatArray(sr * 4) { idx ->
+            val t = idx.toDouble() / sr
+            val active = (t in 0.0..0.8) || (t in 1.6..2.5) || (t in 3.3..4.0)
+            if (active) (0.45 * kotlin.math.sin(2.0 * Math.PI * 360.0 * t)).toFloat() else 0.0002f
+        }
+        val settings = com.example.model.CutSilenceSettings(
+            thresholdDb = -34f,
+            minSilenceMs = 450L,
+            paddingMs = 80L,
+            rippleClose = true
+        )
+        val analysis = TimelineEngine.analyzeSilenceFromMono16kPcm(pcm, sr, settings)
+        assertEquals("Should detect 2 silent pauses", 2, analysis.silenceSpans.size)
+        assertEquals("Should keep 3 speech segments", 3, analysis.keptSegments.size)
+        assertTrue("Total removed silence should be > 1.0s", analysis.totalRemovedMs > 1000L)
+
+        val tracks = listOf(
+            TimelineTrack("V1", "V1", TrackCategory.VIDEO, isAudio = false),
+            TimelineTrack("A1", "A1", TrackCategory.AUDIO, isAudio = true)
+        )
+        val linkId = "grp_speech"
+        val videoClip = sampleClip("v_main", "V1", MediaType.VIDEO, startMs = 0L, durationMs = 4000L, linkedGroupId = linkId)
+        val audioClip = sampleClip("a_main", "A1", MediaType.AUDIO, startMs = 0L, durationMs = 4000L, linkedGroupId = linkId)
+        val laterVideo = sampleClip("v_outro", "V1", MediaType.VIDEO, startMs = 5000L, durationMs = 2000L)
+
+        val rippleCut = TimelineEngine.applySilenceCutToClip(
+            tracks = tracks,
+            clips = listOf(videoClip, audioClip, laterVideo),
+            clipId = "v_main",
+            analysis = analysis,
+            rippleClose = true
+        )
+        val vSegs = rippleCut.filter { it.trackId == "V1" && it.id != "v_outro" }.sortedBy { it.startTimeMs }
+        val aSegs = rippleCut.filter { it.trackId == "A1" }.sortedBy { it.startTimeMs }
+        assertEquals(3, vSegs.size)
+        assertEquals(3, aSegs.size)
+        for (i in vSegs.indices) {
+            assertEquals("Video & Audio segment $i start must stay synced", vSegs[i].startTimeMs, aSegs[i].startTimeMs)
+            assertEquals("Video & Audio segment $i duration must stay synced", vSegs[i].durationMs, aSegs[i].durationMs)
+            assertNotNull(vSegs[i].linkedGroupId)
+            assertEquals(vSegs[i].linkedGroupId, aSegs[i].linkedGroupId)
+            if (i > 0) {
+                assertEquals("Ripple close should pack segments back-to-back", vSegs[i - 1].endTimeMs, vSegs[i].startTimeMs)
+            }
+        }
+        val shiftedOutro = rippleCut.first { it.id == "v_outro" }
+        assertTrue("Outro clip should ripple-shift earlier after silent gaps removed", shiftedOutro.startTimeMs < 5000L)
+
+        // Non-ripple cut preserves original offsets & outro position
+        val nonRippleCut = TimelineEngine.applySilenceCutToClip(
+            tracks = tracks,
+            clips = listOf(videoClip, audioClip, laterVideo),
+            clipId = "v_main",
+            analysis = analysis,
+            rippleClose = false
+        )
+        val unshiftedOutro = nonRippleCut.first { it.id == "v_outro" }
+        assertEquals(5000L, unshiftedOutro.startTimeMs)
+        val nonRippleVSegs = nonRippleCut.filter { it.trackId == "V1" && it.id != "v_outro" }.sortedBy { it.startTimeMs }
+        assertEquals(3, nonRippleVSegs.size)
+        assertTrue("Non-ripple segments should keep original silence gap spacing", nonRippleVSegs[1].startTimeMs > nonRippleVSegs[0].endTimeMs + 300L)
+    }
 }

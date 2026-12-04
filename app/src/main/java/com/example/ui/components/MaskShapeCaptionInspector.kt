@@ -125,6 +125,22 @@ fun MaskInspectorPane(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            val noMask = clip.masks.isEmpty() || clip.masks.none { it.enabled }
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (noMask) colors.accentContainer else colors.card)
+                    .border(0.7.dp, if (noMask) colors.accent else colors.border, RoundedCornerShape(10.dp))
+                    .clickable {
+                        clip.masks.forEach { onRemoveMask(it.id) }
+                    }
+                    .padding(horizontal = 9.dp, vertical = 6.dp)
+                    .testTag("mask_none_clear"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text("None", style = MaterialTheme.typography.labelSmall, color = if (noMask) colors.accent else colors.textPrimary)
+            }
             MaskType.entries.forEach { mType ->
                 Row(
                     modifier = Modifier
@@ -485,7 +501,7 @@ fun TextStyleInspectorPane(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Quick Actions: Edit Copy / Import .srt / ONNX Auto-Captions
+        // Quick Actions: Edit Copy / Import .srt
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -505,14 +521,6 @@ fun TextStyleInspectorPane(
                 onClick = onImportSrtClick,
                 modifier = Modifier.weight(1f),
                 testTag = "text_style_import_srt"
-            )
-            ActionMiniPill(
-                icon = Icons.Rounded.AutoAwesome,
-                label = if (isProcessingAiTask) "Analyzing..." else "Auto Caption",
-                tint = colors.audioGreen,
-                onClick = onRunAutoCaptionsClick,
-                modifier = Modifier.weight(1f),
-                testTag = "text_style_auto_caption"
             )
         }
 

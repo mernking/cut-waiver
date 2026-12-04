@@ -34,6 +34,8 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ClosedCaption
+import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
@@ -42,6 +44,9 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.IosShare
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.VideoFile
@@ -60,11 +65,17 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -101,6 +112,7 @@ import com.example.model.ClipMask
 import com.example.model.ClipShapeSpec
 import com.example.model.ClipTransition
 import com.example.model.ClipTransform
+import com.example.model.CutSilenceSettings
 import com.example.model.EffectType
 import com.example.model.MaskType
 import com.example.model.MediaAsset
@@ -202,10 +214,23 @@ fun EditorScreen(
     onNextShapeKeyframe: () -> Unit = {},
     onImportSrtClick: () -> Unit = {},
     onRunAutoCaptionsClick: () -> Unit = {},
-    onOpenTranscribeDialog: () -> Unit = {},
+    onOpenTranscribeDialog: (String?) -> Unit = {},
     onDismissTranscribeDialog: () -> Unit = {},
     onConfirmTranscribeClips: (Set<String>, String) -> Unit = { _, _ -> },
     onDownloadTranscriptionModel: (String) -> Unit = {},
+    onOpenAiTools: (String) -> Unit = {},
+    onDismissAiTools: () -> Unit = {},
+    onOpenCutSilence: (String) -> Unit = {},
+    onDismissCutSilence: () -> Unit = {},
+    onUpdateCutSilenceSettings: (CutSilenceSettings) -> Unit = {},
+    onApplyCutSilence: () -> Unit = {},
+    onPlaceholderAiTool: (String) -> Unit = {},
+    onCopyEffectsClick: (String) -> Unit = {},
+    onPasteEffectsClick: (String) -> Unit = {},
+    onDeleteMediaAssets: (Set<String>) -> Unit = {},
+    onCreateMediaFolder: (String) -> Unit = {},
+    onDeleteMediaFolder: (String) -> Unit = {},
+    onMoveMediaAssetsToFolder: (Set<String>, String?) -> Unit = { _, _ -> },
     onUploadCustomFontClick: () -> Unit = {},
     onUpdateTextStyle: (
         CaptionStylePreset?, Float?, TextAlignMode?, Boolean?, Boolean?,
@@ -391,7 +416,7 @@ fun EditorScreen(
                                     onNextShapeKeyframe = onNextShapeKeyframe,
                                     onEditTextCopy = { onOpenTextDialog(inspectorClip.type == com.example.model.MediaType.CAPTION, inspectorClip.id) },
                                     onImportSrtClick = onImportSrtClick,
-                                    onAutoCaptionClick = onOpenTranscribeDialog,
+                                    onAutoCaptionClick = { onOpenTranscribeDialog(null) },
                                     onUploadCustomFontClick = onUploadCustomFontClick,
                                     onUpdateTextStyle = onUpdateTextStyle,
                                     onUpdateTransform = onUpdateTransform,
@@ -460,6 +485,12 @@ fun EditorScreen(
                                     onToggleClipMuteClick = onToggleClipMute,
                                     onUnlinkClick = onUnlinkClip,
                                     onMatchAudioClipClick = onMatchAudioClipClick,
+                                    hasCopiedEffects = uiState.copiedEffects != null,
+                                    copiedEffectsIsAudio = uiState.copiedEffects?.isAudioSource,
+                                    onCopyEffectsClick = onCopyEffectsClick,
+                                    onPasteEffectsClick = onPasteEffectsClick,
+                                    onTranscribeClipClick = { clipId -> onOpenTranscribeDialog(clipId) },
+                                    onOpenAiToolsClick = onOpenAiTools,
                                     onDuplicateClick = onDuplicateClip,
                                     onDeleteClick = onDeleteClip,
                                     modifier = mod
@@ -470,6 +501,7 @@ fun EditorScreen(
                         val mediaBinDock: @Composable (Modifier) -> Unit = { mod ->
                             MediaBinPanel(
                                 assets = uiState.project.assets,
+                                folders = uiState.project.mediaFolders,
                                 filter = uiState.mediaFilter,
                                 onFilterChange = onFilterChange,
                                 onImportVisualMedia = onImportVisualMedia,
@@ -491,6 +523,10 @@ fun EditorScreen(
                                         onDropAssetOnTimeline(asset, drop.first, drop.second)
                                     }
                                 },
+                                onDeleteAssets = onDeleteMediaAssets,
+                                onCreateFolder = onCreateMediaFolder,
+                                onDeleteFolder = onDeleteMediaFolder,
+                                onMoveAssetsToFolder = onMoveMediaAssetsToFolder,
                                 onClosePanel = { onSetShowMediaSheet(false) },
                                 isImportingMedia = uiState.isImportingMedia,
                                 importProgressMessage = uiState.importProgressMessage,
@@ -858,16 +894,6 @@ fun EditorScreen(
                         onImportSrtClick()
                     }
                     CaptionChooserRow(
-                        icon = Icons.Rounded.AutoAwesome,
-                        title = if (uiState.isProcessingAiTask) "Generating Captions..." else "Auto-Generate Captions",
-                        subtitle = "Choose Whisper model & timeline clips to transcribe",
-                        tint = colors.audioGreen,
-                        testTag = "caption_chooser_auto"
-                    ) {
-                        onDismissCaptionChooser()
-                        onOpenTranscribeDialog()
-                    }
-                    CaptionChooserRow(
                         icon = Icons.Rounded.Edit,
                         title = "Type Manual Caption",
                         subtitle = "Create a styled subtitle block at the playhead",
@@ -983,8 +1009,14 @@ fun EditorScreen(
         var chosenModelId by remember(uiState.appSettings.selectedTranscriptionModelId) {
             mutableStateOf(uiState.appSettings.selectedTranscriptionModelId)
         }
-        var chosenClipIds by remember(uiState.showTranscribeDialog, uiState.selectedClipId, avClips) {
-            val preselected = uiState.selectedClipId?.takeIf { id -> avClips.any { it.id == id } }
+        var chosenClipIds by remember(
+            uiState.showTranscribeDialog,
+            uiState.transcribeTargetClipId,
+            uiState.selectedClipId,
+            avClips
+        ) {
+            val targetId = uiState.transcribeTargetClipId ?: uiState.selectedClipId
+            val preselected = targetId?.takeIf { id -> avClips.any { it.id == id } }
             mutableStateOf(
                 if (preselected != null) setOf(preselected) else avClips.map { it.id }.toSet()
             )
@@ -1204,6 +1236,447 @@ fun EditorScreen(
             }
         )
     }
+
+    // Clip-Context AI Tools Hub (functional + badged upcoming placeholders)
+    val aiTargetId = uiState.aiToolsTargetClipId
+    if (aiTargetId != null) {
+        val targetClip = uiState.project.clips.firstOrNull { it.id == aiTargetId }
+        if (targetClip != null) {
+            val isAv = (targetClip.type == MediaType.AUDIO || targetClip.type == MediaType.VIDEO) &&
+                targetClip.uriString.isNotBlank()
+            val isVisual = targetClip.type == MediaType.VIDEO ||
+                targetClip.type == MediaType.IMAGE ||
+                targetClip.type == MediaType.SHAPE
+
+            AlertDialog(
+                onDismissRequest = onDismissAiTools,
+                containerColor = colors.panel,
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = colors.accent)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("AI Tools", color = colors.textPrimary)
+                            Text(
+                                text = "${targetClip.name} · ${targetClip.type.name}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                },
+                text = {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.verticalScroll(rememberScrollState())
+                    ) {
+                        AiToolActionRow(
+                            icon = Icons.Rounded.ContentCut,
+                            title = "Cut Silent Space",
+                            subtitle = if (isAv) {
+                                "Detect pauses via RMS threshold & slice clip seamlessly"
+                            } else {
+                                "Available on video or audio clips with sound"
+                            },
+                            tint = colors.audioGreen,
+                            enabled = isAv,
+                            badge = if (isAv) "Ready" else "Audio/Video",
+                            testTag = "ai_tool_cut_silence",
+                            onClick = { onOpenCutSilence(targetClip.id) }
+                        )
+                        if (isAv) {
+                            AiToolActionRow(
+                                icon = Icons.Rounded.ClosedCaption,
+                                title = "Transcribe Speech",
+                                subtitle = "Generate timed captions using Whisper ONNX models",
+                                tint = colors.clipBlue,
+                                enabled = true,
+                                badge = "Ready",
+                                testTag = "ai_tool_transcribe",
+                                onClick = {
+                                    onDismissAiTools()
+                                    onOpenTranscribeDialog(targetClip.id)
+                                }
+                            )
+                        }
+                        if (isVisual) {
+                            AiToolActionRow(
+                                icon = Icons.Rounded.Person,
+                                title = "Magic Subject Cutout",
+                                subtitle = "Isolate foreground subject with U2Netp matte mask",
+                                tint = colors.textPurple,
+                                enabled = true,
+                                badge = "Ready",
+                                testTag = "ai_tool_magic_cutout",
+                                onClick = {
+                                    onDismissAiTools()
+                                    onAddMask(MaskType.MAGIC_AI)
+                                }
+                            )
+                        }
+
+                        HorizontalDivider(color = colors.borderSubtle, modifier = Modifier.padding(vertical = 2.dp))
+
+                        AiToolActionRow(
+                            icon = Icons.Rounded.Mic,
+                            title = "AI Voice Isolate Studio",
+                            subtitle = "Separate dialogue cleanly from background noise & music",
+                            tint = colors.accent,
+                            enabled = true,
+                            badge = "Soon",
+                            testTag = "ai_tool_placeholder_voice_isolate",
+                            onClick = { onPlaceholderAiTool("AI Voice Isolate Studio") }
+                        )
+                        AiToolActionRow(
+                            icon = Icons.Rounded.CropFree,
+                            title = "AI Auto Reframe",
+                            subtitle = "Track speaker motion for 9:16, 1:1 & 16:9 exports",
+                            tint = colors.accent,
+                            enabled = true,
+                            badge = "Soon",
+                            testTag = "ai_tool_placeholder_auto_reframe",
+                            onClick = { onPlaceholderAiTool("AI Auto Reframe") }
+                        )
+                        AiToolActionRow(
+                            icon = Icons.Rounded.Movie,
+                            title = "AI Smart B-Roll Suggest",
+                            subtitle = "Match cutaway moments directly from your Media Bin",
+                            tint = colors.accent,
+                            enabled = true,
+                            badge = "Soon",
+                            testTag = "ai_tool_placeholder_smart_broll",
+                            onClick = { onPlaceholderAiTool("AI Smart B-Roll Suggest") }
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = onDismissAiTools,
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Text("Close", color = colors.textSecondary)
+                    }
+                }
+            )
+        }
+    }
+
+    // Cut Silent Space Settings & Live RMS Analysis Dialog
+    if (uiState.showCutSilenceDialog && uiState.selectedClip != null) {
+        val targetClip = uiState.selectedClip!!
+        val settings = uiState.cutSilenceSettings
+        val analysis = uiState.cutSilenceAnalysis
+        val canApply = !uiState.isAnalyzingSilence &&
+            analysis != null &&
+            analysis.silenceSpans.isNotEmpty() &&
+            analysis.totalRemovedMs >= 120L
+
+        AlertDialog(
+            onDismissRequest = onDismissCutSilence,
+            containerColor = colors.panel,
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.ContentCut, contentDescription = null, tint = colors.audioGreen)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Cut Silent Space", color = colors.textPrimary)
+                        Text(
+                            text = targetClip.name,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.verticalScroll(rememberScrollState())
+                ) {
+                    if (uiState.isAnalyzingSilence) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.card)
+                                .padding(10.dp)
+                        ) {
+                            Text(
+                                text = "Scanning audio energy...",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.accent
+                            )
+                            LinearProgressIndicator(
+                                color = colors.accent,
+                                trackColor = colors.cardHigh,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                            )
+                        }
+                    } else if (analysis != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (canApply) colors.audioGreen.copy(alpha = 0.14f)
+                                    else colors.card
+                                )
+                                .border(
+                                    0.8.dp,
+                                    if (canApply) colors.audioGreen.copy(alpha = 0.6f) else colors.borderSubtle,
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.GraphicEq,
+                                contentDescription = null,
+                                tint = if (canApply) colors.audioGreen else colors.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (canApply) {
+                                    "Found ${analysis.silenceSpans.size} silent gaps · Saves ${formatDurationShort(analysis.totalRemovedMs)} · Keeps ${analysis.keptSegments.size} segments"
+                                } else {
+                                    "No pauses matched. Raise Threshold (dB) or lower Min Pause."
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (canApply) colors.textPrimary else colors.textSecondary
+                            )
+                        }
+                    }
+
+                    // Threshold (dB)
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Silence Threshold", style = MaterialTheme.typography.labelMedium, color = colors.textPrimary)
+                            Text("${settings.thresholdDb.roundToInt()} dB", style = MaterialTheme.typography.labelMedium, color = colors.accent)
+                        }
+                        Slider(
+                            value = settings.thresholdDb,
+                            onValueChange = { v ->
+                                onUpdateCutSilenceSettings(settings.copy(thresholdDb = v.roundToInt().toFloat()))
+                            },
+                            valueRange = -55f..-15f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = colors.accent,
+                                activeTrackColor = colors.accent,
+                                inactiveTrackColor = colors.cardHigh
+                            ),
+                            modifier = Modifier.testTag("cut_silence_threshold_slider")
+                        )
+                    }
+
+                    // Minimum Silence Duration (ms)
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Min Pause Length", style = MaterialTheme.typography.labelMedium, color = colors.textPrimary)
+                            Text("${settings.minSilenceMs} ms", style = MaterialTheme.typography.labelMedium, color = colors.accent)
+                        }
+                        Slider(
+                            value = settings.minSilenceMs.toFloat(),
+                            onValueChange = { v ->
+                                onUpdateCutSilenceSettings(settings.copy(minSilenceMs = ((v / 25f).roundToInt() * 25L).coerceIn(200L, 2000L)))
+                            },
+                            valueRange = 200f..2000f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = colors.accent,
+                                activeTrackColor = colors.accent,
+                                inactiveTrackColor = colors.cardHigh
+                            ),
+                            modifier = Modifier.testTag("cut_silence_min_pause_slider")
+                        )
+                    }
+
+                    // Edge Padding (ms)
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Speech Edge Padding", style = MaterialTheme.typography.labelMedium, color = colors.textPrimary)
+                            Text("${settings.paddingMs} ms", style = MaterialTheme.typography.labelMedium, color = colors.accent)
+                        }
+                        Slider(
+                            value = settings.paddingMs.toFloat(),
+                            onValueChange = { v ->
+                                onUpdateCutSilenceSettings(settings.copy(paddingMs = ((v / 10f).roundToInt() * 10L).coerceIn(0L, 300L)))
+                            },
+                            valueRange = 0f..300f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = colors.accent,
+                                activeTrackColor = colors.accent,
+                                inactiveTrackColor = colors.cardHigh
+                            ),
+                            modifier = Modifier.testTag("cut_silence_padding_slider")
+                        )
+                    }
+
+                    // Ripple Close Gaps Toggle
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.card)
+                            .clickable {
+                                onUpdateCutSilenceSettings(settings.copy(rippleClose = !settings.rippleClose))
+                            }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Ripple Close Gaps", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+                            Text(
+                                text = "Pack voiced segments together & keep linked audio synced",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                        Switch(
+                            checked = settings.rippleClose,
+                            onCheckedChange = { checked ->
+                                onUpdateCutSilenceSettings(settings.copy(rippleClose = checked))
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                checkedTrackColor = colors.accent
+                            ),
+                            modifier = Modifier.testTag("cut_silence_ripple_switch")
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = onApplyCutSilence,
+                    enabled = canApply,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.audioGreen,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("confirm_cut_silence_button")
+                ) {
+                    Text(
+                        if (analysis != null && analysis.silenceSpans.isNotEmpty()) {
+                            "Cut ${analysis.silenceSpans.size} Gaps"
+                        } else {
+                            "Apply Cut"
+                        }
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = onDismissCutSilence,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun AiToolActionRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    tint: Color,
+    enabled: Boolean,
+    badge: String,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    val colors = LocalGradenColors.current
+    val isSoon = badge == "Soon"
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (enabled) colors.card else colors.card.copy(alpha = 0.5f))
+            .border(
+                width = 0.7.dp,
+                color = if (enabled && !isSoon) tint.copy(alpha = 0.55f) else colors.borderSubtle,
+                shape = RoundedCornerShape(12.dp)
+            )
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(tint.copy(alpha = if (enabled) 0.16f else 0.08f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = title,
+                tint = if (enabled) tint else colors.textMuted,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (enabled) colors.textPrimary else colors.textMuted
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(
+                            if (isSoon) colors.cardHigh
+                            else tint.copy(alpha = 0.18f)
+                        )
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = badge,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isSoon) colors.textSecondary else tint
+                    )
+                }
+            }
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textSecondary
+            )
+        }
+    }
 }
 
 @Composable
@@ -1274,7 +1747,7 @@ private fun EditorTopBar(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "$aspectLabel · ${fps}p",
+                        text = "$aspectLabel · $fps fps",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.textMuted,
                         maxLines = 1,

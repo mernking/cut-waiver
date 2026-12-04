@@ -5,12 +5,15 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.model.MediaType
 import com.example.ui.screens.ColorScreen
@@ -47,10 +50,16 @@ fun GradenNavHost(
 ) {
     val context = LocalContext.current
     val navController = rememberNavController()
+    val currentBackStackEntry by navController.currentBackStackEntryAsState()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val previewBitmap by viewModel.previewBitmap.collectAsStateWithLifecycle()
     val scopeData by viewModel.scopeData.collectAsStateWithLifecycle()
     val meterSnapshot by viewModel.audioMeterSnapshot.collectAsStateWithLifecycle()
+
+    LaunchedEffect(currentBackStackEntry) {
+        val inColor = currentBackStackEntry?.destination?.hasRoute<ColorRoute>() == true
+        viewModel.setColorWorkspaceActive(inColor)
+    }
 
     val isWideLayout = widthSizeClass != WindowWidthSizeClass.Compact
 
@@ -308,6 +317,19 @@ fun GradenNavHost(
                     viewModel.runAutoCaptionsOnTimeline(clipIds, modelId)
                 },
                 onDownloadTranscriptionModel = viewModel::downloadTranscriptionModel,
+                onOpenAiTools = viewModel::openAiToolsDialog,
+                onDismissAiTools = viewModel::dismissAiToolsDialog,
+                onOpenCutSilence = viewModel::openCutSilenceDialog,
+                onDismissCutSilence = viewModel::dismissCutSilenceDialog,
+                onUpdateCutSilenceSettings = viewModel::updateCutSilenceSettings,
+                onApplyCutSilence = viewModel::applyCutSilentSpace,
+                onPlaceholderAiTool = viewModel::triggerPlaceholderAiTool,
+                onCopyEffectsClick = viewModel::copyClipEffects,
+                onPasteEffectsClick = viewModel::pasteClipEffects,
+                onDeleteMediaAssets = viewModel::deleteMediaAssets,
+                onCreateMediaFolder = viewModel::createMediaFolder,
+                onDeleteMediaFolder = viewModel::deleteMediaFolder,
+                onMoveMediaAssetsToFolder = viewModel::moveMediaAssetsToFolder,
                 onUploadCustomFontClick = {
                     fontFolderLauncher.launch(null)
                 },

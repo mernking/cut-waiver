@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.engine.AudioMatcherEngine
 import com.example.engine.AudioPlaybackEngine
 import com.example.engine.AudioWaveformExtractor
+import com.example.engine.GpuPreviewCompositor
 import com.example.engine.MediaPipeline
 import com.example.engine.OnnxModelBundle
 import com.example.engine.OnnxModelStatus
@@ -19,6 +20,7 @@ import com.example.engine.ShapeAndMaskEngine
 import com.example.engine.SrtParserAndFontEngine
 import com.example.engine.TimelineEngine
 import com.example.engine.TransformMath
+import com.example.engine.formatDurationShort
 import com.example.model.ActiveInspectorTab
 import com.example.model.AppSettings
 import com.example.model.AudioInspectorSubTab
@@ -32,6 +34,8 @@ import com.example.model.ClipTransition
 import com.example.model.ClipTransform
 import com.example.model.ColorGrade
 import com.example.model.ColorSubTab
+import com.example.model.CopiedClipEffects
+import com.example.model.CutSilenceSettings
 import com.example.model.EffectType
 import com.example.model.ExportFormat
 import com.example.model.ExportSettings
@@ -42,6 +46,7 @@ import com.example.model.MaskType
 import com.example.model.MasterPlatformTarget
 import com.example.model.MediaAsset
 import com.example.model.MediaFilter
+import com.example.model.MediaFolder
 import com.example.model.MediaType
 import com.example.model.PreviewQualityRatio
 import com.example.model.ResolutionPreset
@@ -64,7 +69,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 data class EditorUiState(
     val project: GradenProject = GradenProject(),
@@ -74,6 +81,7 @@ data class EditorUiState(
     val selectedClipIds: Set<String> = emptySet(),
     val isMultiSelectMode: Boolean = false,
     val contextMenuClipId: String? = null,
+    val copiedEffects: CopiedClipEffects? = null,
     val activeInspectorTab: ActiveInspectorTab = ActiveInspectorTab.NONE,
     val audioInspectorSubTab: AudioInspectorSubTab = AudioInspectorSubTab.EFFECTS,
     val isEffectsGridMode: Boolean = true,
@@ -89,6 +97,7 @@ data class EditorUiState(
     val timelineZoomPxPerSec: Float = 86f,
     val mediaFilter: MediaFilter = MediaFilter.ALL,
     val scopeMode: ScopeMode = ScopeMode.TIMELINE,
+    val isColorWorkspaceActive: Boolean = false,
     val colorSubTab: ColorSubTab = ColorSubTab.LIFT_GAMMA,
     val bypassGrade: Boolean = false,
     val isFullscreenPreview: Boolean = false,
@@ -120,7 +129,13 @@ data class EditorUiState(
     val isImportingMedia: Boolean = false,
     val importProgressMessage: String? = null,
     val isPickingChromaColor: Boolean = false,
-    val showTranscribeDialog: Boolean = false
+    val showTranscribeDialog: Boolean = false,
+    val transcribeTargetClipId: String? = null,
+    val aiToolsTargetClipId: String? = null,
+    val showCutSilenceDialog: Boolean = false,
+    val cutSilenceSettings: CutSilenceSettings = CutSilenceSettings(),
+    val cutSilenceAnalysis: TimelineEngine.CutSilenceAnalysis? = null,
+    val isAnalyzingSilence: Boolean = false
 ) {
     val showKeyframePanel: Boolean
         get() = activeInspectorTab == ActiveInspectorTab.KEYFRAMES
@@ -164,13 +179,16 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
 
     private data class RenderRequest(
         val computeScopes: Boolean,
-        val fastMode: Boolean
+        val fastMode: Boolean,
+        val generation: Long
     )
 
     private var playbackJob: Job? = null
     private var trimRefreshJob: Job? = null
+    private var silenceScanJob: Job? = null
     @Volatile private var seekEpoch: Long = 0L
     @Volatile private var pendingReanchorMs: Long? = null
+    private val renderGeneration = AtomicLong(0L)
     private val renderChannel = Channel<RenderRequest>(Channel.CONFLATED)
     private var cancelExportFn: (() -> Unit)? = null
 
@@ -214,8 +232,10 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                     onnxStatus = onnxStatus
                 )
             }
-            requestRenderFrame(computeScopes = true, fastMode = false)
+            requestRenderFrame(computeScopes = false, fastMode = false)
             refreshMissingWaveforms()
+            prefetchAudioForProject(activeProj)
+            ensureProxyVideosForProject()
         }
     }
 
@@ -243,13 +263,15 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * Single-flight conflated visual render loop running on low-priority videoRenderDispatcher.
-     * Enforces crisp 1:1 original quality while paused and honors user quality/proxy settings while playing.
+     * Single-flight generation-gated conflated visual render scheduler running on low-priority [videoRenderDispatcher].
+     * Enforces crisp 1:1 original quality while paused and honors user quality/proxy settings while playing,
+     * dropping stale frames if playback or scrubbing superseded the request.
      */
     private fun startConflatedVideoRenderer() {
         viewModelScope.launch {
             for (req in renderChannel) {
                 val state = _uiState.value
+                if (state.isPlaying && req.generation < renderGeneration.get()) continue
                 val bypassId = if (state.bypassGrade) state.activeGradingClip?.id else null
                 val effectiveFast = req.fastMode && state.isPlaying
                 val bmp = MediaPipeline.renderCompositeFrame(
@@ -261,8 +283,12 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                     previewRatio = state.appSettings.previewQualityRatio,
                     proxyRatio = state.appSettings.proxyRatio
                 )
+                if (state.isPlaying && req.generation < renderGeneration.get()) {
+                    // Drop superseded stale playback frame so preview never lags behind playhead
+                    continue
+                }
                 _previewBitmap.value = bmp
-                if (req.computeScopes) {
+                if (req.computeScopes && state.isColorWorkspaceActive && state.scopeMode != ScopeMode.TIMELINE) {
                     val analyzed = withContext(Dispatchers.Default) {
                         ScopeAnalyzer.analyze(bmp)
                     }
@@ -312,7 +338,10 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         }
         val st = _uiState.value
         audioEngine.syncPlayback(st.project, st.playheadMs, st.isPlaying, st.soloAuditionClipId)
-        requestRenderFrame(computeScopes = st.scopeMode != ScopeMode.TIMELINE, fastMode = fastMode && st.isPlaying)
+        requestRenderFrame(
+            computeScopes = st.isColorWorkspaceActive && st.scopeMode != ScopeMode.TIMELINE,
+            fastMode = fastMode && st.isPlaying
+        )
     }
 
     fun undo() {
@@ -330,7 +359,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         }
         val st = _uiState.value
         audioEngine.syncPlayback(st.project, st.playheadMs, st.isPlaying, st.soloAuditionClipId)
-        requestRenderFrame(computeScopes = true, fastMode = false)
+        requestRenderFrame(computeScopes = st.isColorWorkspaceActive && st.scopeMode != ScopeMode.TIMELINE, fastMode = false)
     }
 
     fun redo() {
@@ -348,7 +377,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         }
         val st = _uiState.value
         audioEngine.syncPlayback(st.project, st.playheadMs, st.isPlaying, st.soloAuditionClipId)
-        requestRenderFrame(computeScopes = true, fastMode = false)
+        requestRenderFrame(computeScopes = st.isColorWorkspaceActive && st.scopeMode != ScopeMode.TIMELINE, fastMode = false)
     }
 
     fun togglePlayPause() {
@@ -681,9 +710,17 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(mediaFilter = filter) }
     }
 
+    fun setColorWorkspaceActive(active: Boolean) {
+        if (_uiState.value.isColorWorkspaceActive == active) return
+        _uiState.update { it.copy(isColorWorkspaceActive = active) }
+        if (active && _uiState.value.scopeMode != ScopeMode.TIMELINE) {
+            requestRenderFrame(computeScopes = true, fastMode = false)
+        }
+    }
+
     fun setScopeMode(mode: ScopeMode) {
         _uiState.update { it.copy(scopeMode = mode) }
-        if (mode != ScopeMode.TIMELINE) {
+        if (mode != ScopeMode.TIMELINE && _uiState.value.isColorWorkspaceActive) {
             requestRenderFrame(computeScopes = true, fastMode = false)
         }
     }
@@ -694,7 +731,8 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toggleBypassGrade() {
         _uiState.update { it.copy(bypassGrade = !it.bypassGrade) }
-        requestRenderFrame(computeScopes = true, fastMode = false)
+        val st = _uiState.value
+        requestRenderFrame(computeScopes = st.isColorWorkspaceActive && st.scopeMode != ScopeMode.TIMELINE, fastMode = false)
     }
 
     fun toggleFullscreenPreview() {
@@ -882,12 +920,172 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(showCaptionChooserDialog = show) }
     }
 
-    fun openTranscribeDialog() {
-        _uiState.update { it.copy(showCaptionChooserDialog = false, showTranscribeDialog = true) }
+    fun openTranscribeDialog(targetClipId: String? = null) {
+        _uiState.update {
+            it.copy(
+                showCaptionChooserDialog = false,
+                showTranscribeDialog = true,
+                transcribeTargetClipId = targetClipId
+            )
+        }
     }
 
     fun dismissTranscribeDialog() {
-        _uiState.update { it.copy(showTranscribeDialog = false) }
+        _uiState.update { it.copy(showTranscribeDialog = false, transcribeTargetClipId = null) }
+    }
+
+    fun openAiToolsDialog(clipId: String) {
+        _uiState.update {
+            it.copy(
+                aiToolsTargetClipId = clipId,
+                contextMenuClipId = null,
+                selectedClipIds = setOf(clipId)
+            )
+        }
+    }
+
+    fun dismissAiToolsDialog() {
+        _uiState.update { it.copy(aiToolsTargetClipId = null) }
+    }
+
+    fun openCutSilenceDialog(clipId: String) {
+        val currentSettings = _uiState.value.cutSilenceSettings
+        _uiState.update {
+            it.copy(
+                aiToolsTargetClipId = null,
+                contextMenuClipId = null,
+                selectedClipIds = setOf(clipId),
+                showCutSilenceDialog = true,
+                cutSilenceAnalysis = null,
+                isAnalyzingSilence = true
+            )
+        }
+        scanClipSilence(clipId, currentSettings, debounceMs = 0L)
+    }
+
+    fun dismissCutSilenceDialog() {
+        silenceScanJob?.cancel()
+        _uiState.update {
+            it.copy(
+                showCutSilenceDialog = false,
+                cutSilenceAnalysis = null,
+                isAnalyzingSilence = false
+            )
+        }
+    }
+
+    fun updateCutSilenceSettings(settings: CutSilenceSettings) {
+        val clipId = _uiState.value.selectedClipId ?: return
+        _uiState.update {
+            it.copy(
+                cutSilenceSettings = settings,
+                isAnalyzingSilence = true
+            )
+        }
+        scanClipSilence(clipId, settings, debounceMs = 110L)
+    }
+
+    private fun scanClipSilence(clipId: String, settings: CutSilenceSettings, debounceMs: Long) {
+        silenceScanJob?.cancel()
+        silenceScanJob = viewModelScope.launch {
+            if (debounceMs > 0L) delay(debounceMs)
+            val clip = _uiState.value.project.clips.firstOrNull { it.id == clipId }
+            if (clip == null) {
+                _uiState.update { it.copy(isAnalyzingSilence = false, cutSilenceAnalysis = null) }
+                return@launch
+            }
+            val analysis = withContext(Dispatchers.IO) {
+                val srcSpanMs = (clip.durationMs * clip.speed).toLong().coerceAtLeast(250L)
+                val pcm = if (clip.uriString.isNotBlank()) {
+                    OnnxSpeechAndMaskEngine.extractMono16kAudio(
+                        context = appContext,
+                        uriString = clip.uriString,
+                        trimStartMs = clip.trimStartMs,
+                        durationMs = srcSpanMs
+                    )
+                } else {
+                    FloatArray(0)
+                }
+                if (pcm.isNotEmpty()) {
+                    TimelineEngine.analyzeSilenceFromMono16kPcm(
+                        samples = pcm,
+                        sampleRate = 16000,
+                        settings = settings
+                    )
+                } else {
+                    val peaks = clip.waveformPeaks.ifEmpty {
+                        if (clip.uriString.isNotBlank()) {
+                            AudioWaveformExtractor.extractPeaks(
+                                uriString = clip.uriString,
+                                durationMsHint = clip.sourceDurationMs.coerceAtLeast(clip.durationMs),
+                                context = appContext
+                            )
+                        } else emptyList()
+                    }
+                    TimelineEngine.analyzeSilenceFromPeaks(
+                        peaks = peaks,
+                        clipDurationMs = clip.durationMs,
+                        settings = settings
+                    )
+                }
+            }
+            _uiState.update { st ->
+                if (st.showCutSilenceDialog && st.selectedClipId == clipId) {
+                    st.copy(cutSilenceAnalysis = analysis, isAnalyzingSilence = false)
+                } else st
+            }
+        }
+    }
+
+    fun applyCutSilentSpace() {
+        val state = _uiState.value
+        val clip = state.selectedClip ?: return
+        val analysis = state.cutSilenceAnalysis ?: return
+        val settings = state.cutSilenceSettings
+        if (analysis.silenceSpans.isEmpty() || analysis.totalRemovedMs < 120L) {
+            _uiState.update {
+                it.copy(
+                    showCutSilenceDialog = false,
+                    statusToast = "No silent gaps met the threshold in ${clip.name}"
+                )
+            }
+            return
+        }
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            val nextClips = TimelineEngine.applySilenceCutToClip(
+                tracks = proj.tracks,
+                clips = proj.clips,
+                clipId = clip.id,
+                analysis = analysis,
+                rippleClose = settings.rippleClose
+            )
+            proj.copy(clips = nextClips)
+        }
+        _uiState.update {
+            it.copy(
+                showCutSilenceDialog = false,
+                cutSilenceAnalysis = null,
+                isAnalyzingSilence = false,
+                statusToast = "Cut ${analysis.silenceSpans.size} silent gap${if (analysis.silenceSpans.size == 1) "" else "s"} (${formatDurationShort(analysis.totalRemovedMs)} removed)"
+            )
+        }
+        refreshMissingThumbnails()
+    }
+
+    fun triggerPlaceholderAiTool(toolName: String) {
+        _uiState.update {
+            it.copy(
+                aiToolsTargetClipId = null,
+                statusToast = "$toolName is coming soon"
+            )
+        }
+    }
+
+    private fun prefetchAudioForProject(proj: GradenProject) {
+        val uris = proj.clips
+            .filter { (it.type == MediaType.AUDIO || it.type == MediaType.VIDEO) && it.uriString.isNotBlank() }
+            .map { it.uriString }
+        audioEngine.prefetchAudioUris(uris)
     }
 
     fun requestMatchAudioClip(clipId: String?) {
@@ -999,6 +1197,8 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
                 refreshMissingThumbnails()
+                prefetchAudioForProject(_uiState.value.project)
+                ensureProxyVideosForProject(imported.filter { it.type == MediaType.VIDEO })
                 _uiState.update {
                     it.copy(
                         showMediaSheet = false,
@@ -1008,6 +1208,108 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             } finally {
                 _uiState.update {
                     it.copy(isImportingMedia = false, importProgressMessage = null)
+                }
+            }
+        }
+    }
+
+    fun deleteMediaAssets(assetIds: Set<String>) {
+        if (assetIds.isEmpty()) return
+        val projBefore = _uiState.value.project
+        val deletedAssets = projBefore.assets.filter { it.id in assetIds }
+        if (deletedAssets.isEmpty()) return
+
+        commitProjectMutation(pruneEmpty = false) { proj ->
+            proj.copy(assets = proj.assets.filterNot { it.id in assetIds })
+        }
+
+        // Safely clean up orphaned internal media/proxy/thumb files not referenced by any remaining clip or project
+        viewModelScope.launch(Dispatchers.IO) {
+            val allProj = MediaPipeline.loadAllProjects(appContext) + _uiState.value.project
+            val referencedPaths = HashSet<String>()
+            for (p in allProj) {
+                for (a in p.assets) {
+                    Uri.parse(a.uriString).path?.let(referencedPaths::add)
+                    a.thumbnailPath?.let(referencedPaths::add)
+                    a.proxyPath?.let(referencedPaths::add)
+                    a.proxyVideoPath?.let { Uri.parse(it).path?.let(referencedPaths::add) }
+                }
+                for (c in p.clips) {
+                    Uri.parse(c.uriString).path?.let(referencedPaths::add)
+                    c.proxyUriString?.let { Uri.parse(it).path?.let(referencedPaths::add) }
+                    referencedPaths.addAll(c.thumbnailPaths)
+                }
+            }
+            for (dead in deletedAssets) {
+                listOfNotNull(
+                    Uri.parse(dead.uriString).path,
+                    dead.thumbnailPath,
+                    dead.proxyPath,
+                    dead.proxyVideoPath?.let { Uri.parse(it).path }
+                ).forEach { p ->
+                    if (p !in referencedPaths && (p.contains("/graden_media/") || p.contains("/graden_thumbs/") || p.contains("/graden_proxies/"))) {
+                        runCatching { File(p).delete() }
+                    }
+                }
+            }
+        }
+
+        _uiState.update {
+            it.copy(statusToast = "Deleted ${deletedAssets.size} item${if (deletedAssets.size > 1) "s" else ""} from Media Bin")
+        }
+    }
+
+    fun createMediaFolder(name: String) {
+        val clean = name.trim()
+        if (clean.isBlank()) return
+        val folder = MediaFolder(name = clean)
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(mediaFolders = proj.mediaFolders + folder)
+        }
+        _uiState.update { it.copy(statusToast = "Created folder \"$clean\"") }
+    }
+
+    fun deleteMediaFolder(folderId: String) {
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(
+                mediaFolders = proj.mediaFolders.filterNot { it.id == folderId },
+                assets = proj.assets.map { a -> if (a.folderId == folderId) a.copy(folderId = null) else a }
+            )
+        }
+        _uiState.update { it.copy(statusToast = "Removed folder (files moved to Root)") }
+    }
+
+    fun moveMediaAssetsToFolder(assetIds: Set<String>, folderId: String?) {
+        if (assetIds.isEmpty()) return
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(assets = proj.assets.map { a ->
+                if (a.id in assetIds) a.copy(folderId = folderId) else a
+            })
+        }
+        val destName = _uiState.value.project.mediaFolders.firstOrNull { it.id == folderId }?.name ?: "Root"
+        _uiState.update {
+            it.copy(statusToast = "Moved ${assetIds.size} item${if (assetIds.size > 1) "s" else ""} to $destName")
+        }
+    }
+
+    private fun ensureProxyVideosForProject(targetAssets: List<MediaAsset>? = null) {
+        val ratio = _uiState.value.appSettings.proxyRatio
+        val candidates = (targetAssets ?: _uiState.value.project.assets)
+            .filter { it.type == MediaType.VIDEO && it.proxyVideoPath.isNullOrBlank() && it.uriString.isNotBlank() }
+        if (candidates.isEmpty()) return
+        viewModelScope.launch {
+            for (asset in candidates) {
+                val proxyUri = MediaPipeline.generateProxyVideoMp4(appContext, asset, ratio) ?: continue
+                _uiState.update { state ->
+                    val nextProj = state.project.copy(
+                        assets = state.project.assets.map { a ->
+                            if (a.id == asset.id) a.copy(proxyVideoPath = proxyUri) else a
+                        },
+                        clips = state.project.clips.map { c ->
+                            if (c.assetId == asset.id && c.type == MediaType.VIDEO) c.copy(proxyUriString = proxyUri) else c
+                        }
+                    )
+                    state.copy(project = nextProj, hasUnsavedChanges = true)
                 }
             }
         }
@@ -1212,19 +1514,37 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     private fun refreshMissingWaveforms() {
         viewModelScope.launch {
             val proj = _uiState.value.project
-            val needsPeaks = proj.clips.filter {
-                it.type == MediaType.AUDIO && it.waveformPeaks.isEmpty() && it.uriString.isNotBlank()
+            val needsClips = proj.clips.filter {
+                it.type == MediaType.AUDIO &&
+                    (it.waveformPeaks.isEmpty() || it.waveformPeaks.all { p -> p <= 0.001f }) &&
+                    it.uriString.isNotBlank()
             }
-            for (clip in needsPeaks) {
-                val peaks = AudioWaveformExtractor.extractPeaks(clip.uriString, clip.sourceDurationMs)
-                if (peaks.isNotEmpty()) {
+            val needsAssets = proj.assets.filter {
+                it.hasAudio &&
+                    (it.waveformPeaks.isEmpty() || it.waveformPeaks.all { p -> p <= 0.001f }) &&
+                    it.uriString.isNotBlank()
+            }
+            val uris = (needsClips.map { it.uriString to it.sourceDurationMs } +
+                needsAssets.map { it.uriString to it.durationMs }).distinctBy { it.first }
+            for ((uriStr, durMs) in uris) {
+                val peaks = AudioWaveformExtractor.extractPeaks(
+                    uriString = uriStr,
+                    durationMsHint = durMs,
+                    context = appContext
+                )
+                if (peaks.isNotEmpty() && peaks.any { p -> p > 0.001f }) {
                     _uiState.update { state ->
                         state.copy(
                             project = state.project.copy(
+                                assets = state.project.assets.map { a ->
+                                    if (a.uriString == uriStr &&
+                                        (a.waveformPeaks.isEmpty() || a.waveformPeaks.all { p -> p <= 0.001f })
+                                    ) a.copy(waveformPeaks = peaks) else a
+                                },
                                 clips = state.project.clips.map { c ->
-                                    if (c.uriString == clip.uriString && c.waveformPeaks.isEmpty()) {
-                                        c.copy(waveformPeaks = peaks)
-                                    } else c
+                                    if (c.uriString == uriStr &&
+                                        (c.waveformPeaks.isEmpty() || c.waveformPeaks.all { p -> p <= 0.001f })
+                                    ) c.copy(waveformPeaks = peaks) else c
                                 }
                             )
                         )
@@ -1344,6 +1664,114 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         refreshMissingThumbnails()
+    }
+
+    fun copyClipEffects(clipId: String) {
+        val clip = _uiState.value.project.clips.firstOrNull { it.id == clipId } ?: return
+        val isAudio = clip.type == MediaType.AUDIO
+        val copied = if (isAudio) {
+            CopiedClipEffects(
+                isAudioSource = true,
+                sourceClipName = clip.name,
+                effects = clip.effects.filter { it.type.isAudioEffect },
+                eqLowDb = clip.eqLowDb,
+                eqMidDb = clip.eqMidDb,
+                eqHighDb = clip.eqHighDb,
+                pitchSemitones = clip.pitchSemitones,
+                pan = clip.pan,
+                fadeInMs = clip.fadeInMs,
+                fadeOutMs = clip.fadeOutMs,
+                transitionIn = clip.transitionIn,
+                transitionOut = clip.transitionOut
+            )
+        } else {
+            CopiedClipEffects(
+                isAudioSource = false,
+                sourceClipName = clip.name,
+                effects = clip.effects.filter { !it.type.isAudioEffect },
+                colorGrade = clip.colorGrade,
+                chromaKeyColorHex = clip.chromaKeyColorHex,
+                masks = clip.masks,
+                transitionIn = clip.transitionIn,
+                transitionOut = clip.transitionOut
+            )
+        }
+        _uiState.update {
+            it.copy(
+                copiedEffects = copied,
+                contextMenuClipId = null,
+                statusToast = "Copied effects from ${clip.name}"
+            )
+        }
+    }
+
+    fun pasteClipEffects(clipId: String) {
+        val copied = _uiState.value.copiedEffects ?: return
+        val destClip = _uiState.value.project.clips.firstOrNull { it.id == clipId } ?: return
+        val isDestAudio = destClip.type == MediaType.AUDIO
+        if (copied.isAudioSource != isDestAudio) {
+            _uiState.update {
+                it.copy(
+                    contextMenuClipId = null,
+                    statusToast = if (copied.isAudioSource) "Copied audio effects can only paste onto Audio clips"
+                    else "Copied visual effects cannot paste onto Audio clips"
+                )
+            }
+            return
+        }
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.map { c ->
+                if (c.id != clipId) c
+                else {
+                    val dur = c.durationMs.coerceAtLeast(300L)
+                    val clonedFx = copied.effects.map { fx ->
+                        fx.copy(
+                            id = UUID.randomUUID().toString(),
+                            rangeStartMs = fx.rangeStartMs.coerceIn(0L, (dur - 150L).coerceAtLeast(0L)),
+                            rangeEndMs = fx.rangeEndMs.coerceIn(150L.coerceAtMost(dur), dur)
+                        )
+                    }
+                    if (isDestAudio) {
+                        val preservedVisual = c.effects.filterNot { it.type.isAudioEffect }
+                        c.copy(
+                            effects = preservedVisual + clonedFx,
+                            eqLowDb = copied.eqLowDb,
+                            eqMidDb = copied.eqMidDb,
+                            eqHighDb = copied.eqHighDb,
+                            pitchSemitones = copied.pitchSemitones,
+                            pan = copied.pan,
+                            fadeInMs = copied.fadeInMs.coerceIn(0L, dur / 2),
+                            fadeOutMs = copied.fadeOutMs.coerceIn(0L, dur / 2),
+                            transitionIn = copied.transitionIn,
+                            transitionOut = copied.transitionOut
+                        )
+                    } else {
+                        val preservedAudio = c.effects.filter { it.type.isAudioEffect }
+                        val clonedMasks = copied.masks.map { m ->
+                            m.copy(
+                                id = UUID.randomUUID().toString(),
+                                rangeStartMs = m.rangeStartMs.coerceIn(0L, (dur - 150L).coerceAtLeast(0L)),
+                                rangeEndMs = m.rangeEndMs.coerceIn(150L.coerceAtMost(dur), dur)
+                            )
+                        }
+                        c.copy(
+                            effects = preservedAudio + clonedFx,
+                            colorGrade = copied.colorGrade ?: c.colorGrade,
+                            chromaKeyColorHex = copied.chromaKeyColorHex ?: c.chromaKeyColorHex,
+                            masks = clonedMasks,
+                            transitionIn = copied.transitionIn,
+                            transitionOut = copied.transitionOut
+                        )
+                    }
+                }
+            })
+        }
+        _uiState.update {
+            it.copy(
+                contextMenuClipId = null,
+                statusToast = "Pasted effects from ${copied.sourceClipName}"
+            )
+        }
     }
 
     fun duplicateSelectedClip() {
@@ -1667,10 +2095,18 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                     c.copy(effects = c.effects.map { eff ->
                         if (eff.id != effectId) eff
                         else {
+                            val isNonePreset = presetName.equals("None", ignoreCase = true)
+                            val nextEnabled = when {
+                                isNonePreset -> false
+                                presetName != null -> true
+                                intensity != null && intensity > 0.01f -> true
+                                else -> eff.enabled
+                            }
                             val next1 = intensity?.coerceIn(0f, 1f) ?: eff.intensity
                             val next2 = secondaryParam?.coerceIn(0f, 1f) ?: eff.secondaryParam
                             val next3 = tertiaryParam?.coerceIn(0f, 1f) ?: eff.tertiaryParam
                             val base = eff.copy(
+                                enabled = nextEnabled,
                                 intensity = next1,
                                 secondaryParam = next2,
                                 tertiaryParam = next3,
@@ -2009,7 +2445,8 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                     canRedo = false
                 )
             }
-            requestRenderFrame(computeScopes = true, fastMode = false)
+            val stColor = _uiState.value.isColorWorkspaceActive && _uiState.value.scopeMode != ScopeMode.TIMELINE
+            requestRenderFrame(computeScopes = stColor, fastMode = false)
         }
     }
 
@@ -2031,8 +2468,11 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                 canRedo = false
             )
         }
-        requestRenderFrame(computeScopes = true, fastMode = false)
+        val st = _uiState.value
+        requestRenderFrame(computeScopes = st.isColorWorkspaceActive && st.scopeMode != ScopeMode.TIMELINE, fastMode = false)
         refreshMissingThumbnails()
+        prefetchAudioForProject(target)
+        ensureProxyVideosForProject()
     }
 
     fun importProjectUri(uri: Uri, onResult: (Boolean) -> Unit = {}) {
@@ -2056,7 +2496,10 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                     statusToast = "Imported ${imported.name}"
                 )
             }
-            requestRenderFrame(computeScopes = true, fastMode = false)
+            val st = _uiState.value
+            requestRenderFrame(computeScopes = st.isColorWorkspaceActive && st.scopeMode != ScopeMode.TIMELINE, fastMode = false)
+            refreshMissingWaveforms()
+            prefetchAudioForProject(imported)
             onResult(true)
         }
     }
@@ -2784,13 +3227,15 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun requestRenderFrame(computeScopes: Boolean, fastMode: Boolean) {
-        renderChannel.trySend(RenderRequest(computeScopes = computeScopes, fastMode = fastMode))
+        val gen = renderGeneration.incrementAndGet()
+        renderChannel.trySend(RenderRequest(computeScopes = computeScopes, fastMode = fastMode, generation = gen))
     }
 
     override fun onCleared() {
         renderChannel.close()
         cancelExportFn?.invoke()
         audioEngine.releaseAll()
+        GpuPreviewCompositor.release()
         super.onCleared()
     }
 }

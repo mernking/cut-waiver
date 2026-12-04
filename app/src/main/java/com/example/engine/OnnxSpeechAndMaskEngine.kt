@@ -32,6 +32,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
+import java.nio.ShortBuffer
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.math.PI
@@ -79,15 +80,15 @@ data class TranscriptionResult(
 )
 
 enum class OnnxModelBundle(val displayName: String, val approxSizeMb: Int) {
-    WHISPER_TINY_INT8("Whisper-Tiny Speech Captions (INT8)", 45),
+    WHISPER_TINY_INT8("Whisper-Tiny Speech Captions (FP16)", 48),
     MAGIC_MASK_U2NETP("Magic Subject Mask (U2Netp)", 5)
 }
 
 /**
- * On-Device ONNX Runtime engine with 4 selectable quantized Whisper models & U2Netp matte:
- * - Whisper Tiny EN / Base EN / Tiny Multi / Base Multi (INT8)
+ * On-Device ONNX Runtime engine with 4 selectable Whisper FP16/FP32 models & U2Netp matte:
+ * - Whisper Tiny EN / Base EN / Tiny Multi / Base Multi (FP16 with FP32 mirrors — no unsupported ConvInteger(10) ops)
  * - Fast precomputed 201x400 trig tables for 80-bin Log-Mel Spectrograms + GPT-2 byte-level BPE UTF-8 decoding
- * - Sequential 30s window chunking across full clip duration + full decoder past_key_values / use_cache_branch support
+ * - Sequential window chunking across full clip duration + full decoder past_key_values / use_cache_branch support
  * - U2Netp (~4.7MB) for Magic Subject foreground segmentation matte
  */
 object OnnxSpeechAndMaskEngine {
@@ -95,99 +96,115 @@ object OnnxSpeechAndMaskEngine {
     val WHISPER_MODELS: List<TranscriptionModelSpec> = listOf(
         TranscriptionModelSpec(
             id = "whisper_tiny_en",
-            displayName = "Whisper Tiny EN (INT8)",
-            subtitle = "English • Fastest & lightest",
-            approxSizeMb = 45,
+            displayName = "Whisper Tiny EN (FP16)",
+            subtitle = "English • Fastest & lightweight",
+            approxSizeMb = 48,
             multilingual = false,
             encoderUrls = listOf(
-                "https://huggingface.co/onnx-community/whisper-tiny.en/resolve/main/onnx/encoder_model_int8.onnx",
-                "https://huggingface.co/Xenova/whisper-tiny.en/resolve/main/onnx/encoder_model_quantized.onnx"
+                "https://huggingface.co/onnx-community/whisper-tiny.en/resolve/main/onnx/encoder_model_fp16.onnx",
+                "https://huggingface.co/Xenova/whisper-tiny.en/resolve/main/onnx/encoder_model_fp16.onnx",
+                "https://huggingface.co/onnx-community/whisper-tiny.en/resolve/main/onnx/encoder_model.onnx",
+                "https://huggingface.co/Xenova/whisper-tiny.en/resolve/main/onnx/encoder_model.onnx"
             ),
             decoderUrls = listOf(
-                "https://huggingface.co/onnx-community/whisper-tiny.en/resolve/main/onnx/decoder_model_int8.onnx",
-                "https://huggingface.co/Xenova/whisper-tiny.en/resolve/main/onnx/decoder_model_merged_quantized.onnx"
+                "https://huggingface.co/onnx-community/whisper-tiny.en/resolve/main/onnx/decoder_model_fp16.onnx",
+                "https://huggingface.co/Xenova/whisper-tiny.en/resolve/main/onnx/decoder_model_fp16.onnx",
+                "https://huggingface.co/onnx-community/whisper-tiny.en/resolve/main/onnx/decoder_model.onnx",
+                "https://huggingface.co/Xenova/whisper-tiny.en/resolve/main/onnx/decoder_model.onnx"
             ),
             vocabUrls = listOf(
                 "https://huggingface.co/onnx-community/whisper-tiny.en/resolve/main/vocab.json",
-                "https://huggingface.co/onnx-community/whisper-tiny.en/resolve/main/tokenizer.json",
-                "https://huggingface.co/Xenova/whisper-tiny.en/resolve/main/vocab.json"
+                "https://huggingface.co/Xenova/whisper-tiny.en/resolve/main/vocab.json",
+                "https://huggingface.co/onnx-community/whisper-tiny.en/resolve/main/tokenizer.json"
             ),
-            expectedEncoderBytes = 13_500_000L,
-            minEncoderBytes = 4_000_000L,
-            expectedDecoderBytes = 32_000_000L,
-            minDecoderBytes = 8_000_000L
+            expectedEncoderBytes = 16_500_000L,
+            minEncoderBytes = 8_000_000L,
+            expectedDecoderBytes = 58_000_000L,
+            minDecoderBytes = 20_000_000L
         ),
         TranscriptionModelSpec(
             id = "whisper_base_en",
-            displayName = "Whisper Base EN (INT8)",
+            displayName = "Whisper Base EN (FP16)",
             subtitle = "English • Higher accuracy",
-            approxSizeMb = 85,
+            approxSizeMb = 92,
             multilingual = false,
             encoderUrls = listOf(
-                "https://huggingface.co/onnx-community/whisper-base.en/resolve/main/onnx/encoder_model_int8.onnx",
-                "https://huggingface.co/Xenova/whisper-base.en/resolve/main/onnx/encoder_model_quantized.onnx"
+                "https://huggingface.co/onnx-community/whisper-base.en/resolve/main/onnx/encoder_model_fp16.onnx",
+                "https://huggingface.co/Xenova/whisper-base.en/resolve/main/onnx/encoder_model_fp16.onnx",
+                "https://huggingface.co/onnx-community/whisper-base.en/resolve/main/onnx/encoder_model.onnx",
+                "https://huggingface.co/Xenova/whisper-base.en/resolve/main/onnx/encoder_model.onnx"
             ),
             decoderUrls = listOf(
-                "https://huggingface.co/onnx-community/whisper-base.en/resolve/main/onnx/decoder_model_int8.onnx",
-                "https://huggingface.co/Xenova/whisper-base.en/resolve/main/onnx/decoder_model_merged_quantized.onnx"
+                "https://huggingface.co/onnx-community/whisper-base.en/resolve/main/onnx/decoder_model_fp16.onnx",
+                "https://huggingface.co/Xenova/whisper-base.en/resolve/main/onnx/decoder_model_fp16.onnx",
+                "https://huggingface.co/onnx-community/whisper-base.en/resolve/main/onnx/decoder_model.onnx",
+                "https://huggingface.co/Xenova/whisper-base.en/resolve/main/onnx/decoder_model.onnx"
             ),
             vocabUrls = listOf(
                 "https://huggingface.co/onnx-community/whisper-base.en/resolve/main/vocab.json",
-                "https://huggingface.co/onnx-community/whisper-base.en/resolve/main/tokenizer.json",
-                "https://huggingface.co/Xenova/whisper-base.en/resolve/main/vocab.json"
+                "https://huggingface.co/Xenova/whisper-base.en/resolve/main/vocab.json",
+                "https://huggingface.co/onnx-community/whisper-base.en/resolve/main/tokenizer.json"
             ),
-            expectedEncoderBytes = 25_000_000L,
-            minEncoderBytes = 8_000_000L,
-            expectedDecoderBytes = 60_000_000L,
-            minDecoderBytes = 15_000_000L
+            expectedEncoderBytes = 41_000_000L,
+            minEncoderBytes = 18_000_000L,
+            expectedDecoderBytes = 104_000_000L,
+            minDecoderBytes = 40_000_000L
         ),
         TranscriptionModelSpec(
             id = "whisper_tiny_multi",
-            displayName = "Whisper Tiny Multi (INT8)",
+            displayName = "Whisper Tiny Multi (FP16)",
             subtitle = "99 Languages • Fast multilingual",
-            approxSizeMb = 46,
+            approxSizeMb = 50,
             multilingual = true,
             encoderUrls = listOf(
-                "https://huggingface.co/onnx-community/whisper-tiny/resolve/main/onnx/encoder_model_int8.onnx",
-                "https://huggingface.co/Xenova/whisper-tiny/resolve/main/onnx/encoder_model_quantized.onnx"
+                "https://huggingface.co/onnx-community/whisper-tiny/resolve/main/onnx/encoder_model_fp16.onnx",
+                "https://huggingface.co/Xenova/whisper-tiny/resolve/main/onnx/encoder_model_fp16.onnx",
+                "https://huggingface.co/onnx-community/whisper-tiny/resolve/main/onnx/encoder_model.onnx",
+                "https://huggingface.co/Xenova/whisper-tiny/resolve/main/onnx/encoder_model.onnx"
             ),
             decoderUrls = listOf(
-                "https://huggingface.co/onnx-community/whisper-tiny/resolve/main/onnx/decoder_model_int8.onnx",
-                "https://huggingface.co/Xenova/whisper-tiny/resolve/main/onnx/decoder_model_merged_quantized.onnx"
+                "https://huggingface.co/onnx-community/whisper-tiny/resolve/main/onnx/decoder_model_fp16.onnx",
+                "https://huggingface.co/Xenova/whisper-tiny/resolve/main/onnx/decoder_model_fp16.onnx",
+                "https://huggingface.co/onnx-community/whisper-tiny/resolve/main/onnx/decoder_model.onnx",
+                "https://huggingface.co/Xenova/whisper-tiny/resolve/main/onnx/decoder_model.onnx"
             ),
             vocabUrls = listOf(
                 "https://huggingface.co/onnx-community/whisper-tiny/resolve/main/vocab.json",
-                "https://huggingface.co/onnx-community/whisper-tiny/resolve/main/tokenizer.json",
-                "https://huggingface.co/Xenova/whisper-tiny/resolve/main/vocab.json"
+                "https://huggingface.co/Xenova/whisper-tiny/resolve/main/vocab.json",
+                "https://huggingface.co/onnx-community/whisper-tiny/resolve/main/tokenizer.json"
             ),
-            expectedEncoderBytes = 13_500_000L,
-            minEncoderBytes = 4_000_000L,
-            expectedDecoderBytes = 33_000_000L,
-            minDecoderBytes = 8_000_000L
+            expectedEncoderBytes = 16_500_000L,
+            minEncoderBytes = 8_000_000L,
+            expectedDecoderBytes = 60_000_000L,
+            minDecoderBytes = 20_000_000L
         ),
         TranscriptionModelSpec(
             id = "whisper_base_multi",
-            displayName = "Whisper Base Multi (INT8)",
+            displayName = "Whisper Base Multi (FP16)",
             subtitle = "99 Languages • Accurate multilingual",
             approxSizeMb = 95,
             multilingual = true,
             encoderUrls = listOf(
-                "https://huggingface.co/onnx-community/whisper-base/resolve/main/onnx/encoder_model_int8.onnx",
-                "https://huggingface.co/Xenova/whisper-base/resolve/main/onnx/encoder_model_quantized.onnx"
+                "https://huggingface.co/onnx-community/whisper-base/resolve/main/onnx/encoder_model_fp16.onnx",
+                "https://huggingface.co/Xenova/whisper-base/resolve/main/onnx/encoder_model_fp16.onnx",
+                "https://huggingface.co/onnx-community/whisper-base/resolve/main/onnx/encoder_model.onnx",
+                "https://huggingface.co/Xenova/whisper-base/resolve/main/onnx/encoder_model.onnx"
             ),
             decoderUrls = listOf(
-                "https://huggingface.co/onnx-community/whisper-base/resolve/main/onnx/decoder_model_int8.onnx",
-                "https://huggingface.co/Xenova/whisper-base/resolve/main/onnx/decoder_model_merged_quantized.onnx"
+                "https://huggingface.co/onnx-community/whisper-base/resolve/main/onnx/decoder_model_fp16.onnx",
+                "https://huggingface.co/Xenova/whisper-base/resolve/main/onnx/decoder_model_fp16.onnx",
+                "https://huggingface.co/onnx-community/whisper-base/resolve/main/onnx/decoder_model.onnx",
+                "https://huggingface.co/Xenova/whisper-base/resolve/main/onnx/decoder_model.onnx"
             ),
             vocabUrls = listOf(
                 "https://huggingface.co/onnx-community/whisper-base/resolve/main/vocab.json",
-                "https://huggingface.co/onnx-community/whisper-base/resolve/main/tokenizer.json",
-                "https://huggingface.co/Xenova/whisper-base/resolve/main/vocab.json"
+                "https://huggingface.co/Xenova/whisper-base/resolve/main/vocab.json",
+                "https://huggingface.co/onnx-community/whisper-base/resolve/main/tokenizer.json"
             ),
-            expectedEncoderBytes = 25_000_000L,
-            minEncoderBytes = 8_000_000L,
-            expectedDecoderBytes = 70_000_000L,
-            minDecoderBytes = 15_000_000L
+            expectedEncoderBytes = 41_000_000L,
+            minEncoderBytes = 18_000_000L,
+            expectedDecoderBytes = 108_000_000L,
+            minDecoderBytes = 40_000_000L
         )
     )
 
@@ -278,23 +295,76 @@ object OnnxSpeechAndMaskEngine {
 
     private fun resolveModelFiles(context: Context, modelId: String): Triple<File, File, File> {
         val modelSubDir = whisperModelDir(context, modelId)
-        val enc = File(modelSubDir, "encoder_int8.onnx")
-        val dec = File(modelSubDir, "decoder_int8.onnx")
+        val enc = File(modelSubDir, "encoder.onnx")
+        val dec = File(modelSubDir, "decoder.onnx")
         val voc = File(modelSubDir, "vocab.json")
         if (enc.exists() && dec.exists() && voc.exists()) {
             return Triple(enc, dec, voc)
         }
-        // Backward compatibility for legacy single tiny.en files stored at root onnx_models/
+        // Auto-purge legacy dynamic-INT8 models containing unsupported ConvInteger(10) ops
+        val legacyEnc = File(modelSubDir, "encoder_int8.onnx")
+        val legacyDec = File(modelSubDir, "decoder_int8.onnx")
+        if (legacyEnc.exists() || legacyDec.exists()) {
+            if (legacyEnc.exists() && isIncompatibleQuantizedOnnxFile(legacyEnc)) {
+                legacyEnc.delete()
+                legacyDec.delete()
+            } else if (legacyEnc.exists() && legacyDec.exists() && voc.exists()) {
+                return Triple(legacyEnc, legacyDec, voc)
+            }
+        }
         if (modelId == "whisper_tiny_en") {
             val rootDir = modelsDir(context)
             val lEnc = File(rootDir, "whisper_encoder_int8.onnx")
             val lDec = File(rootDir, "whisper_decoder_int8.onnx")
             val lVoc = File(rootDir, "whisper_vocab.json")
-            if (lEnc.exists() && lDec.exists() && lVoc.exists()) {
-                return Triple(lEnc, lDec, lVoc)
+            if (lEnc.exists()) {
+                if (isIncompatibleQuantizedOnnxFile(lEnc)) {
+                    lEnc.delete()
+                    lDec.delete()
+                } else if (lDec.exists() && lVoc.exists()) {
+                    return Triple(lEnc, lDec, lVoc)
+                }
             }
         }
         return Triple(enc, dec, voc)
+    }
+
+    internal fun containsConvIntegerOp(bytes: ByteArray): Boolean {
+        val marker = "ConvInteger".toByteArray(Charsets.US_ASCII)
+        if (bytes.size < marker.size) return false
+        outer@ for (i in 0..(bytes.size - marker.size)) {
+            for (j in marker.indices) {
+                if (bytes[i + j] != marker[j]) continue@outer
+            }
+            return true
+        }
+        return false
+    }
+
+    internal fun isIncompatibleQuantizedOnnxFile(file: File): Boolean {
+        if (!file.exists() || file.length() <= 0L) return false
+        return runCatching {
+            val marker = "ConvInteger".toByteArray(Charsets.US_ASCII)
+            file.inputStream().use { fis ->
+                val buf = ByteArray(64 * 1024 + marker.size)
+                var carry = 0
+                while (true) {
+                    val read = fis.read(buf, carry, buf.size - carry)
+                    if (read <= 0) break
+                    val limit = carry + read
+                    outer@ for (i in 0..(limit - marker.size)) {
+                        for (j in marker.indices) {
+                            if (buf[i + j] != marker[j]) continue@outer
+                        }
+                        return@runCatching true
+                    }
+                    val keep = min(marker.size - 1, limit)
+                    System.arraycopy(buf, limit - keep, buf, 0, keep)
+                    carry = keep
+                }
+                false
+            }
+        }.getOrDefault(false)
     }
 
     fun getStatus(context: Context, activeModelId: String = "whisper_tiny_en"): OnnxModelStatus {
@@ -332,6 +402,26 @@ object OnnxSpeechAndMaskEngine {
         )
     }
 
+    private fun createSessionOptions(): OrtSession.SessionOptions =
+        OrtSession.SessionOptions().apply {
+            setIntraOpNumThreads(2)
+            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
+        }
+
+    private fun validateOnnxFile(file: File) {
+        if (isIncompatibleQuantizedOnnxFile(file)) {
+            error("Model uses ConvInteger op not supported on Android ONNX Runtime")
+        }
+        val env = OrtEnvironment.getEnvironment()
+        createSessionOptions().use { opts ->
+            env.createSession(file.absolutePath, opts).use { session ->
+                check(session.inputNames.isNotEmpty() && session.outputNames.isNotEmpty()) {
+                    "Empty ONNX graph in ${file.name}"
+                }
+            }
+        }
+    }
+
     suspend fun downloadTranscriptionModel(
         context: Context,
         modelId: String,
@@ -340,32 +430,46 @@ object OnnxSpeechAndMaskEngine {
         runCatching {
             val spec = specForId(modelId)
             val targetDir = whisperModelDir(context, spec.id)
+            // Remove any prior incompatible ConvInteger files
+            File(targetDir, "encoder_int8.onnx").delete()
+            File(targetDir, "decoder_int8.onnx").delete()
             downloadWithMirrors(
                 urls = spec.vocabUrls,
                 dest = File(targetDir, "vocab.json"),
                 expectedBytes = 836_000L,
                 minBytes = 50_000L,
-                requireJsonPrefix = true
+                requireJsonPrefix = true,
+                validator = { f ->
+                    check(loadWhisperVocab(f).size >= 1000) { "Vocabulary JSON missing tokens" }
+                }
             ) { p ->
                 onProgress((p * 0.06f).roundToInt(), "Downloading ${spec.displayName} vocabulary...")
             }
             downloadWithMirrors(
                 urls = spec.encoderUrls,
-                dest = File(targetDir, "encoder_int8.onnx"),
+                dest = File(targetDir, "encoder.onnx"),
                 expectedBytes = spec.expectedEncoderBytes,
                 minBytes = spec.minEncoderBytes,
-                requireJsonPrefix = false
+                requireJsonPrefix = false,
+                validator = { f ->
+                    onProgress(35, "Verifying ${spec.displayName} encoder...")
+                    validateOnnxFile(f)
+                }
             ) { p ->
-                onProgress(6 + (p * 0.30f).roundToInt(), "Downloading ${spec.displayName} encoder...")
+                onProgress(6 + (p * 0.29f).roundToInt(), "Downloading ${spec.displayName} encoder...")
             }
             downloadWithMirrors(
                 urls = spec.decoderUrls,
-                dest = File(targetDir, "decoder_int8.onnx"),
+                dest = File(targetDir, "decoder.onnx"),
                 expectedBytes = spec.expectedDecoderBytes,
                 minBytes = spec.minDecoderBytes,
-                requireJsonPrefix = false
+                requireJsonPrefix = false,
+                validator = { f ->
+                    onProgress(98, "Verifying ${spec.displayName} decoder...")
+                    validateOnnxFile(f)
+                }
             ) { p ->
-                onProgress(36 + (p * 0.64f).roundToInt(), "Downloading ${spec.displayName} decoder...")
+                onProgress(36 + (p * 0.62f).roundToInt(), "Downloading ${spec.displayName} decoder...")
             }
             getStatus(context, spec.id)
         }
@@ -386,7 +490,8 @@ object OnnxSpeechAndMaskEngine {
                     dest = File(dir, "u2netp.onnx"),
                     expectedBytes = 4_700_000L,
                     minBytes = 1_500_000L,
-                    requireJsonPrefix = false
+                    requireJsonPrefix = false,
+                    validator = { f -> validateOnnxFile(f) }
                 ) { p ->
                     onProgress(p, "Downloading Magic Subject AI model (~4.7 MB)...")
                 }
@@ -417,12 +522,13 @@ object OnnxSpeechAndMaskEngine {
         expectedBytes: Long,
         minBytes: Long,
         requireJsonPrefix: Boolean,
+        validator: (File) -> Unit = {},
         onPct: (Int) -> Unit
     ) {
         var lastError: Throwable? = null
         for (url in urls) {
             val attempt = runCatching {
-                downloadSingleUrl(url, dest, expectedBytes, minBytes, requireJsonPrefix, onPct)
+                downloadSingleUrl(url, dest, expectedBytes, minBytes, requireJsonPrefix, validator, onPct)
             }
             if (attempt.isSuccess) return
             lastError = attempt.exceptionOrNull()
@@ -439,6 +545,7 @@ object OnnxSpeechAndMaskEngine {
         expectedBytes: Long,
         minBytes: Long,
         requireJsonPrefix: Boolean,
+        validator: (File) -> Unit,
         onPct: (Int) -> Unit
     ) {
         dest.parentFile?.mkdirs()
@@ -483,6 +590,12 @@ object OnnxSpeechAndMaskEngine {
             if (requireJsonPrefix && !headBytes.startsWith("{")) {
                 tmp.delete()
                 error("Invalid JSON header")
+            }
+            try {
+                validator(tmp)
+            } catch (t: Throwable) {
+                tmp.delete()
+                throw t
             }
             onPct(100)
         }
@@ -532,34 +645,67 @@ object OnnxSpeechAndMaskEngine {
         val spec = specForId(chosenId)
         val (encFile, decFile, vocFile) = resolveModelFiles(context, spec.id)
 
-        val env = runCatching { OrtEnvironment.getEnvironment() }.getOrNull()
-            ?: return@withContext TranscriptionResult(emptyList(), false, "ONNX Runtime failed to initialize.")
+        val envAttempt = runCatching { OrtEnvironment.getEnvironment() }
+        val env = envAttempt.getOrNull()
+            ?: return@withContext TranscriptionResult(
+                emptyList(),
+                false,
+                "ONNX Runtime failed to initialize: ${envAttempt.exceptionOrNull()?.localizedMessage ?: "unknown error"}"
+            )
 
         onProgress(5, "Loading ${spec.displayName}...")
-        val encSession = runCatching { env.createSession(encFile.absolutePath) }.getOrNull()
-        val decSession = runCatching { env.createSession(decFile.absolutePath) }.getOrNull()
+        var encSession: OrtSession? = null
+        var decSession: OrtSession? = null
+        var loadError: String? = null
+        val sessionOpts = createSessionOptions()
+        try {
+            val encAttempt = runCatching { env.createSession(encFile.absolutePath, sessionOpts) }
+            encSession = encAttempt.getOrNull()
+            if (encSession == null) {
+                loadError = "Encoder load failed: ${encAttempt.exceptionOrNull()?.localizedMessage ?: "corrupt file"}"
+            } else {
+                val decAttempt = runCatching { env.createSession(decFile.absolutePath, sessionOpts) }
+                decSession = decAttempt.getOrNull()
+                if (decSession == null) {
+                    loadError = "Decoder load failed: ${decAttempt.exceptionOrNull()?.localizedMessage ?: "corrupt file"}"
+                }
+            }
+        } finally {
+            runCatching { sessionOpts.close() }
+        }
         val idToToken = loadWhisperVocab(vocFile)
+        if (loadError == null && idToToken.isEmpty()) {
+            loadError = "Vocabulary JSON failed to parse"
+        }
 
         if (encSession == null || decSession == null || idToToken.isEmpty()) {
             runCatching { encSession?.close() }
             runCatching { decSession?.close() }
+            val msg = loadError ?: "unknown"
+            if (msg.contains("ConvInteger", ignoreCase = true) || msg.contains("ORT_NOT_IMPLEMENTED", ignoreCase = true)) {
+                runCatching { encFile.delete(); decFile.delete() }
+            }
             return@withContext TranscriptionResult(
                 captions = emptyList(),
                 usedOnnx = false,
-                errorMessage = "Could not load ${spec.displayName} files. Try re-downloading in Settings -> AI."
+                errorMessage = "Could not load ${spec.displayName}: $msg. Re-download the model to repair."
             )
         }
 
         val outClips = ArrayList<TimelineClip>()
         val sortedClips = audioClips.sortedBy { it.startTimeMs }
         val totalClips = sortedClips.size.coerceAtLeast(1)
+        var lastDecodeError: String? = null
 
         try {
             sortedClips.forEachIndexed { clipIdx, clip ->
                 val clipBasePct = 10 + ((clipIdx * 88f) / totalClips).roundToInt()
                 onProgress(clipBasePct, "Extracting 16kHz audio (${clip.name})...")
                 val mono16k = extractMono16kAudio(context, clip.uriString, clip.trimStartMs, clip.durationMs)
-                if (mono16k.isEmpty()) return@forEachIndexed
+                if (mono16k.isEmpty()) {
+                    lastDecodeError = "Could not extract audio samples from ${clip.name}."
+                    return@forEachIndexed
+                }
 
                 val segments = detectSpeechSegmentsVad(mono16k, 16000)
                 if (segments.isEmpty()) return@forEachIndexed
@@ -572,7 +718,7 @@ object OnnxSpeechAndMaskEngine {
                     val segPct = (clipBasePct + (((segIdx + 1f) / segments.size.coerceAtLeast(1)) * (85f / totalClips))).roundToInt().coerceIn(10, 99)
                     onProgress(segPct, "Transcribing ${clip.name} (${formatShortSec(segStartMs)})...")
 
-                    val text = runWhisperChunk(
+                    val (text, err) = runWhisperChunk(
                         env = env,
                         encSession = encSession,
                         decSession = decSession,
@@ -580,7 +726,7 @@ object OnnxSpeechAndMaskEngine {
                         samples16k = segSamples,
                         multilingual = spec.multilingual
                     )
-
+                    if (err != null) lastDecodeError = err
                     if (text.isBlank()) return@forEachIndexed
 
                     val timelineStart = clip.startTimeMs + segStartMs
@@ -611,9 +757,90 @@ object OnnxSpeechAndMaskEngine {
 
         onProgress(100, "Completed ${outClips.size} captions")
         val errorNote = if (outClips.isEmpty()) {
-            "No audible speech could be transcribed from the selected clip(s)."
+            lastDecodeError ?: "No audible speech could be transcribed from the selected clip(s)."
         } else null
-        TranscriptionResult(captions = outClips, usedOnnx = true, errorMessage = errorNote)
+        TranscriptionResult(captions = outClips, usedOnnx = lastDecodeError == null || outClips.isNotEmpty(), errorMessage = errorNote)
+    }
+
+    internal fun floatToFloat16Bits(value: Float): Short {
+        val bits = java.lang.Float.floatToRawIntBits(value)
+        val sign = (bits ushr 16) and 0x8000
+        var exp = ((bits ushr 23) and 0xFF) - 112
+        val mant = bits and 0x7FFFFF
+        if (exp <= 0) {
+            if (exp < -10) return sign.toShort()
+            val m = (mant or 0x800000) ushr (1 - exp)
+            return (sign or ((m + 0x1000) ushr 13)).toShort()
+        } else if (exp == 143) {
+            if (mant == 0) return (sign or 0x7C00).toShort()
+            val nan = (sign or 0x7C00 or (mant ushr 13))
+            return (if (nan and 0x3FF == 0) nan or 1 else nan).toShort()
+        }
+        val rounded = mant + 0x1000
+        if ((rounded and 0x800000) != 0) {
+            exp++
+            if (exp > 30) return (sign or 0x7C00).toShort()
+            return (sign or (exp shl 10)).toShort()
+        }
+        if (exp > 30) return (sign or 0x7C00).toShort()
+        return (sign or (exp shl 10) or (rounded ushr 13)).toShort()
+    }
+
+    internal fun float16BitsToFloat(bits16: Short): Float {
+        val h = bits16.toInt() and 0xFFFF
+        val sign = (h and 0x8000) shl 16
+        val exp = (h ushr 10) and 0x1F
+        var mant = h and 0x3FF
+        return when (exp) {
+            0 -> {
+                if (mant == 0) java.lang.Float.intBitsToFloat(sign)
+                else {
+                    var e = 127 - 14
+                    while ((mant and 0x400) == 0) {
+                        mant = mant shl 1
+                        e--
+                    }
+                    mant = mant and 0x3FF
+                    java.lang.Float.intBitsToFloat(sign or (e shl 23) or (mant shl 13))
+                }
+            }
+            31 -> {
+                val mant32 = mant shl 13
+                java.lang.Float.intBitsToFloat(sign or 0x7F800000 or mant32)
+            }
+            else -> {
+                val exp32 = (exp + (127 - 15)) shl 23
+                java.lang.Float.intBitsToFloat(sign or exp32 or (mant shl 13))
+            }
+        }
+    }
+
+    private fun createFloatOrFp16Tensor(
+        env: OrtEnvironment,
+        data: FloatArray,
+        shape: LongArray,
+        asFloat16: Boolean
+    ): OnnxTensor {
+        return if (asFloat16) {
+            val bb = ByteBuffer.allocateDirect(data.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+            val sb = bb.asShortBuffer()
+            for (i in data.indices) sb.put(floatToFloat16Bits(data[i]))
+            bb.rewind()
+            OnnxTensor.createTensor(env, bb, shape, OnnxJavaType.FLOAT16)
+        } else {
+            OnnxTensor.createTensor(env, FloatBuffer.wrap(data), shape)
+        }
+    }
+
+    private fun readTensorAsFloatArray(tensor: OnnxTensor): FloatArray {
+        val elemCount = tensor.info.shape.fold(1L) { acc, v -> acc * v }.toInt().coerceAtLeast(0)
+        return if (tensor.info.type == OnnxJavaType.FLOAT16) {
+            val sb = tensor.byteBuffer.duplicate().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+            FloatArray(elemCount) { i -> float16BitsToFloat(sb.get(i)) }
+        } else {
+            val fb = tensor.floatBuffer
+            FloatArray(elemCount) { i -> fb.get(i) }
+        }
     }
 
     private fun runWhisperChunk(
@@ -623,23 +850,27 @@ object OnnxSpeechAndMaskEngine {
         vocab: Map<Long, String>,
         samples16k: FloatArray,
         multilingual: Boolean
-    ): String {
-        return runCatching {
+    ): Pair<String, String?> {
+        return try {
             val mel = computeWhisperMelSpectrogram(samples16k) // [80 * 3000]
-            val melTensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(mel), longArrayOf(1L, 80L, 3000L))
             val encInputName = encSession.inputNames.firstOrNull() ?: "input_features"
+            val encInputType = (encSession.inputInfo[encInputName]?.info as? TensorInfo)?.type
+            val melTensor = createFloatOrFp16Tensor(
+                env = env,
+                data = mel,
+                shape = longArrayOf(1L, 80L, 3000L),
+                asFloat16 = encInputType == OnnxJavaType.FLOAT16
+            )
             val encResult = encSession.run(mapOf(encInputName to melTensor))
             val encHiddenTensor = encResult[0] as OnnxTensor
             val encShape = encHiddenTensor.info.shape
             val encSeqLen = encShape.getOrNull(1)?.coerceAtLeast(1L) ?: 1500L
 
-            // Inspect decoder inputs once for KV-cache / use_cache_branch / encoder mask requirements
             val decInputInfo = decSession.inputInfo
             val staticAuxTensors = ArrayList<OnnxTensor>()
             val tokenIds = ArrayList<Long>(64)
             val eotToken: Long
             if (multilingual) {
-                // <|startoftranscript|>, <|en|>, <|transcribe|>, <|notimestamps|>
                 tokenIds.add(50258L)
                 tokenIds.add(50259L)
                 tokenIds.add(50359L)
@@ -653,15 +884,25 @@ object OnnxSpeechAndMaskEngine {
             }
             val promptLen = tokenIds.size
 
-            // Pre-allocate static auxiliary inputs if decoder graph is a merged/past model
             val staticInputs = HashMap<String, OnnxTensor>()
             for ((name, nodeInfo) in decInputInfo) {
-                if (name.contains("input_ids") || name == "decoder_input_ids") continue
+                if (name.contains("input_ids") || name == "decoder_input_ids" || name == "cache_position") continue
+                val tInfo = nodeInfo.info as? TensorInfo ?: continue
                 if (name == "encoder_hidden_states" || (name.contains("encoder") && !name.contains("mask"))) {
-                    staticInputs[name] = encHiddenTensor
+                    if (tInfo.type != encHiddenTensor.info.type) {
+                        val converted = createFloatOrFp16Tensor(
+                            env = env,
+                            data = readTensorAsFloatArray(encHiddenTensor),
+                            shape = encShape,
+                            asFloat16 = tInfo.type == OnnxJavaType.FLOAT16
+                        )
+                        staticAuxTensors.add(converted)
+                        staticInputs[name] = converted
+                    } else {
+                        staticInputs[name] = encHiddenTensor
+                    }
                     continue
                 }
-                val tInfo = nodeInfo.info as? TensorInfo ?: continue
                 when {
                     name == "use_cache_branch" -> {
                         val boolBuf = ByteBuffer.allocateDirect(1).order(ByteOrder.nativeOrder())
@@ -686,16 +927,23 @@ object OnnxSpeechAndMaskEngine {
                 }
             }
 
+            val needsCachePos = "cache_position" in decSession.inputNames
             try {
                 val maxDecodeSteps = 64
                 for (step in 0 until maxDecodeSteps) {
                     val idsArr = tokenIds.toLongArray()
                     val idsTensor = OnnxTensor.createTensor(env, LongBuffer.wrap(idsArr), longArrayOf(1L, idsArr.size.toLong()))
+                    var cachePosTensor: OnnxTensor? = null
                     val decInputs = HashMap<String, OnnxTensor>(staticInputs)
                     for (name in decSession.inputNames) {
                         if (name.contains("input_ids") || name == "decoder_input_ids") {
                             decInputs[name] = idsTensor
                         }
+                    }
+                    if (needsCachePos) {
+                        val posArr = LongArray(idsArr.size) { it.toLong() }
+                        cachePosTensor = OnnxTensor.createTensor(env, LongBuffer.wrap(posArr), longArrayOf(posArr.size.toLong()))
+                        decInputs["cache_position"] = cachePosTensor
                     }
 
                     val decOut = decSession.run(decInputs)
@@ -703,22 +951,33 @@ object OnnxSpeechAndMaskEngine {
                     val shape = logitsTensor.info.shape
                     val vocabSize = shape.last().toInt()
                     val seqLen = shape[1].toInt()
-                    val flatLogits = logitsTensor.floatBuffer
                     val offset = (seqLen - 1) * vocabSize
                     var bestToken = eotToken
                     var bestVal = Float.NEGATIVE_INFINITY
-                    for (v in 0 until vocabSize) {
-                        val score = flatLogits.get(offset + v)
-                        if (score > bestVal) {
-                            bestVal = score
-                            bestToken = v.toLong()
+                    if (logitsTensor.info.type == OnnxJavaType.FLOAT16) {
+                        val sb: ShortBuffer = logitsTensor.byteBuffer.duplicate().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                        for (v in 0 until vocabSize) {
+                            val score = float16BitsToFloat(sb.get(offset + v))
+                            if (score > bestVal) {
+                                bestVal = score
+                                bestToken = v.toLong()
+                            }
+                        }
+                    } else {
+                        val flatLogits = logitsTensor.floatBuffer
+                        for (v in 0 until vocabSize) {
+                            val score = flatLogits.get(offset + v)
+                            if (score > bestVal) {
+                                bestVal = score
+                                bestToken = v.toLong()
+                            }
                         }
                     }
                     idsTensor.close()
+                    cachePosTensor?.close()
                     decOut.close()
 
                     if (bestToken == eotToken) break
-                    // Guard against degenerate token repetition loops
                     if (tokenIds.size >= promptLen + 4 &&
                         tokenIds.takeLast(4).all { it == bestToken }
                     ) break
@@ -731,8 +990,10 @@ object OnnxSpeechAndMaskEngine {
             }
 
             val generatedIds = tokenIds.drop(promptLen)
-            decodeBpeTokensToUtf8(generatedIds, vocab, eotToken)
-        }.getOrDefault("")
+            decodeBpeTokensToUtf8(generatedIds, vocab, eotToken) to null
+        } catch (t: Throwable) {
+            "" to (t.localizedMessage ?: t::class.java.simpleName)
+        }
     }
 
     private fun createZeroKvTensor(env: OrtEnvironment, tInfo: TensorInfo, encSeqLen: Long): OnnxTensor? {
@@ -742,12 +1003,11 @@ object OnnxSpeechAndMaskEngine {
             when {
                 d > 0L -> d
                 i == 0 -> 1L
-                i == 2 && tInfo.shape.size >= 4 -> 0L // sequence_length = 0 on initial pass
+                i == 2 && tInfo.shape.size >= 4 -> 0L
                 else -> encSeqLen.coerceAtLeast(1L)
             }
         }
-        // Check if any dim is 0 for past_sequence_length
-        val elemCount = dims.fold(1L) { acc, v -> acc * v }.toInt()
+        val elemCount = dims.fold(1L) { acc, v -> acc * v }.toInt().coerceAtLeast(0)
         return runCatching {
             when (tInfo.type) {
                 OnnxJavaType.FLOAT16 -> {
@@ -755,7 +1015,7 @@ object OnnxSpeechAndMaskEngine {
                     OnnxTensor.createTensor(env, buf, dims, OnnxJavaType.FLOAT16)
                 }
                 else -> {
-                    val buf = FloatBuffer.allocate(elemCount)
+                    val buf = ByteBuffer.allocateDirect(elemCount * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
                     OnnxTensor.createTensor(env, buf, dims)
                 }
             }
@@ -931,51 +1191,62 @@ object OnnxSpeechAndMaskEngine {
         } else segments
     }
 
-    private fun extractMono16kAudio(
+    internal fun extractMono16kAudio(
         context: Context,
         uriString: String,
         trimStartMs: Long,
         durationMs: Long
     ): FloatArray {
         if (uriString.isBlank()) return FloatArray(0)
-        val extractor = MediaExtractor()
+        val uri = Uri.parse(uriString)
+        val filePath = uri.path
+        val localFile = filePath?.let { File(it) }?.takeIf { it.exists() && it.length() > 44L }
+        val platformSamples = decodeMono16kWithExtractor(
+            extractor = AudioDecoderSupport.openPlatformExtractor(localFile, uri, context),
+            trimStartMs = trimStartMs,
+            durationMs = durationMs
+        )
+        if (platformSamples.isNotEmpty()) return platformSamples
+        return decodeMono16kWithExtractor(
+            extractor = AudioDecoderSupport.openMedia3Extractor(localFile, uri, context),
+            trimStartMs = trimStartMs,
+            durationMs = durationMs
+        )
+    }
+
+    private fun decodeMono16kWithExtractor(
+        extractor: AudioContainerExtractor?,
+        trimStartMs: Long,
+        durationMs: Long
+    ): FloatArray {
+        if (extractor == null) return FloatArray(0)
         var codec: MediaCodec? = null
         return try {
-            val uri = Uri.parse(uriString)
-            val filePath = uri.path
-            if (!filePath.isNullOrBlank() && File(filePath).exists()) {
-                extractor.setDataSource(filePath)
-            } else {
-                extractor.setDataSource(context, uri, null)
-            }
-            var audioIdx = -1
-            var format: MediaFormat? = null
-            for (i in 0 until extractor.trackCount) {
-                val f = extractor.getTrackFormat(i)
-                val mime = f.getString(MediaFormat.KEY_MIME) ?: continue
-                if (mime.startsWith("audio/")) {
-                    audioIdx = i; format = f; break
-                }
-            }
-            if (audioIdx < 0 || format == null) return FloatArray(0)
-            extractor.selectTrack(audioIdx)
+            val (_, format) = AudioDecoderSupport.selectFirstAudioTrack(extractor) ?: return FloatArray(0)
             if (trimStartMs > 0L) extractor.seekTo(trimStartMs * 1000L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
 
             val mime = format.getString(MediaFormat.KEY_MIME) ?: return FloatArray(0)
-            var ch = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 2
-            var sr = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 44100
+            var ch = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8) else 2
+            var sr = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000) else 44100
+            var pcmEnc = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N && format.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                format.getInteger(MediaFormat.KEY_PCM_ENCODING)
+            } else android.media.AudioFormat.ENCODING_PCM_16BIT
+
             codec = MediaCodec.createDecoderByType(mime)
             codec.configure(format, null, null, 0)
             codec.start()
 
-            val clampedDurMs = durationMs.coerceIn(500L, 600_000L) // up to 10 min per clip
-            val expectedSrcSamples = ((clampedDurMs / 1000.0) * sr).toInt().coerceIn(4000, sr * 600)
-            val collected = ArrayList<Float>(expectedSrcSamples.coerceAtMost(sr * 120))
+            val clampedDurMs = durationMs.coerceIn(200L, 900_000L)
+            val maxSamples = (sr * 605).coerceAtLeast(16_000)
+            var bufArr = FloatArray(((clampedDurMs / 1000.0) * sr).toInt().coerceIn(8192, maxSamples))
+            var bufLen = 0
             val endUs = (trimStartMs + clampedDurMs) * 1000L
             val info = MediaCodec.BufferInfo()
             var inDone = false
             var outDone = false
-            while (!outDone && collected.size < sr * 605) {
+            var idle = 0
+            while (!outDone && bufLen < maxSamples && idle < 160) {
+                var progressed = false
                 if (!inDone) {
                     val idx = codec.dequeueInputBuffer(5_000L)
                     if (idx >= 0) {
@@ -989,47 +1260,70 @@ object OnnxSpeechAndMaskEngine {
                                 codec.queueInputBuffer(idx, 0, sz, extractor.sampleTime, 0)
                                 extractor.advance()
                             }
+                            progressed = true
                         }
                     }
                 }
-                val outIdx = codec.dequeueOutputBuffer(info, 5_000L)
-                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    val of = codec.outputFormat
-                    if (of.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) ch = of.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
-                    if (of.containsKey(MediaFormat.KEY_SAMPLE_RATE)) sr = of.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
-                } else if (outIdx >= 0) {
-                    val ob = codec.getOutputBuffer(outIdx)
-                    if (ob != null && info.size > 0 && info.presentationTimeUs >= trimStartMs * 1000L) {
-                        ob.position(info.offset)
-                        ob.limit(info.offset + info.size)
-                        ob.order(ByteOrder.LITTLE_ENDIAN)
-                        val frames = (info.size / 2) / ch
-                        for (f in 0 until frames) {
-                            var acc = 0f
-                            for (c in 0 until ch) acc += ob.short.toFloat() / 32768f
-                            collected.add(acc / ch)
+                while (true) {
+                    val outIdx = codec.dequeueOutputBuffer(info, if (progressed) 1_000L else 5_000L)
+                    if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        val of = codec.outputFormat
+                        if (of.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) ch = of.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
+                        if (of.containsKey(MediaFormat.KEY_SAMPLE_RATE)) sr = of.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N && of.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            pcmEnc = of.getInteger(MediaFormat.KEY_PCM_ENCODING)
                         }
+                        progressed = true
+                    } else if (outIdx >= 0) {
+                        progressed = true
+                        val ob = codec.getOutputBuffer(outIdx)
+                        if (ob != null && info.size > 0 && info.presentationTimeUs >= (trimStartMs - 100L) * 1000L) {
+                            ob.order(ByteOrder.LITTLE_ENDIAN)
+                            val sampleBytes = AudioDecoderSupport.bytesPerSampleForEncoding(pcmEnc)
+                            val frameBytes = sampleBytes * ch
+                            val frames = (info.size / frameBytes).coerceAtLeast(0)
+                            if (bufLen + frames > bufArr.size) {
+                                val newCap = max(bufArr.size * 2, bufLen + frames).coerceAtMost(maxSamples)
+                                bufArr = bufArr.copyOf(newCap)
+                            }
+                            val writable = frames.coerceAtMost(bufArr.size - bufLen)
+                            for (f in 0 until writable) {
+                                var acc = 0f
+                                val baseOff = info.offset + f * frameBytes
+                                for (c in 0 until ch) {
+                                    acc += AudioDecoderSupport.readSampleNormalized(ob, baseOff + c * sampleBytes, pcmEnc)
+                                }
+                                bufArr[bufLen++] = acc / ch
+                            }
+                        }
+                        codec.releaseOutputBuffer(outIdx, false)
+                        if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            outDone = true
+                            break
+                        }
+                    } else {
+                        break
                     }
-                    codec.releaseOutputBuffer(outIdx, false)
-                    if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outDone = true
                 }
+                if (progressed) idle = 0 else idle++
             }
 
+            if (bufLen == 0) return FloatArray(0)
             val ratio = sr.toDouble() / 16000.0
-            val outLen = ((collected.size / ratio).toInt()).coerceIn(0, 16000 * 600)
+            val outLen = ((bufLen / ratio).toInt()).coerceIn(0, 16000 * 600)
             FloatArray(outLen) { i ->
                 val p = i * ratio
-                val i0 = p.toInt().coerceIn(0, (collected.size - 1).coerceAtLeast(0))
-                val i1 = (i0 + 1).coerceAtMost((collected.size - 1).coerceAtLeast(0))
+                val i0 = p.toInt().coerceIn(0, bufLen - 1)
+                val i1 = (i0 + 1).coerceAtMost(bufLen - 1)
                 val frac = (p - i0).toFloat()
-                collected[i0] + (collected[i1] - collected[i0]) * frac
+                bufArr[i0] + (bufArr[i1] - bufArr[i0]) * frac
             }
         } catch (_: Throwable) {
             FloatArray(0)
         } finally {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
-            runCatching { extractor.release() }
+            extractor.release()
         }
     }
 

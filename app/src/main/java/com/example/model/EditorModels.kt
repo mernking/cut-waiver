@@ -274,6 +274,7 @@ data class ClipMask(
 
 @Serializable
 enum class CaptionStylePreset(val displayName: String, val description: String) {
+    NONE("None", "Plain unstyled text with no box or outline"),
     YOUTUBE_CLASSIC("YouTube Box", "Classic readable translucent black box"),
     OUTLINE_CLEAN("Clean Outline", "Bold white letters with crisp dark stroke"),
     PILL_HIGHLIGHT("Pill Pop", "High-contrast pill backing + accent word"),
@@ -488,6 +489,32 @@ data class ClipKeyframe(
 }
 
 @Serializable
+data class MediaFolder(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class CopiedClipEffects(
+    val isAudioSource: Boolean,
+    val sourceClipName: String,
+    val effects: List<ClipEffect> = emptyList(),
+    val colorGrade: ColorGrade? = null,
+    val chromaKeyColorHex: Long? = null,
+    val masks: List<ClipMask> = emptyList(),
+    val eqLowDb: Float = 0f,
+    val eqMidDb: Float = 0f,
+    val eqHighDb: Float = 0f,
+    val pitchSemitones: Float = 0f,
+    val pan: Float = 0f,
+    val fadeInMs: Long = 0L,
+    val fadeOutMs: Long = 0L,
+    val transitionIn: ClipTransition? = null,
+    val transitionOut: ClipTransition? = null
+)
+
+@Serializable
 data class MediaAsset(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -499,6 +526,8 @@ data class MediaAsset(
     val hasAudio: Boolean = false,
     val thumbnailPath: String? = null,
     val proxyPath: String? = null,
+    val proxyVideoPath: String? = null,
+    val folderId: String? = null,
     val waveformPeaks: List<Float> = emptyList(),
     val fromOtherProject: Boolean = false,
     val createdAtMs: Long = System.currentTimeMillis()
@@ -595,6 +624,7 @@ data class GradenProject(
     val tracks: List<TimelineTrack> = emptyList(),
     val clips: List<TimelineClip> = emptyList(),
     val assets: List<MediaAsset> = emptyList(),
+    val mediaFolders: List<MediaFolder> = emptyList(),
     val updatedAtMs: Long = System.currentTimeMillis()
 ) {
     val totalDurationMs: Long
@@ -619,6 +649,14 @@ data class ExportSettings(
     val effectiveHeight: Int
         get() = if (resolutionPreset == ResolutionPreset.CUSTOM) customHeight.coerceIn(240, 4320) else resolutionPreset.height
 }
+
+@Serializable
+data class CutSilenceSettings(
+    val thresholdDb: Float = -34f,
+    val minSilenceMs: Long = 450L,
+    val paddingMs: Long = 90L,
+    val rippleClose: Boolean = true
+)
 
 sealed interface ExportStatus {
     data object Idle : ExportStatus

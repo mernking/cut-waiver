@@ -146,7 +146,7 @@ fun NewProjectSetupDialog(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "${fps}p",
+                                text = "$fps fps",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (isSel) MaterialTheme.colorScheme.onPrimary else colors.textPrimary
                             )

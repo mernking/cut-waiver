@@ -303,10 +303,10 @@ object MediaPipeline {
         }
     }
 
-    private const val MAX_SEQUENTIAL_DECODERS = 3
+    private const val MAX_SEQUENTIAL_DECODERS = 4
     private val seqDecoderLock = Any()
-    private val seqDecoderFailedPaths = ConcurrentHashMap.newKeySet<String>()
-    private val seqDecoderPool = object : LinkedHashMap<String, FastSequentialVideoDecoder>(4, 0.75f, true) {
+    private val seqDecoderFailCounts = ConcurrentHashMap<String, Int>()
+    private val seqDecoderPool = object : LinkedHashMap<String, FastSequentialVideoDecoder>(6, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FastSequentialVideoDecoder>?): Boolean {
             if (size > MAX_SEQUENTIAL_DECODERS && eldest != null) {
                 eldest.value.close()
@@ -317,18 +317,25 @@ object MediaPipeline {
     }
 
     private fun decodeWithFastSequential(path: String, timeUs: Long, reqW: Int, reqH: Int): Bitmap? {
-        if (path in seqDecoderFailedPaths) return null
+        val fails = seqDecoderFailCounts[path] ?: 0
+        if (fails >= 4) return null
         val dec = synchronized(seqDecoderLock) {
             seqDecoderPool[path] ?: FastSequentialVideoDecoder(path).also { seqDecoderPool[path] = it }
         }
         val bmp = dec.decodeFrameAt(timeUs, reqW, reqH)
         if (bmp == null) {
-            seqDecoderFailedPaths.add(path)
+            seqDecoderFailCounts[path] = fails + 1
             synchronized(seqDecoderLock) {
                 seqDecoderPool.remove(path)?.close()
             }
+        } else {
+            seqDecoderFailCounts.remove(path)
         }
         return bmp
+    }
+
+    fun resetDecoderCooldown(path: String? = null) {
+        if (path == null) seqDecoderFailCounts.clear() else seqDecoderFailCounts.remove(path)
     }
 
     private fun projectsDir(context: Context): File =
@@ -585,15 +592,19 @@ object MediaPipeline {
             }
         } else if (type == MediaType.AUDIO) {
             hasAudio = true
+            var probedDur: Long? = null
             val retriever = MediaMetadataRetriever()
             try {
                 retriever.setDataSource(destFile.absolutePath)
-                durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                    ?.toLongOrNull()?.coerceAtLeast(1000L) ?: 15000L
+                probedDur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull()?.takeIf { it > 0L }
             } catch (_: Throwable) {
             } finally {
                 runCatching { retriever.release() }
             }
+            durationMs = (probedDur
+                ?: AudioDecoderSupport.probeAudioDurationMs(destFile, Uri.fromFile(destFile), context)
+                ?: 15000L).coerceAtLeast(500L)
         } else if (type == MediaType.IMAGE || type == MediaType.SHAPE) {
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(destFile.absolutePath, opts)
@@ -613,7 +624,7 @@ object MediaPipeline {
 
         val localUriStr = Uri.fromFile(destFile).toString()
         val waveformPeaks = if (hasAudio) {
-            AudioWaveformExtractor.extractPeaks(localUriStr, durationMs)
+            AudioWaveformExtractor.extractPeaks(localUriStr, durationMs, context = context)
         } else {
             emptyList()
         }
@@ -631,6 +642,37 @@ object MediaPipeline {
             proxyPath = proxyPath,
             waveformPeaks = waveformPeaks
         )
+    }
+
+    /**
+     * Generates a lightweight short-GOP (1s I-frame) H.264 proxy MP4 for smooth timeline scrubbing & playback.
+     */
+    suspend fun generateProxyVideoMp4(
+        context: Context,
+        asset: MediaAsset,
+        proxyRatio: PreviewQualityRatio = PreviewQualityRatio.RATIO_1_4
+    ): String? = withContext(videoRenderDispatcher) {
+        if (asset.type != MediaType.VIDEO) return@withContext null
+        val srcPath = Uri.parse(asset.uriString).path ?: return@withContext null
+        val srcFile = File(srcPath)
+        if (!srcFile.exists()) return@withContext null
+
+        val targetEdge = proxyRatio.maxLongEdgePx.coerceIn(320, 720)
+        if (maxOf(asset.width, asset.height) <= targetEdge + 64) {
+            // Source is already compact; avoid redundant re-encode
+            return@withContext null
+        }
+        val dstFile = File(proxyDir(context), "${asset.id}_proxy_${targetEdge}.mp4")
+        if (dstFile.exists() && dstFile.length() > 4096L) {
+            return@withContext Uri.fromFile(dstFile).toString()
+        }
+        val ok = transcodeToEditFriendlyMp4(srcFile, dstFile, targetEdge)
+        if (ok && dstFile.exists() && dstFile.length() > 4096L) {
+            Uri.fromFile(dstFile).toString()
+        } else {
+            dstFile.delete()
+            null
+        }
     }
 
     /**
@@ -896,11 +938,45 @@ object MediaPipeline {
         result
     }
 
+    private val baseLayerLock = Any()
+    private var cachedBaseKey: String = ""
+    private var cachedBaseBitmap: Bitmap? = null
+
+    private fun computeBaseLayerSignature(
+        tracks: List<TimelineTrack>,
+        clipsByTrack: Map<String, List<TimelineClip>>,
+        playheadMs: Long,
+        outW: Int,
+        outH: Int,
+        fastPlaybackMode: Boolean,
+        decodeProxyMode: Boolean,
+        bypassGradeForClipId: String?
+    ): String {
+        val sb = StringBuilder(128)
+        val bucketMs = if (fastPlaybackMode) (playheadMs / 33L) * 33L else playheadMs
+        sb.append(bucketMs).append('#').append(outW).append('x').append(outH)
+            .append('#').append(fastPlaybackMode).append('#').append(decodeProxyMode)
+            .append('#').append(bypassGradeForClipId.orEmpty())
+        for (tr in tracks) {
+            val active = clipsByTrack[tr.id]?.filter { playheadMs >= it.startTimeMs && playheadMs < it.endTimeMs }.orEmpty()
+            for (c in active) {
+                sb.append('|').append(c.id).append(':').append(c.trimStartMs).append(':')
+                    .append(c.durationMs).append(':').append(c.transform.hashCode()).append(':')
+                    .append(c.colorGrade.hashCode()).append(':').append(c.effects.hashCode()).append(':')
+                    .append(c.masks.hashCode()).append(':').append(c.keyframes.hashCode()).append(':')
+                    .append(c.transitionIn?.hashCode() ?: 0).append(':').append(c.transitionOut?.hashCode() ?: 0)
+                    .append(':').append(c.chromaKeyColorHex)
+            }
+        }
+        return sb.toString()
+    }
+
     /**
-     * Fast composite preview renderer running on low-priority [videoRenderDispatcher]:
-     * - Scales cleanly by [proxyRatio] (when Proxy ON) or [previewRatio] (`1:1`..`1:8`)
-     * - Native hardware frame downscaling via getScaledFrameAtTime (API 27+) with OPTION_CLOSEST cut precision
-     * - Applies color grade + keyframed Transform + active ClipEffects + GLTransitions In & Out
+     * 5-Tier Composite Preview Renderer running on low-priority [videoRenderDispatcher]:
+     * - Scales dynamically: crisp 1:1 when paused, [proxyRatio]/[previewRatio] during playback
+     * - Incremental Base-Layer caching: editing/moving overlays skips re-decoding/shading lower video tracks
+     * - GPU Composition Pipeline ([GpuPreviewCompositor]) for Visual FX, Color Grading, Masks & all 18 GLTransitions
+     * - Safe CPU software fallback on headless/JVM test environments
      */
     suspend fun renderCompositeFrame(
         context: Context,
@@ -932,16 +1008,100 @@ object MediaPipeline {
             (targetLongEdge * aspect).toInt().coerceAtLeast(120) to targetLongEdge
         }
 
-        val output = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(output)
-        canvas.drawColor(Color.rgb(12, 12, 14))
-
         val trackOrder = project.tracks
             .filter { !it.isAudio && it.isVisible }
             .reversed()
         val clipsByTrack = TimelineEngine.indexClipsByTrackSorted(project.clips)
 
-        for (track in trackOrder) {
+        // Split tracks into base (VIDEO) vs trailing pure overlay tracks (TEXT/SHAPE) for incremental layer reuse
+        val firstOverlayIdx = trackOrder.indexOfLast { it.category == TrackCategory.VIDEO }
+            .let { lastVideoIdx -> if (lastVideoIdx >= 0) lastVideoIdx + 1 else 0 }
+        val baseTracks = trackOrder.subList(0, firstOverlayIdx)
+        val overlayTracks = trackOrder.subList(firstOverlayIdx, trackOrder.size)
+
+        val output = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+
+        if (baseTracks.isNotEmpty() && overlayTracks.isNotEmpty()) {
+            val baseKey = computeBaseLayerSignature(
+                tracks = baseTracks,
+                clipsByTrack = clipsByTrack,
+                playheadMs = playheadMs,
+                outW = outW,
+                outH = outH,
+                fastPlaybackMode = fastPlaybackMode,
+                decodeProxyMode = decodeProxyMode,
+                bypassGradeForClipId = bypassGradeForClipId
+            )
+            val cachedBase = synchronized(baseLayerLock) {
+                if (cachedBaseKey == baseKey) cachedBaseBitmap?.takeIf { !it.isRecycled && it.width == outW && it.height == outH } else null
+            }
+            if (cachedBase != null) {
+                canvas.drawBitmap(cachedBase, 0f, 0f, null)
+            } else {
+                canvas.drawColor(Color.rgb(12, 12, 14))
+                renderTrackListToCanvas(
+                    context = context,
+                    canvas = canvas,
+                    tracks = baseTracks,
+                    clipsByTrack = clipsByTrack,
+                    playheadMs = playheadMs,
+                    outW = outW,
+                    outH = outH,
+                    decodeProxyMode = decodeProxyMode,
+                    bypassGradeForClipId = bypassGradeForClipId,
+                    fastPlaybackMode = fastPlaybackMode
+                )
+                val snapshot = output.copy(Bitmap.Config.ARGB_8888, false)
+                synchronized(baseLayerLock) {
+                    cachedBaseBitmap?.takeIf { !it.isRecycled }?.recycle()
+                    cachedBaseKey = baseKey
+                    cachedBaseBitmap = snapshot
+                }
+            }
+            renderTrackListToCanvas(
+                context = context,
+                canvas = canvas,
+                tracks = overlayTracks,
+                clipsByTrack = clipsByTrack,
+                playheadMs = playheadMs,
+                outW = outW,
+                outH = outH,
+                decodeProxyMode = decodeProxyMode,
+                bypassGradeForClipId = bypassGradeForClipId,
+                fastPlaybackMode = fastPlaybackMode
+            )
+        } else {
+            canvas.drawColor(Color.rgb(12, 12, 14))
+            renderTrackListToCanvas(
+                context = context,
+                canvas = canvas,
+                tracks = trackOrder,
+                clipsByTrack = clipsByTrack,
+                playheadMs = playheadMs,
+                outW = outW,
+                outH = outH,
+                decodeProxyMode = decodeProxyMode,
+                bypassGradeForClipId = bypassGradeForClipId,
+                fastPlaybackMode = fastPlaybackMode
+            )
+        }
+        output
+    }
+
+    private fun renderTrackListToCanvas(
+        context: Context,
+        canvas: Canvas,
+        tracks: List<TimelineTrack>,
+        clipsByTrack: Map<String, List<TimelineClip>>,
+        playheadMs: Long,
+        outW: Int,
+        outH: Int,
+        decodeProxyMode: Boolean,
+        bypassGradeForClipId: String?,
+        fastPlaybackMode: Boolean
+    ) {
+        for (track in tracks) {
             val trackClipsSorted = clipsByTrack[track.id] ?: continue
             val activeClips = trackClipsSorted.filter {
                 playheadMs >= it.startTimeMs && playheadMs < it.endTimeMs
@@ -982,14 +1142,19 @@ object MediaPipeline {
                         )
                     } else null
 
-                    val blended = GLTransitionEngine.blendFrames(
+                    val blended = GpuPreviewCompositor.blendTransitionGpu(
+                        fromBmp = fromCanvasBmp,
+                        toBmp = toCanvasBmp,
+                        transition = trIn,
+                        progress = trInProgress
+                    ) ?: GLTransitionEngine.blendFrames(
                         fromBmp = fromCanvasBmp,
                         toBmp = toCanvasBmp,
                         transition = trIn,
                         progress = trInProgress
                     )
                     canvas.drawBitmap(blended, 0f, 0f, null)
-                    blended.recycle()
+                    if (!GpuPreviewCompositor.ownsBitmap(blended)) blended.recycle()
                     toCanvasBmp.recycle()
                     fromCanvasBmp?.recycle()
                 } else if (trOutProgress != null && trOut != null) {
@@ -1021,14 +1186,19 @@ object MediaPipeline {
                     val safeToBmp = toCanvasBmp ?: Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888).apply {
                         eraseColor(Color.rgb(12, 12, 14))
                     }
-                    val blended = GLTransitionEngine.blendFrames(
+                    val blended = GpuPreviewCompositor.blendTransitionGpu(
+                        fromBmp = fromCanvasBmp,
+                        toBmp = safeToBmp,
+                        transition = trOut,
+                        progress = trOutProgress
+                    ) ?: GLTransitionEngine.blendFrames(
                         fromBmp = fromCanvasBmp,
                         toBmp = safeToBmp,
                         transition = trOut,
                         progress = trOutProgress
                     )
                     canvas.drawBitmap(blended, 0f, 0f, null)
-                    blended.recycle()
+                    if (!GpuPreviewCompositor.ownsBitmap(blended)) blended.recycle()
                     fromCanvasBmp.recycle()
                     safeToBmp.recycle()
                 } else {
@@ -1046,7 +1216,6 @@ object MediaPipeline {
                 }
             }
         }
-        output
     }
 
     private fun evaluateEffectsAndTransform(clip: TimelineClip, playheadMs: Long): ClipTransform {
@@ -1119,42 +1288,8 @@ object MediaPipeline {
             { bmp -> OnnxSpeechAndMaskEngine.computeMagicSubjectMatte(context, bmp) }
         } else null
 
-        // Apply all active visual FX honoring all 3 parameters + keyframes
-        for (fx in activeVisualFx) {
-            val (p1, p2, p3) = TransformMath.evaluateEffectParams(fx, clipLocalTimelineMs)
-            if (fx.type != EffectType.CHROMA_KEY && p1 <= 0.005f) continue
-            val processed = ShapeAndMaskEngine.applyVisualEffect(
-                src = workingBmp,
-                type = fx.type,
-                p1 = p1,
-                p2 = p2,
-                p3 = p3,
-                keyColorHex = clip.chromaKeyColorHex,
-                localMs = clipLocalTimelineMs
-            )
-            if (processed !== workingBmp) {
-                allocatedEffectBmp?.takeIf { it !== srcBmp }?.recycle()
-                allocatedEffectBmp = processed
-                workingBmp = processed
-            }
-        }
-
-        // Apply color grade (full precision when paused, fast matrix when playing)
         val applyGrade = clip.id != bypassGradeForClipId && !clip.colorGrade.isNeutral
-        val fastColorFilter = if (applyGrade && fastPlaybackMode) {
-            ColorMatrixColorFilter(ColorMath.buildColorMatrix(clip.colorGrade))
-        } else null
 
-        if (applyGrade && !fastPlaybackMode) {
-            val graded = ColorMath.applyPrecisionGrade(workingBmp, clip.colorGrade)
-            if (graded !== workingBmp) {
-                allocatedEffectBmp?.takeIf { it !== srcBmp }?.recycle()
-                allocatedEffectBmp = graded
-                workingBmp = graded
-            }
-        }
-
-        // Mask Scope: ISOLATE_EFFECTS (applies FX + grade only inside mask matte)
         val isolateMatte = if (activeMasks.any { it.scope == MaskScope.ISOLATE_EFFECTS }) {
             ShapeAndMaskEngine.buildCombinedAlphaMask(
                 src = srcBmp,
@@ -1164,28 +1299,86 @@ object MediaPipeline {
                 aiSubjectMatteProvider = aiMatteProvider
             )
         } else null
-        if (isolateMatte != null && workingBmp !== srcBmp) {
-            val blended = ShapeAndMaskEngine.blendWithEffectMatte(srcBmp, workingBmp, isolateMatte)
-            allocatedEffectBmp?.takeIf { it !== srcBmp }?.recycle()
-            allocatedEffectBmp = blended
-            workingBmp = blended
-        }
 
-        // Mask Scope: ALPHA_CUTOUT (isolates subject/region alpha)
         val cutoutMatte = if (activeMasks.any { it.scope == MaskScope.ALPHA_CUTOUT }) {
             ShapeAndMaskEngine.buildCombinedAlphaMask(
-                src = workingBmp,
+                src = srcBmp,
                 masks = activeMasks,
                 localMs = clipLocalTimelineMs,
                 desiredScope = MaskScope.ALPHA_CUTOUT,
                 aiSubjectMatteProvider = aiMatteProvider
             )
         } else null
-        if (cutoutMatte != null) {
-            val masked = ShapeAndMaskEngine.applyAlphaMatte(workingBmp, cutoutMatte)
-            allocatedEffectBmp?.takeIf { it !== srcBmp }?.recycle()
-            allocatedEffectBmp = masked
-            workingBmp = masked
+
+        val gpuFxPasses = activeVisualFx.mapNotNull { fx ->
+            val (p1, p2, p3) = TransformMath.evaluateEffectParams(fx, clipLocalTimelineMs)
+            if (fx.type != EffectType.CHROMA_KEY && p1 <= 0.005f) null
+            else GpuPreviewCompositor.GpuFxPass(fx.type, p1, p2, p3, clip.chromaKeyColorHex, clipLocalTimelineMs)
+        }
+
+        val needsGpuShading = gpuFxPasses.isNotEmpty() || (applyGrade && !fastPlaybackMode) || isolateMatte != null || cutoutMatte != null
+        var fastColorFilter: ColorMatrixColorFilter? = null
+
+        val gpuResult = if (needsGpuShading && GpuPreviewCompositor.isAvailable()) {
+            GpuPreviewCompositor.shadeClipBitmap(
+                srcBmp = srcBmp,
+                colorGrade = if (applyGrade) clip.colorGrade else null,
+                fxPasses = gpuFxPasses,
+                chromaKeyHex = clip.chromaKeyColorHex,
+                isolateMatte = isolateMatte,
+                cutoutMatte = cutoutMatte
+            )
+        } else null
+
+        if (gpuResult != null) {
+            workingBmp = gpuResult
+        } else {
+            // Software CPU fallback for headless/JVM environments or lightweight matrix playback
+            for (fx in activeVisualFx) {
+                val (p1, p2, p3) = TransformMath.evaluateEffectParams(fx, clipLocalTimelineMs)
+                if (fx.type != EffectType.CHROMA_KEY && p1 <= 0.005f) continue
+                val processed = ShapeAndMaskEngine.applyVisualEffect(
+                    src = workingBmp,
+                    type = fx.type,
+                    p1 = p1,
+                    p2 = p2,
+                    p3 = p3,
+                    keyColorHex = clip.chromaKeyColorHex,
+                    localMs = clipLocalTimelineMs
+                )
+                if (processed !== workingBmp) {
+                    allocatedEffectBmp?.takeIf { it !== srcBmp }?.recycle()
+                    allocatedEffectBmp = processed
+                    workingBmp = processed
+                }
+            }
+
+            if (applyGrade) {
+                if (fastPlaybackMode) {
+                    fastColorFilter = ColorMatrixColorFilter(ColorMath.buildColorMatrix(clip.colorGrade))
+                } else {
+                    val graded = ColorMath.applyPrecisionGrade(workingBmp, clip.colorGrade)
+                    if (graded !== workingBmp) {
+                        allocatedEffectBmp?.takeIf { it !== srcBmp }?.recycle()
+                        allocatedEffectBmp = graded
+                        workingBmp = graded
+                    }
+                }
+            }
+
+            if (isolateMatte != null && workingBmp !== srcBmp) {
+                val blended = ShapeAndMaskEngine.blendWithEffectMatte(srcBmp, workingBmp, isolateMatte)
+                allocatedEffectBmp?.takeIf { it !== srcBmp }?.recycle()
+                allocatedEffectBmp = blended
+                workingBmp = blended
+            }
+
+            if (cutoutMatte != null) {
+                val masked = ShapeAndMaskEngine.applyAlphaMatte(workingBmp, cutoutMatte)
+                allocatedEffectBmp?.takeIf { it !== srcBmp }?.recycle()
+                allocatedEffectBmp = masked
+                workingBmp = masked
+            }
         }
 
         drawTransformedClip(
@@ -1197,7 +1390,7 @@ object MediaPipeline {
             colorFilter = fastColorFilter,
             playheadMs = playheadMs
         )
-        allocatedEffectBmp?.takeIf { it !== srcBmp }?.recycle()
+        allocatedEffectBmp?.takeIf { it !== srcBmp && !GpuPreviewCompositor.ownsBitmap(it) }?.recycle()
         return true
     }
 
@@ -1343,18 +1536,22 @@ object MediaPipeline {
                 .also { frameCache.put(key, it) }
         }
 
+        val proxyVideoPath = if (proxyMode && !clip.proxyUriString.isNullOrBlank()) {
+            val pp = Uri.parse(clip.proxyUriString).path
+            if (!pp.isNullOrBlank() && pp.endsWith(".mp4", ignoreCase = true) && File(pp).exists()) pp else null
+        } else null
+        val path = proxyVideoPath ?: Uri.parse(clip.uriString).path ?: return null
+        if (!File(path).exists()) return null
+
         val bucketStepMs = when {
             clip.type == MediaType.IMAGE || clip.type == MediaType.SHAPE -> 0L
-            proxyMode -> 66L
+            proxyMode -> 50L
             else -> 33L
         }
         val clampedSourceMs = localMs.coerceIn(clip.trimStartMs, clip.sourceDurationMs.coerceAtLeast(clip.trimStartMs))
         val bucketMs = if (bucketStepMs == 0L) 0L else (clampedSourceMs / bucketStepMs) * bucketStepMs
-        val cacheKey = "${clip.uriString}#$bucketMs#$proxyMode#${reqW}x$reqH"
+        val cacheKey = "$path#$bucketMs#$proxyMode#${reqW}x$reqH"
         frameCache.get(cacheKey)?.let { return it }
-
-        val path = Uri.parse(clip.uriString).path ?: return null
-        if (!File(path).exists()) return null
 
         val bmp = when (clip.type) {
             MediaType.IMAGE, MediaType.SHAPE -> decodeScaledBitmap(path, reqW, reqH)

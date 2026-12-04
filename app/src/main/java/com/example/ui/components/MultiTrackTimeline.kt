@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Diamond
@@ -189,6 +190,12 @@ fun MultiTrackTimeline(
     onToggleClipMuteClick: () -> Unit,
     onUnlinkClick: (String) -> Unit,
     onMatchAudioClipClick: (String) -> Unit = {},
+    hasCopiedEffects: Boolean = false,
+    copiedEffectsIsAudio: Boolean? = null,
+    onCopyEffectsClick: (String) -> Unit = {},
+    onPasteEffectsClick: (String) -> Unit = {},
+    onTranscribeClipClick: (String) -> Unit = {},
+    onOpenAiToolsClick: (String) -> Unit = {},
     onDuplicateClick: () -> Unit,
     onDeleteClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -333,7 +340,7 @@ fun MultiTrackTimeline(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "${fps}p",
+                            text = "$fps fps",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.textMuted
                         )
@@ -545,9 +552,17 @@ fun MultiTrackTimeline(
                                                             .padding(start = 10.dp)
                                                     )
                                                 }
+                                                val nextClipStartById = remember(allTrackClips) {
+                                                    buildMap {
+                                                        for (idx in 0 until allTrackClips.size - 1) {
+                                                            put(allTrackClips[idx].id, allTrackClips[idx + 1].startTimeMs)
+                                                        }
+                                                    }
+                                                }
                                                 trackClips.forEach { clip ->
                                                     TimelineClipBlock(
                                                         clip = clip,
+                                                        nextClipStartMs = nextClipStartById[clip.id],
                                                         trackIndex = trackIdx,
                                                         totalTracks = tracks.size,
                                                         isSelected = clip.id in selectedClipIds,
@@ -586,6 +601,16 @@ fun MultiTrackTimeline(
                                                         onMatchAudio = {
                                                             onDismissContextMenu()
                                                             onMatchAudioClipClick(clip.id)
+                                                        },
+                                                        hasCopiedEffects = hasCopiedEffects,
+                                                        copiedEffectsIsAudio = copiedEffectsIsAudio,
+                                                        onCopyEffects = {
+                                                            onDismissContextMenu()
+                                                            onCopyEffectsClick(clip.id)
+                                                        },
+                                                        onPasteEffects = {
+                                                            onDismissContextMenu()
+                                                            onPasteEffectsClick(clip.id)
                                                         },
                                                         onResetTransform = onResetTransform,
                                                         onDragStateChange = { active ->
@@ -677,6 +702,8 @@ fun MultiTrackTimeline(
                 onUnlinkClick = onUnlinkClick,
                 onDuplicateClick = onDuplicateClick,
                 onDeleteClick = onDeleteClick,
+                onTranscribeClipClick = onTranscribeClipClick,
+                onOpenAiToolsClick = onOpenAiToolsClick,
                 onDeselectClick = { onSelectClip(null, false) }
             )
         }
@@ -753,6 +780,7 @@ private fun TrackHeaderCell(
 @Composable
 private fun TimelineClipBlock(
     clip: TimelineClip,
+    nextClipStartMs: Long?,
     trackIndex: Int,
     totalTracks: Int,
     isSelected: Boolean,
@@ -779,6 +807,10 @@ private fun TimelineClipBlock(
     onMoveTrackDown: () -> Unit,
     onUnlink: () -> Unit,
     onMatchAudio: () -> Unit,
+    hasCopiedEffects: Boolean = false,
+    copiedEffectsIsAudio: Boolean? = null,
+    onCopyEffects: () -> Unit = {},
+    onPasteEffects: () -> Unit = {},
     onResetTransform: () -> Unit,
     onDragStateChange: (Boolean) -> Unit,
     onDragSnapPreview: (String, Long) -> Unit,
@@ -788,11 +820,29 @@ private fun TimelineClipBlock(
 ) {
     val colors = LocalGradenColors.current
     val density = LocalDensity.current
-    val startPx = (clip.startTimeMs / 1000f) * zoomPxPerSec
-    val widthDp = with(density) { ((clip.durationMs / 1000f) * zoomPxPerSec).toDp().coerceAtLeast(38.dp) }
+    val barLayout = remember(clip.startTimeMs, clip.durationMs, nextClipStartMs, zoomPxPerSec, density) {
+        with(density) {
+            TimelineEngine.computeClipBarLayout(
+                clipStartMs = clip.startTimeMs,
+                clipDurationMs = clip.durationMs,
+                nextClipOnTrackStartMs = nextClipStartMs,
+                zoomPxPerSec = zoomPxPerSec,
+                minWidthPx = 6.dp.toPx(),
+                trimHandleFullWidthPx = 14.dp.toPx(),
+                trimHandleShowThresholdPx = 30.dp.toPx(),
+                titleShowThresholdPx = 24.dp.toPx(),
+                durationShowThresholdPx = 76.dp.toPx()
+            )
+        }
+    }
+    val startPx = barLayout.startPx
+    val widthDp = with(density) { barLayout.widthPx.toDp() }
+    val trimHandleDp = with(density) { barLayout.trimHandleWidthPx.toDp() }
+    val trimEdgeGuardPx = if (barLayout.showTrimHandles) barLayout.trimHandleWidthPx else 0f
 
     // Live state wrappers so pointerInput never captures stale clip positions or callbacks!
     val liveClip by rememberUpdatedState(clip)
+    val liveIsSelected by rememberUpdatedState(isSelected)
     val liveTrackIndex by rememberUpdatedState(trackIndex)
     val liveTotalTracks by rememberUpdatedState(totalTracks)
     val liveZoom by rememberUpdatedState(zoomPxPerSec)
@@ -849,6 +899,13 @@ private fun TimelineClipBlock(
             .pointerInput(clip.id) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    // Never start long-press context menu or clip drag when touching the left/right trim edge handles
+                    if (liveIsSelected && !liveIsLocked) {
+                        val edgePx = trimEdgeGuardPx.coerceAtMost(size.width * 0.28f)
+                        if (down.position.x <= edgePx || down.position.x >= size.width - edgePx) {
+                            return@awaitEachGesture
+                        }
+                    }
                     var longPressTriggered = false
                     var dragStarted = false
                     var totalMove = 0f
@@ -946,9 +1003,9 @@ private fun TimelineClipBlock(
                 }
             }
         } else if (clip.type == MediaType.AUDIO) {
-            val waveWidthPx = with(density) { widthDp.toPx() }
-            val barStepPx = with(density) { 1.75.dp.toPx() }.coerceAtLeast(2.0f)
-            val barCount = (waveWidthPx / barStepPx).toInt().coerceIn(16, 420)
+            val waveWidthPx = barLayout.widthPx
+            val barStepPx = with(density) { 3.dp.toPx() }.coerceAtLeast(3.0f)
+            val barCount = (waveWidthPx / barStepPx).toInt().coerceIn(8, 280)
             val slicedWave = remember(
                 clip.waveformPeaks,
                 clip.trimStartMs,
@@ -967,74 +1024,59 @@ private fun TimelineClipBlock(
                 )
             }
             val effectivelyMuted = clip.muted || isTrackMuted
-            val waveColor = if (effectivelyMuted) colors.textMuted.copy(alpha = 0.42f) else colors.audioGreen
-            val peakCoreColor = if (effectivelyMuted) colors.textMuted.copy(alpha = 0.6f) else Color(0xFF86EFAC)
-            val fillColor = if (effectivelyMuted) colors.textMuted.copy(alpha = 0.14f) else colors.audioGreen.copy(alpha = 0.28f)
+            val barColor = if (effectivelyMuted) colors.textMuted.copy(alpha = 0.40f) else Color.White.copy(alpha = 0.90f)
+            val barAccentColor = if (effectivelyMuted) colors.textMuted.copy(alpha = 0.30f) else colors.audioGreen.copy(alpha = 0.85f)
+            val quietDotColor = if (effectivelyMuted) colors.textMuted.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.34f)
 
             Box(modifier = Modifier.fillMaxSize()) {
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(top = 15.dp, bottom = 3.dp, start = 2.dp, end = 2.dp)
+                        .padding(top = 15.dp, bottom = 3.dp, start = 3.dp, end = 3.dp)
                 ) {
                     val w = size.width
                     val h = size.height
                     if (w <= 2f || h <= 2f) return@Canvas
-                    val midY = h / 2f
 
-                    // Center 0 dB reference line
-                    drawLine(
-                        color = waveColor.copy(alpha = 0.28f),
-                        start = Offset(0f, midY),
-                        end = Offset(w, midY),
-                        strokeWidth = 0.7.dp.toPx()
-                    )
+                    val count = if (slicedWave.isNotEmpty()) slicedWave.size else barCount
+                    val step = w / count.toFloat()
+                    val barW = (step * 0.44f).coerceIn(1.3.dp.toPx(), 2.2.dp.toPx())
+                    val halfCap = barW * 0.5f
+                    val baseY = (h - halfCap - 0.5.dp.toPx()).coerceAtLeast(halfCap)
+                    val maxRise = (baseY - halfCap).coerceAtLeast(1f)
+                    val volScale = clip.volume.coerceIn(0f, 1.5f)
+                    val durMs = clip.durationMs.coerceAtLeast(1L).toFloat()
 
-                    if (slicedWave.isNotEmpty()) {
-                        val step = w / slicedWave.size.toFloat()
-                        val barW = (step * 0.62f).coerceIn(0.9.dp.toPx(), 1.45.dp.toPx())
-                        val volScale = clip.volume.coerceIn(0f, 1.5f)
-                        val durMs = clip.durationMs.coerceAtLeast(1L).toFloat()
-
-                        slicedWave.forEachIndexed { idx, rawAmp ->
-                            val frac = idx.toFloat() / slicedWave.size.coerceAtLeast(1).toFloat()
-                            val localMs = frac * durMs
-                            val remainMs = durMs - localMs
-                            var env = volScale
-                            if (clip.fadeInMs > 0L && localMs < clip.fadeInMs) {
-                                env *= (localMs / clip.fadeInMs.toFloat()).coerceIn(0f, 1f)
-                            }
-                            if (clip.fadeOutMs > 0L && remainMs < clip.fadeOutMs) {
-                                env *= (remainMs / clip.fadeOutMs.toFloat()).coerceIn(0f, 1f)
-                            }
-                            val amp = (rawAmp * env).coerceIn(0f, 1f)
-                            val x = idx * step + step * 0.5f
-                            if (amp > 0.01f) {
-                                val halfBar = (amp * midY * 0.94f).coerceAtLeast(0.8.dp.toPx())
-                                val innerHalf = (halfBar * 0.58f).coerceAtLeast(0.5.dp.toPx())
-
-                                drawLine(
-                                    color = fillColor,
-                                    start = Offset(x, midY - halfBar),
-                                    end = Offset(x, midY + halfBar),
-                                    strokeWidth = (step * 0.85f).coerceAtMost(barW * 1.35f),
-                                    cap = androidx.compose.ui.graphics.StrokeCap.Butt
-                                )
-                                drawLine(
-                                    color = waveColor,
-                                    start = Offset(x, midY - halfBar),
-                                    end = Offset(x, midY + halfBar),
-                                    strokeWidth = barW,
-                                    cap = androidx.compose.ui.graphics.StrokeCap.Butt
-                                )
-                                drawLine(
-                                    color = peakCoreColor,
-                                    start = Offset(x, midY - innerHalf),
-                                    end = Offset(x, midY + innerHalf),
-                                    strokeWidth = (barW * 0.65f).coerceAtLeast(0.7.dp.toPx()),
-                                    cap = androidx.compose.ui.graphics.StrokeCap.Butt
-                                )
-                            }
+                    for (idx in 0 until count) {
+                        val rawAmp = slicedWave.getOrElse(idx) { 0f }
+                        val frac = idx.toFloat() / count.coerceAtLeast(1).toFloat()
+                        val localMs = frac * durMs
+                        val remainMs = durMs - localMs
+                        var env = volScale
+                        if (clip.fadeInMs > 0L && localMs < clip.fadeInMs) {
+                            env *= (localMs / clip.fadeInMs.toFloat()).coerceIn(0f, 1f)
+                        }
+                        if (clip.fadeOutMs > 0L && remainMs < clip.fadeOutMs) {
+                            env *= (remainMs / clip.fadeOutMs.toFloat()).coerceIn(0f, 1f)
+                        }
+                        val amp = (rawAmp * env).coerceIn(0f, 1f)
+                        val x = idx * step + step * 0.5f
+                        if (amp <= 0.025f) {
+                            drawCircle(
+                                color = quietDotColor,
+                                radius = halfCap * 0.85f,
+                                center = Offset(x, baseY)
+                            )
+                        } else {
+                            val risePx = (amp * maxRise).coerceAtLeast(barW * 0.9f)
+                            val topY = (baseY - risePx).coerceAtLeast(halfCap)
+                            drawLine(
+                                color = if (amp > 0.65f) barColor else barAccentColor,
+                                start = Offset(x, baseY),
+                                end = Offset(x, topY),
+                                strokeWidth = barW,
+                                cap = androidx.compose.ui.graphics.StrokeCap.Round
+                            )
                         }
                     }
 
@@ -1102,84 +1144,88 @@ private fun TimelineClipBlock(
             }
         }
 
-        // Clip Name, Link Badge, FX Badge & Duration overlay
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.42f))
-                .padding(horizontal = 5.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        // Clip Name, Link Badge, FX Badge & Duration overlay (hides gracefully when zoomed very tight)
+        if (barLayout.showTitleLabel) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                modifier = Modifier.weight(1f, fill = false)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.42f))
+                    .padding(horizontal = 5.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (clip.linkedGroupId != null) {
-                    Icon(
-                        imageVector = Icons.Rounded.Link,
-                        contentDescription = "Linked clip",
-                        tint = if (clip.type == MediaType.AUDIO) colors.audioGreen else colors.clipBlue,
-                        modifier = Modifier.size(11.dp)
-                    )
-                }
-                if (clip.transitionIn != null) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(colors.accent)
-                            .clickable(onClick = onOpenTransition)
-                            .padding(horizontal = 3.dp, vertical = 1.dp)
-                    ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier.weight(1f, fill = false)
+                ) {
+                    if (clip.linkedGroupId != null) {
                         Icon(
-                            imageVector = Icons.Rounded.CompareArrows,
-                            contentDescription = "GL Transition",
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(10.dp)
+                            imageVector = Icons.Rounded.Link,
+                            contentDescription = "Linked clip",
+                            tint = if (clip.type == MediaType.AUDIO) colors.audioGreen else colors.clipBlue,
+                            modifier = Modifier.size(11.dp)
                         )
                     }
-                }
-                if (clip.effects.any { it.enabled }) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoFixHigh,
-                        contentDescription = "Has effects",
-                        tint = colors.accent,
-                        modifier = Modifier.size(11.dp)
+                    if (clip.transitionIn != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(colors.accent)
+                                .clickable(onClick = onOpenTransition)
+                                .padding(horizontal = 3.dp, vertical = 1.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CompareArrows,
+                                contentDescription = "GL Transition",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(10.dp)
+                            )
+                        }
+                    }
+                    if (clip.effects.any { it.enabled }) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoFixHigh,
+                            contentDescription = "Has effects",
+                            tint = colors.accent,
+                            modifier = Modifier.size(11.dp)
+                        )
+                    }
+                    Text(
+                        text = clip.name,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                Text(
-                    text = clip.name,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Spacer(modifier = Modifier.width(4.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = formatDurationShort(clip.durationMs),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textSecondary
-                )
-                if (clip.transitionOut != null) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(colors.accent)
-                            .clickable(onClick = onOpenTransition)
-                            .padding(horizontal = 3.dp, vertical = 1.dp)
+                if (barLayout.showDurationLabel) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CompareArrows,
-                            contentDescription = "Out Transition",
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(10.dp)
+                        Text(
+                            text = formatDurationShort(clip.durationMs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary
                         )
+                        if (clip.transitionOut != null) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(colors.accent)
+                                    .clickable(onClick = onOpenTransition)
+                                    .padding(horizontal = 3.dp, vertical = 1.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CompareArrows,
+                                    contentDescription = "Out Transition",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(10.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1204,41 +1250,47 @@ private fun TimelineClipBlock(
             }
         }
 
-        // Left & Right Trim Handles when selected
-        if (isSelected && !isLocked) {
+        // Left & Right Trim Handles when selected & wide enough for ergonomic touch target
+        if (isSelected && !isLocked && barLayout.showTrimHandles) {
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .width(12.dp)
+                    .width(trimHandleDp)
                     .fillMaxHeight()
                     .background(colors.accent)
                     .pointerInput(clip.id, "left_trim") {
-                        detectTapGestures { /* keep clip selected */ }
+                        detectTapGestures { liveOnDismissMenu() }
                     }
                     .pointerInput(clip.id) {
-                        detectDragGestures { change, dragAmount ->
+                        detectDragGestures(
+                            onDragStart = { liveOnDismissMenu() }
+                        ) { change, dragAmount ->
                             change.consume()
                             val deltaMs = ((dragAmount.x / liveZoom) * 1000f).toLong()
                             liveOnTrimDelta(deltaMs, 0L)
                         }
                     }
+                    .testTag("clip_trim_left_${clip.id}")
             )
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .width(12.dp)
+                    .width(trimHandleDp)
                     .fillMaxHeight()
                     .background(colors.accent)
                     .pointerInput(clip.id, "right_trim") {
-                        detectTapGestures { /* keep clip selected */ }
+                        detectTapGestures { liveOnDismissMenu() }
                     }
                     .pointerInput(clip.id) {
-                        detectDragGestures { change, dragAmount ->
+                        detectDragGestures(
+                            onDragStart = { liveOnDismissMenu() }
+                        ) { change, dragAmount ->
                             change.consume()
                             val deltaMs = ((dragAmount.x / liveZoom) * 1000f).toLong()
                             liveOnTrimDelta(0L, deltaMs)
                         }
                     }
+                    .testTag("clip_trim_right_${clip.id}")
             )
         }
 
@@ -1276,6 +1328,18 @@ private fun TimelineClipBlock(
                 leadingIcon = { Icon(Icons.Rounded.AutoFixHigh, null, tint = colors.accent) },
                 onClick = onEffects
             )
+            DropdownMenuItem(
+                text = { Text("Copy Effects", color = colors.textPrimary) },
+                leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, tint = colors.accent) },
+                onClick = onCopyEffects
+            )
+            if (hasCopiedEffects && copiedEffectsIsAudio == (clip.type == MediaType.AUDIO)) {
+                DropdownMenuItem(
+                    text = { Text("Paste Effects", color = colors.accent) },
+                    leadingIcon = { Icon(Icons.Rounded.ContentPaste, null, tint = colors.accent) },
+                    onClick = onPasteEffects
+                )
+            }
             DropdownMenuItem(
                 text = { Text("Duplicate", color = colors.textPrimary) },
                 leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, tint = colors.textPrimary) },

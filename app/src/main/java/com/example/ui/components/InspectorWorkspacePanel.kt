@@ -940,7 +940,11 @@ private fun EffectDetailPane(
                 color = colors.textMuted
             )
             presets.forEach { preset ->
-                val isActive = effect.presetName == preset.name
+                val isActive = if (preset.name == "None") {
+                    !effect.enabled || effect.presetName == "None"
+                } else {
+                    effect.enabled && effect.presetName == preset.name
+                }
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(14.dp))
@@ -1356,23 +1360,27 @@ private fun AudioEqualiserPane(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             val eqPresets = listOf(
-                "Flat" to Triple(0f, 0f, 0f),
+                "None" to Triple(0f, 0f, 0f),
                 "Voice" to Triple(-3f, 4.5f, 3f),
                 "Bass+" to Triple(6f, 0f, 1f),
                 "Bright" to Triple(-1f, 2f, 5.5f)
             )
             eqPresets.forEach { (name, vals) ->
+                val active = kotlin.math.abs(clip.eqLowDb - vals.first) < 0.25f &&
+                    kotlin.math.abs(clip.eqMidDb - vals.second) < 0.25f &&
+                    kotlin.math.abs(clip.eqHighDb - vals.third) < 0.25f
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(colors.card)
-                        .border(0.6.dp, colors.borderSubtle, RoundedCornerShape(10.dp))
+                        .background(if (active) colors.audioGreenContainer else colors.card)
+                        .border(0.7.dp, if (active) colors.audioGreen else colors.borderSubtle, RoundedCornerShape(10.dp))
                         .clickable { onUpdateEq(vals.first, vals.second, vals.third) }
-                        .padding(vertical = 6.dp),
+                        .padding(vertical = 6.dp)
+                        .testTag("eq_preset_${name.lowercase()}"),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(name, style = MaterialTheme.typography.labelSmall, color = colors.textPrimary)
+                    Text(name, style = MaterialTheme.typography.labelSmall, color = if (active) colors.audioGreen else colors.textPrimary)
                 }
             }
         }
@@ -1429,7 +1437,7 @@ private fun AudioPitchPane(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            listOf(-4f to "Deep -4", 0f to "Natural 0", 4f to "Bright +4", 7f to "Chip +7").forEach { (st, lbl) ->
+            listOf(0f to "None", -4f to "Deep -4", 4f to "Bright +4", 7f to "Chip +7").forEach { (st, lbl) ->
                 val active = kotlin.math.abs(clip.pitchSemitones - st) < 0.3f
                 Box(
                     modifier = Modifier
@@ -1438,7 +1446,8 @@ private fun AudioPitchPane(
                         .background(if (active) colors.audioGreenContainer else colors.card)
                         .border(0.8.dp, if (active) colors.audioGreen else colors.borderSubtle, RoundedCornerShape(10.dp))
                         .clickable { onUpdatePitch(st) }
-                        .padding(vertical = 7.dp),
+                        .padding(vertical = 7.dp)
+                        .testTag("pitch_preset_${lbl.lowercase().replace(" ", "_")}"),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(lbl, style = MaterialTheme.typography.labelSmall, color = if (active) colors.audioGreen else colors.textPrimary)
@@ -2593,15 +2602,18 @@ private fun effectBadgeColor(type: EffectType): Color = when (type) {
     EffectType.PIXELATE, EffectType.POSTERIZE -> Color(0xFF14B8A6)
 }
 
-private fun presetsForEffect(type: EffectType): List<EffectPreset> = if (type.isAudioEffect) {
-    DspAudioEngine.presetsForEffect(type).map { (name, vals) ->
-        EffectPreset(name, vals.first, vals.second, vals.third)
+private fun presetsForEffect(type: EffectType): List<EffectPreset> {
+    val presets = if (type.isAudioEffect) {
+        DspAudioEngine.presetsForEffect(type).map { (name, vals) ->
+            EffectPreset(name, vals.first, vals.second, vals.third)
+        }
+    } else {
+        listOf(
+            EffectPreset("Subtle", 0.30f, 0.40f, 0.30f),
+            EffectPreset("Cinema", 0.58f, 0.55f, 0.45f),
+            EffectPreset("Studio", 0.75f, 0.65f, 0.50f),
+            EffectPreset("Dramatic", 0.90f, 0.78f, 0.65f)
+        )
     }
-} else {
-    listOf(
-        EffectPreset("Subtle", 0.30f, 0.40f, 0.30f),
-        EffectPreset("Cinema", 0.58f, 0.55f, 0.45f),
-        EffectPreset("Studio", 0.75f, 0.65f, 0.50f),
-        EffectPreset("Dramatic", 0.90f, 0.78f, 0.65f)
-    )
+    return listOf(EffectPreset("None", 0f, 0f, 0f)) + presets
 }

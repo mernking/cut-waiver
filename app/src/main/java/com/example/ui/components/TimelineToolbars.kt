@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronLeft
@@ -471,6 +472,8 @@ fun ContextualBottomToolbar(
     onUnlinkClick: (String) -> Unit,
     onDuplicateClick: () -> Unit,
     onDeleteClick: () -> Unit,
+    onTranscribeClipClick: (String) -> Unit = {},
+    onOpenAiToolsClick: (String) -> Unit = {},
     onDeselectClick: () -> Unit
 ) {
     val colors = LocalGradenColors.current
@@ -615,6 +618,12 @@ fun ContextualBottomToolbar(
                 onClick = onRippleDeleteClick,
                 testTag = "toolbar_clip_ripple_delete"
             )
+            ToolbarPill(
+                icon = Icons.Rounded.AutoAwesome,
+                label = "AI Tools",
+                onClick = { onOpenAiToolsClick(primary.id) },
+                testTag = "toolbar_ai_tools"
+            )
 
             when (primary.type) {
                 MediaType.AUDIO -> {
@@ -652,6 +661,14 @@ fun ContextualBottomToolbar(
                         onClick = onOpenMasteringClick,
                         testTag = "toolbar_audio_sound"
                     )
+                    if (primary.uriString.isNotBlank()) {
+                        ToolbarPill(
+                            icon = Icons.Rounded.AutoAwesome,
+                            label = "Transcribe",
+                            onClick = { onTranscribeClipClick(primary.id) },
+                            testTag = "toolbar_transcribe_clip"
+                        )
+                    }
                 }
 
                 MediaType.TEXT, MediaType.CAPTION -> {
@@ -771,6 +788,14 @@ fun ContextualBottomToolbar(
                             onClick = onToggleClipMuteClick,
                             testTag = "toolbar_clip_mute"
                         )
+                        if (primary.uriString.isNotBlank()) {
+                            ToolbarPill(
+                                icon = Icons.Rounded.AutoAwesome,
+                                label = "Transcribe",
+                                onClick = { onTranscribeClipClick(primary.id) },
+                                testTag = "toolbar_transcribe_clip"
+                            )
+                        }
                     }
                 }
             }

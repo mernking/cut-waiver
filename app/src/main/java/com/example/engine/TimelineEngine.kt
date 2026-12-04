@@ -525,4 +525,276 @@ object TimelineEngine {
             }
         }
     }
+
+    data class TimelineClipBarLayout(
+        val startPx: Float,
+        val widthPx: Float,
+        val showTrimHandles: Boolean,
+        val trimHandleWidthPx: Float,
+        val showDurationLabel: Boolean,
+        val showTitleLabel: Boolean
+    )
+
+    /**
+     * Computes non-overlapping pixel geometry for a clip bar at any zoom level [12f..360f].
+     * Guarantees `startPx + widthPx <= nextClipStartPx` so zoomed-out short clips NEVER overlap neighbors.
+     */
+    fun computeClipBarLayout(
+        clipStartMs: Long,
+        clipDurationMs: Long,
+        nextClipOnTrackStartMs: Long?,
+        zoomPxPerSec: Float,
+        minWidthPx: Float = 6f,
+        trimHandleFullWidthPx: Float = 36f,
+        trimHandleShowThresholdPx: Float = 90f,
+        titleShowThresholdPx: Float = 48f,
+        durationShowThresholdPx: Float = 140f
+    ): TimelineClipBarLayout {
+        val safeZoom = zoomPxPerSec.coerceAtLeast(1f)
+        val startPx = (clipStartMs.coerceAtLeast(0L) / 1000f) * safeZoom
+        val rawWidthPx = (clipDurationMs.coerceAtLeast(1L) / 1000f) * safeZoom
+        val maxAllowedPx = nextClipOnTrackStartMs
+            ?.takeIf { it > clipStartMs }
+            ?.let { ((it - clipStartMs) / 1000f) * safeZoom }
+            ?: Float.MAX_VALUE
+        val boundedMax = maxAllowedPx.coerceAtLeast(1f)
+        val widthPx = rawWidthPx.coerceIn(minOf(minWidthPx, boundedMax), boundedMax)
+
+        val showTrim = widthPx >= trimHandleShowThresholdPx
+        val handlePx = when {
+            !showTrim -> 0f
+            widthPx < trimHandleShowThresholdPx * 1.45f -> (trimHandleFullWidthPx * 0.55f).coerceAtMost(widthPx * 0.22f)
+            else -> trimHandleFullWidthPx.coerceAtMost(widthPx * 0.25f)
+        }
+        return TimelineClipBarLayout(
+            startPx = startPx,
+            widthPx = widthPx,
+            showTrimHandles = showTrim,
+            trimHandleWidthPx = handlePx,
+            showDurationLabel = widthPx >= durationShowThresholdPx,
+            showTitleLabel = widthPx >= titleShowThresholdPx
+        )
+    }
+
+    data class SilenceSpanMs(
+        val startMs: Long,
+        val endMs: Long
+    ) {
+        val durationMs: Long get() = (endMs - startMs).coerceAtLeast(0L)
+    }
+
+    data class CutSilenceAnalysis(
+        val sourceDurationMs: Long,
+        val silenceSpans: List<SilenceSpanMs>,
+        val keptSegments: List<SilenceSpanMs>,
+        val totalRemovedMs: Long
+    )
+
+    /**
+     * Real RMS envelope silence analyzer on extracted mono PCM samples.
+     */
+    fun analyzeSilenceFromMono16kPcm(
+        samples: FloatArray,
+        sampleRate: Int = 16000,
+        settings: com.example.model.CutSilenceSettings
+    ): CutSilenceAnalysis {
+        if (samples.isEmpty() || sampleRate <= 0) {
+            return CutSilenceAnalysis(0L, emptyList(), emptyList(), 0L)
+        }
+        val totalMs = ((samples.size.toLong() * 1000L) / sampleRate).coerceAtLeast(100L)
+        val winSamples = ((sampleRate * 20) / 1000).coerceAtLeast(16) // 20ms window
+        val winCount = samples.size / winSamples
+        if (winCount <= 0) {
+            return CutSilenceAnalysis(totalMs, emptyList(), listOf(SilenceSpanMs(0L, totalMs)), 0L)
+        }
+        val rmsWindows = FloatArray(winCount)
+        for (w in 0 until winCount) {
+            var sumSq = 0.0
+            val base = w * winSamples
+            for (i in 0 until winSamples) {
+                val s = samples[base + i].toDouble()
+                sumSq += s * s
+            }
+            rmsWindows[w] = kotlin.math.sqrt(sumSq / winSamples).toFloat()
+        }
+        return analyzeSilenceFromRmsEnvelope(rmsWindows, winMs = 20L, totalMs = totalMs, settings = settings)
+    }
+
+    fun analyzeSilenceFromPeaks(
+        peaks: List<Float>,
+        clipDurationMs: Long,
+        settings: com.example.model.CutSilenceSettings
+    ): CutSilenceAnalysis {
+        val safeDur = clipDurationMs.coerceAtLeast(200L)
+        if (peaks.isEmpty()) {
+            return CutSilenceAnalysis(safeDur, emptyList(), listOf(SilenceSpanMs(0L, safeDur)), 0L)
+        }
+        val winMs = (safeDur / peaks.size.coerceAtLeast(1)).coerceAtLeast(10L)
+        return analyzeSilenceFromRmsEnvelope(peaks.toFloatArray(), winMs = winMs, totalMs = safeDur, settings = settings)
+    }
+
+    private fun analyzeSilenceFromRmsEnvelope(
+        rmsWindows: FloatArray,
+        winMs: Long,
+        totalMs: Long,
+        settings: com.example.model.CutSilenceSettings
+    ): CutSilenceAnalysis {
+        val threshLinear = java.lang.Math.pow(10.0, settings.thresholdDb.coerceIn(-65f, -5f) / 20.0).toFloat()
+        val minSilenceMs = settings.minSilenceMs.coerceIn(150L, 4000L)
+        val paddingMs = settings.paddingMs.coerceIn(0L, 500L)
+
+        val rawSilences = ArrayList<SilenceSpanMs>()
+        var silentStartIdx = -1
+        for (i in rmsWindows.indices) {
+            val isSilent = rmsWindows[i] < threshLinear
+            if (isSilent) {
+                if (silentStartIdx < 0) silentStartIdx = i
+            } else if (silentStartIdx >= 0) {
+                val sMs = (silentStartIdx * winMs).coerceIn(0L, totalMs)
+                val eMs = (i * winMs).coerceIn(sMs, totalMs)
+                if (eMs - sMs >= minSilenceMs) {
+                    val adjStart = (sMs + paddingMs).coerceAtMost(eMs)
+                    val adjEnd = (eMs - paddingMs).coerceAtLeast(adjStart)
+                    if (adjEnd - adjStart >= 120L) {
+                        rawSilences.add(SilenceSpanMs(adjStart, adjEnd))
+                    }
+                }
+                silentStartIdx = -1
+            }
+        }
+        if (silentStartIdx >= 0) {
+            val sMs = (silentStartIdx * winMs).coerceIn(0L, totalMs)
+            if (totalMs - sMs >= minSilenceMs) {
+                val adjStart = (sMs + paddingMs).coerceAtMost(totalMs)
+                if (totalMs - adjStart >= 120L) {
+                    rawSilences.add(SilenceSpanMs(adjStart, totalMs))
+                }
+            }
+        }
+
+        val kept = ArrayList<SilenceSpanMs>()
+        var cursor = 0L
+        for (sil in rawSilences) {
+            if (sil.startMs - cursor >= 120L) {
+                kept.add(SilenceSpanMs(cursor, sil.startMs))
+            }
+            cursor = sil.endMs
+        }
+        if (totalMs - cursor >= 120L) {
+            kept.add(SilenceSpanMs(cursor, totalMs))
+        }
+        if (kept.isEmpty()) {
+            kept.add(SilenceSpanMs(0L, totalMs))
+            return CutSilenceAnalysis(totalMs, emptyList(), kept, 0L)
+        }
+        val keptSum = kept.sumOf { it.durationMs }
+        val removed = (totalMs - keptSum).coerceAtLeast(0L)
+        return CutSilenceAnalysis(
+            sourceDurationMs = totalMs,
+            silenceSpans = rawSilences,
+            keptSegments = kept,
+            totalRemovedMs = removed
+        )
+    }
+
+    /**
+     * Splits [clipId] (and any linked sibling sharing `linkedGroupId`) into voiced segments according to [analysis].
+     * Preserves source trims, effects/keyframes/masks, linked sync, and optionally closes gaps ([rippleClose]).
+     */
+    fun applySilenceCutToClip(
+        tracks: List<TimelineTrack>,
+        clips: List<TimelineClip>,
+        clipId: String,
+        analysis: CutSilenceAnalysis,
+        rippleClose: Boolean
+    ): List<TimelineClip> {
+        val target = clips.firstOrNull { it.id == clipId } ?: return clips
+        if (analysis.keptSegments.isEmpty() || analysis.silenceSpans.isEmpty()) return clips
+        if (analysis.keptSegments.size == 1 && analysis.totalRemovedMs < 120L) return clips
+
+        val lockedTrackIds = tracks.filter { it.isLocked }.map { it.id }.toSet()
+        if (target.trackId in lockedTrackIds) return clips
+
+        val groupId = target.linkedGroupId
+        val syncedGroupClips = if (groupId != null) {
+            clips.filter { c ->
+                c.linkedGroupId == groupId &&
+                    c.trackId !in lockedTrackIds &&
+                    c.startTimeMs == target.startTimeMs &&
+                    abs(c.durationMs - target.durationMs) <= 150L
+            }
+        } else {
+            listOf(target)
+        }
+        val affectedIds = syncedGroupClips.map { it.id }.toSet()
+        val segmentGroupIds = if (groupId != null) {
+            List(analysis.keptSegments.size) { idx -> if (idx == 0) groupId else UUID.randomUUID().toString() }
+        } else {
+            List(analysis.keptSegments.size) { null }
+        }
+
+        val scaleFactor = if (analysis.sourceDurationMs > 0L) {
+            target.durationMs.toDouble() / analysis.sourceDurationMs.toDouble()
+        } else 1.0
+
+        val normalizedSegments = analysis.keptSegments.mapNotNull { seg ->
+            val segStart = (seg.startMs * scaleFactor).toLong().coerceIn(0L, target.durationMs)
+            val segEnd = (seg.endMs * scaleFactor).toLong().coerceIn(segStart, target.durationMs)
+            if (segEnd - segStart >= 120L) SilenceSpanMs(segStart, segEnd) else null
+        }
+        if (normalizedSegments.isEmpty()) return clips
+
+        val originalTotalDur = target.durationMs
+        val newTotalKeptDur = normalizedSegments.sumOf { it.durationMs }
+        val deltaLaterShift = if (rippleClose) (originalTotalDur - newTotalKeptDur).coerceAtLeast(0L) else 0L
+        val affectedTrackIds = syncedGroupClips.map { it.trackId }.toSet()
+
+        return clips.flatMap { c ->
+            if (c.id in affectedIds) {
+                var packedStart = c.startTimeMs
+                normalizedSegments.mapIndexed { idx, seg ->
+                    val segDur = seg.durationMs.coerceAtLeast(120L)
+                    val segStartOnTimeline = if (rippleClose) {
+                        val pos = packedStart
+                        packedStart += segDur
+                        pos
+                    } else {
+                        c.startTimeMs + seg.startMs
+                    }
+                    val slicedKfs = c.keyframes
+                        .filter { it.timeOffsetMs in seg.startMs until seg.endMs }
+                        .map { it.copy(timeOffsetMs = (it.timeOffsetMs - seg.startMs).coerceIn(0L, segDur)) }
+                    val slicedEffects = c.effects.mapNotNull { eff ->
+                        if (eff.rangeEndMs <= seg.startMs || eff.rangeStartMs >= seg.endMs) null
+                        else eff.copy(
+                            id = if (idx == 0) eff.id else UUID.randomUUID().toString(),
+                            rangeStartMs = (eff.rangeStartMs - seg.startMs).coerceIn(0L, segDur),
+                            rangeEndMs = (eff.rangeEndMs - seg.startMs).coerceIn(0L, segDur),
+                            keyframes = eff.keyframes
+                                .filter { it.timeOffsetMs in seg.startMs until seg.endMs }
+                                .map { it.copy(timeOffsetMs = (it.timeOffsetMs - seg.startMs).coerceIn(0L, segDur)) }
+                        )
+                    }
+                    c.copy(
+                        id = if (idx == 0) c.id else UUID.randomUUID().toString(),
+                        startTimeMs = segStartOnTimeline,
+                        trimStartMs = c.trimStartMs + (seg.startMs * c.speed).toLong(),
+                        durationMs = segDur,
+                        fadeInMs = if (idx == 0) c.fadeInMs.coerceAtMost(segDur / 2L) else 25L.coerceAtMost(segDur / 4L),
+                        fadeOutMs = if (idx == normalizedSegments.lastIndex) c.fadeOutMs.coerceAtMost(segDur / 2L) else 25L.coerceAtMost(segDur / 4L),
+                        linkedGroupId = segmentGroupIds[idx],
+                        keyframes = slicedKfs,
+                        effects = slicedEffects,
+                        transitionIn = if (idx == 0) c.transitionIn else null,
+                        transitionOut = if (idx == normalizedSegments.lastIndex) c.transitionOut else null,
+                        thumbnailPaths = emptyList()
+                    )
+                }
+            } else if (rippleClose && c.trackId in affectedTrackIds && c.startTimeMs >= target.endTimeMs - 10L) {
+                listOf(c.copy(startTimeMs = (c.startTimeMs - deltaLaterShift).coerceAtLeast(target.startTimeMs)))
+            } else {
+                listOf(c)
+            }
+        }
+    }
 }

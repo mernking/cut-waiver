@@ -363,6 +363,9 @@ object SrtParserAndFontEngine {
             )
 
             when (clip.textStylePreset) {
+                CaptionStylePreset.NONE -> {
+                    canvas.drawText(line, lineStartX, baselineY, textPaint)
+                }
                 CaptionStylePreset.YOUTUBE_CLASSIC -> {
                     canvas.drawRoundRect(boxRect, 8f * refScale, 8f * refScale, bgPaint)
                     canvas.drawText(line, lineStartX, baselineY, textPaint)
