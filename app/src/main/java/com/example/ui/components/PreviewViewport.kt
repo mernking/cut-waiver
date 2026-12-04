@@ -12,11 +12,10 @@ import androidx.compose.foundation.gestures.calculateRotation
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -126,7 +125,7 @@ fun PreviewViewport(
     var canvasSize by remember { mutableStateOf(IntSize(1, 1)) }
     var innerOrigin by remember { mutableStateOf(Offset.Zero) }
     val projectAspect = (projectWidth.coerceAtLeast(1).toFloat() / projectHeight.coerceAtLeast(1).toFloat())
-        .coerceIn(0.4f, 2.6f)
+        .coerceIn(0.25f, 4.0f)
 
     val activeSelectedClips = remember(selectedClips, playheadMs) {
         selectedClips.filter {
@@ -429,25 +428,42 @@ fun PreviewViewport(
                 }
             }
         } else {
-            // Inner project-aspect composition box (purely renders the cropped project canvas)
-            Box(
+            // Inner project-aspect composition box sized accurately inside available space with 1dp gray border
+            BoxWithConstraints(
                 modifier = Modifier
-                    .fillMaxHeight()
-                    .aspectRatio(projectAspect, matchHeightConstraintsFirst = true)
-                    .background(colors.canvas)
-                    .onSizeChanged { canvasSize = it }
-                    .onGloballyPositioned { coords ->
-                        innerOrigin = coords.boundsInParent().topLeft
-                    }
+                    .fillMaxSize()
+                    .padding(4.dp),
+                contentAlignment = Alignment.Center
             ) {
-                if (bitmap != null) {
-                    val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
-                    Image(
-                        bitmap = imageBitmap,
-                        contentDescription = "Video composition preview",
-                        contentScale = ContentScale.FillBounds,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                val availW = maxWidth
+                val availH = maxHeight
+                val byW = availW / projectAspect
+                val (fitW, fitH) = if (byW <= availH) {
+                    availW to byW
+                } else {
+                    (availH * projectAspect) to availH
+                }
+                Box(
+                    modifier = Modifier
+                        .size(fitW, fitH)
+                        .clipToBounds()
+                        .background(colors.canvas)
+                        .border(1.dp, Color(0xFF71717A))
+                        .onSizeChanged { canvasSize = it }
+                        .onGloballyPositioned { coords ->
+                            innerOrigin = coords.boundsInParent().topLeft
+                        }
+                        .testTag("preview_aspect_frame")
+                ) {
+                    if (bitmap != null) {
+                        val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
+                        Image(
+                            bitmap = imageBitmap,
+                            contentDescription = "Video composition preview",
+                            contentScale = ContentScale.FillBounds,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
             }
 

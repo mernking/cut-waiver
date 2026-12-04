@@ -252,12 +252,123 @@ object TimelineEngine {
             } else {
                 targetTrackSlotIndex.coerceIn(0, tracks.size)
             }
-            val updatedTracks = tracks.toMutableList().apply { add(insertIdx, newTrack) }
+            val updatedTracks = normalizeTrackOrder(tracks.toMutableList().apply { add(insertIdx, newTrack) })
             val movedClips = moveClipDirectlyWithLinkedDelta(clips, clipId, safeDesiredStart, newTrack.id)
             pruneEmptyTracks(updatedTracks, movedClips) to movedClips
         } else {
             val movedClips = moveClipGroupNonOverlapping(clips, clipId, safeDesiredStart, destTrack.id)
-            pruneEmptyTracks(tracks, movedClips) to movedClips
+            pruneEmptyTracks(normalizeTrackOrder(tracks), movedClips) to movedClips
+        }
+    }
+
+    /**
+     * Places [candidate] strictly at `candidate.startTimeMs` (anchored at playhead).
+     * Never pushes the clip forward to the end of a track — instead selects the first free track
+     * of matching category at `[startTimeMs, endTimeMs)`, or spawns a new track cleanly.
+     */
+    fun placeAtTimeWithAutoTrack(
+        tracks: List<TimelineTrack>,
+        clips: List<TimelineClip>,
+        candidate: TimelineClip,
+        explicitTrackId: String? = null,
+        preferLowestVisualForLink: Boolean = false
+    ): Triple<List<TimelineTrack>, List<TimelineClip>, TimelineClip> {
+        val desiredStart = candidate.startTimeMs.coerceAtLeast(0L)
+        val desiredEnd = desiredStart + candidate.durationMs.coerceAtLeast(100L)
+        val category = candidate.trackCategory()
+
+        fun trackIsFree(track: TimelineTrack): Boolean {
+            if (track.isLocked) return false
+            return clips.none { other ->
+                other.trackId == track.id && desiredStart < other.endTimeMs && desiredEnd > other.startTimeMs
+            }
+        }
+
+        val matchingTracks = tracks.filter { it.category == category }
+        val explicitTrack = explicitTrackId?.let { id -> tracks.firstOrNull { it.id == id } }
+
+        val targetTrack: TimelineTrack
+        val updatedTracks: List<TimelineTrack>
+
+        if (explicitTrack != null && trackIsFree(explicitTrack)) {
+            targetTrack = explicitTrack
+            updatedTracks = normalizeTrackOrder(tracks)
+        } else {
+            val freeMatch = when {
+                category == TrackCategory.AUDIO -> matchingTracks.firstOrNull(::trackIsFree)
+                preferLowestVisualForLink -> matchingTracks.lastOrNull(::trackIsFree)
+                else -> matchingTracks.firstOrNull(::trackIsFree)
+            }
+            if (freeMatch != null) {
+                targetTrack = freeMatch
+                updatedTracks = normalizeTrackOrder(tracks)
+            } else {
+                val created = createTrackForCategory(tracks, category)
+                targetTrack = created
+                val rawList = when (category) {
+                    TrackCategory.AUDIO -> {
+                        val firstAudio = tracks.indexOfFirst { it.isAudio }
+                        if (preferLowestVisualForLink && firstAudio >= 0) {
+                            tracks.toMutableList().apply { add(firstAudio, created) }
+                        } else {
+                            tracks + created
+                        }
+                    }
+                    TrackCategory.VIDEO -> {
+                        val firstAudio = tracks.indexOfFirst { it.isAudio }
+                        if (firstAudio >= 0) tracks.toMutableList().apply { add(firstAudio, created) }
+                        else tracks + created
+                    }
+                    TrackCategory.TEXT, TrackCategory.SHAPE -> listOf(created) + tracks
+                }
+                updatedTracks = normalizeTrackOrder(rawList)
+            }
+        }
+
+        val placed = candidate.copy(startTimeMs = desiredStart, trackId = targetTrack.id)
+        return Triple(updatedTracks, clips + placed, placed)
+    }
+
+    /**
+     * Enforces the timeline track ordering rule: all non-audio tracks stay strictly above all audio tracks.
+     */
+    fun normalizeTrackOrder(tracks: List<TimelineTrack>): List<TimelineTrack> {
+        val visual = tracks.filter { !it.isAudio }
+        val audio = tracks.filter { it.isAudio }
+        return visual + audio
+    }
+
+    fun renameTrack(
+        tracks: List<TimelineTrack>,
+        trackId: String,
+        newLabel: String
+    ): List<TimelineTrack> {
+        val clean = newLabel.trim().take(24)
+        if (clean.isBlank()) return tracks
+        return tracks.map { if (it.id == trackId) it.copy(label = clean) else it }
+    }
+
+    /**
+     * Moves a track layer up (index - 1) or down (index + 1) within its domain while strictly
+     * keeping all audio tracks at the bottom below all visual tracks.
+     */
+    fun moveTrackLayer(
+        tracks: List<TimelineTrack>,
+        trackId: String,
+        moveUp: Boolean
+    ): List<TimelineTrack> {
+        val normalized = normalizeTrackOrder(tracks)
+        val idx = normalized.indexOfFirst { it.id == trackId }
+        if (idx < 0) return normalized
+        val target = normalized[idx]
+        val swapIdx = if (moveUp) idx - 1 else idx + 1
+        if (swapIdx !in normalized.indices) return normalized
+        val neighbor = normalized[swapIdx]
+        // Never allow visual and audio tracks to cross the V/A boundary
+        if (target.isAudio != neighbor.isAudio) return normalized
+        return normalized.toMutableList().apply {
+            set(idx, neighbor)
+            set(swapIdx, target)
         }
     }
 
@@ -317,14 +428,14 @@ object TimelineEngine {
     ): List<TimelineTrack> {
         if (clips.isEmpty()) {
             val keptCustom = tracks.filter { it.keepWhileEmpty }
-            if (keptCustom.isNotEmpty()) return keptCustom
+            if (keptCustom.isNotEmpty()) return normalizeTrackOrder(keptCustom)
             val baseV1 = tracks.firstOrNull { it.id == "V1" }
                 ?: tracks.firstOrNull { !it.isAudio }
                 ?: TimelineTrack("V1", "V1", TrackCategory.VIDEO, isAudio = false)
             return listOf(baseV1)
         }
         val occupiedTrackIds = clips.map { it.trackId }.toSet()
-        return tracks
+        val pruned = tracks
             .filter { it.id in occupiedTrackIds || it.keepWhileEmpty }
             .map { track ->
                 if (track.id in occupiedTrackIds && track.keepWhileEmpty) {
@@ -333,6 +444,7 @@ object TimelineEngine {
                     track
                 }
             }
+        return normalizeTrackOrder(pruned)
     }
 
     fun trimClipNonOverlapping(
@@ -388,11 +500,28 @@ object TimelineEngine {
                     clip.sourceDurationMs
                 }
                 val trimmed = actualStartDelta != 0L || newDuration != clip.durationMs
+                val oldDuration = clip.durationMs
+                val updatedEffects = if (newDuration != oldDuration) {
+                    clip.effects.map { eff ->
+                        val stretchedEnd = if (eff.rangeEndMs >= oldDuration - 100L) newDuration else eff.rangeEndMs.coerceAtMost(newDuration)
+                        val clampedStart = eff.rangeStartMs.coerceIn(0L, (stretchedEnd - 150L).coerceAtLeast(0L))
+                        eff.copy(rangeStartMs = clampedStart, rangeEndMs = stretchedEnd.coerceAtLeast(clampedStart + 1L))
+                    }
+                } else clip.effects
+                val updatedMasks = if (newDuration != oldDuration) {
+                    clip.masks.map { m ->
+                        val stretchedEnd = if (m.rangeEndMs >= oldDuration - 100L) newDuration else m.rangeEndMs.coerceAtMost(newDuration)
+                        val clampedStart = m.rangeStartMs.coerceIn(0L, (stretchedEnd - 150L).coerceAtLeast(0L))
+                        m.copy(rangeStartMs = clampedStart, rangeEndMs = stretchedEnd.coerceAtLeast(clampedStart + 1L))
+                    }
+                } else clip.masks
                 clip.copy(
                     startTimeMs = newStart,
                     trimStartMs = newTrimStart,
                     durationMs = newDuration,
                     sourceDurationMs = newSourceDuration,
+                    effects = updatedEffects,
+                    masks = updatedMasks,
                     thumbnailPaths = if (trimmed) emptyList() else clip.thumbnailPaths
                 )
             }

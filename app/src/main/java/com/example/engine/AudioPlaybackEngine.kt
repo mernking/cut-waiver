@@ -130,8 +130,29 @@ class AudioPlaybackEngine {
         uris.asSequence()
             .filter { it.isNotBlank() }
             .distinct()
-            .take(12)
+            .take(24)
             .forEach { enqueueDecodeIfNeeded(it) }
+    }
+
+    /**
+     * Enqueues PCM decoding for all given URIs and suspends until they are ready (or fail-capped)
+     * so hitting Play outputs every track immediately with zero decode drop-in delay.
+     */
+    suspend fun awaitPrefetchAudioUris(uris: List<String>, timeoutMs: Long = 10_000L) {
+        val clean = uris.asSequence().filter { it.isNotBlank() }.distinct().take(24).toList()
+        if (clean.isEmpty()) return
+        clean.forEach { enqueueDecodeIfNeeded(it) }
+        val deadline = android.os.SystemClock.elapsedRealtime() + timeoutMs
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
+            val allDone = clean.all { key ->
+                val cached = synchronized(pcmCacheLock) { pcmCache.containsKey(key) }
+                val failed = (failCounts[key] ?: 0) >= 3
+                val active = decodingKeys.contains(key)
+                cached || failed || !active
+            }
+            if (allDone) break
+            kotlinx.coroutines.delay(35L)
+        }
     }
 
     /**
@@ -274,14 +295,20 @@ class AudioPlaybackEngine {
             .filter { it.type == MediaType.AUDIO && !it.linkedGroupId.isNullOrBlank() }
             .mapNotNull { it.linkedGroupId }
             .toHashSet()
+        val linkedVideoClipByGroupId = project.clips
+            .asSequence()
+            .filter { it.type == MediaType.VIDEO && !it.linkedGroupId.isNullOrBlank() }
+            .associateBy { it.linkedGroupId!! }
 
         val activeClips = project.clips.filter { clip ->
             val tr = trackMap[clip.trackId]
             val ownsAudio = clip.type == MediaType.AUDIO ||
                 (clip.type == MediaType.VIDEO && (clip.linkedGroupId == null || clip.linkedGroupId !in linkedAudioGroupIds))
             val hasAudio = clip.uriString.isNotBlank() && ownsAudio
-            val isMutedByTrack = tr?.isMuted == true
-            val blockedByTrackSolo = anyTrackSolo && (tr?.isSolo != true)
+            val linkedVClip = clip.linkedGroupId?.let { linkedVideoClipByGroupId[it] }
+            val linkedVTrack = linkedVClip?.let { trackMap[it.trackId] }
+            val isMutedByTrack = tr?.isMuted == true || (clip.type == MediaType.AUDIO && linkedVTrack?.isMuted == true)
+            val blockedByTrackSolo = anyTrackSolo && (tr?.isSolo != true) && (linkedVTrack?.isSolo != true)
             val blockedBySolo = soloClipId != null && clip.id != soloClipId
             val overlapsChunk = chunkTimelineEndMs > clip.startTimeMs.toDouble() && chunkTimelineStartMs < clip.endTimeMs.toDouble()
             hasAudio && overlapsChunk && !clip.muted && !isMutedByTrack && !blockedByTrackSolo && !blockedBySolo
@@ -360,7 +387,11 @@ class AudioPlaybackEngine {
 
             // Apply per-clip Stereo Pan + Fairlight track fader & constant-power pan
             val tr = trackMap[clip.trackId]
-            val trVol = (tr?.volume ?: 1f).coerceIn(0f, 2.5f)
+            val linkedVTrack = if (clip.type == MediaType.AUDIO && !clip.linkedGroupId.isNullOrBlank()) {
+                linkedVideoClipByGroupId[clip.linkedGroupId]?.let { trackMap[it.trackId] }
+            } else null
+            val linkedVol = linkedVTrack?.volume?.coerceIn(0f, 2.5f) ?: 1f
+            val trVol = (tr?.volume ?: 1f).coerceIn(0f, 2.5f) * linkedVol
             val combinedPan = (clip.pan + (tr?.pan ?: 0f)).coerceIn(-1f, 1f)
             val panAngle = (combinedPan + 1f) * (PI * 0.25)
             val gainL = trVol * cos(panAngle).toFloat() * 1.4142135f

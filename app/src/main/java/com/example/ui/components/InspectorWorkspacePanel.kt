@@ -808,12 +808,7 @@ private fun EffectDetailPane(
     val badgeColor = effectBadgeColor(effect.type)
     val clipLocalMs = TransformMath.clampClipLocalMs(clip, playheadMs)
     val hasKfHere = TransformMath.hasEffectKeyframeNear(effect, clipLocalMs)
-    val (eval1, eval2, eval3) = TransformMath.evaluateEffectParams(effect, clipLocalMs)
-    val activeVal1 = if (effect.keyframes.isNotEmpty() && effect.enabled &&
-        clipLocalMs in effect.rangeStartMs..effect.rangeEndMs
-    ) eval1 else effect.intensity
-    val activeVal2 = if (effect.keyframes.isNotEmpty()) eval2 else effect.secondaryParam
-    val activeVal3 = if (effect.keyframes.isNotEmpty()) eval3 else effect.tertiaryParam
+    val (activeVal1, activeVal2, activeVal3) = TransformMath.evaluateEffectParamsRaw(effect, clipLocalMs)
     val presets = presetsForEffect(effect.type)
 
     Column(

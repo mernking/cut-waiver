@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ClosedCaption
@@ -89,9 +91,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.input.pointer.pointerInput
@@ -103,6 +107,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.example.engine.AudioWaveformExtractor
 import com.example.engine.OnnxSpeechAndMaskEngine
 import com.example.engine.formatDurationShort
 import com.example.model.ActiveInspectorTab
@@ -224,6 +229,7 @@ fun EditorScreen(
     onDismissCutSilence: () -> Unit = {},
     onUpdateCutSilenceSettings: (CutSilenceSettings) -> Unit = {},
     onApplyCutSilence: () -> Unit = {},
+    onApplyAiBackgroundBlur: (String) -> Unit = {},
     onPlaceholderAiTool: (String) -> Unit = {},
     onCopyEffectsClick: (String) -> Unit = {},
     onPasteEffectsClick: (String) -> Unit = {},
@@ -251,6 +257,9 @@ fun EditorScreen(
     onToggleTrackVisible: (String) -> Unit,
     onToggleTrackMute: (String) -> Unit,
     onAddTrackOfCategory: (TrackCategory) -> Unit,
+    onRenameTrack: (String, String) -> Unit = { _, _ -> },
+    onMoveTrackLayerUp: (String) -> Unit = {},
+    onMoveTrackLayerDown: (String) -> Unit = {},
     onOpenCaptionChooser: () -> Unit = {},
     onDismissCaptionChooser: () -> Unit = {},
     onMatchAudioClipClick: (String) -> Unit = {},
@@ -467,6 +476,9 @@ fun EditorScreen(
                                     onToggleTrackVisible = onToggleTrackVisible,
                                     onToggleTrackMute = onToggleTrackMute,
                                     onAddTrackOfCategory = onAddTrackOfCategory,
+                                    onRenameTrack = onRenameTrack,
+                                    onMoveTrackLayerUp = onMoveTrackLayerUp,
+                                    onMoveTrackLayerDown = onMoveTrackLayerDown,
                                     onAddMediaClick = { onSetShowMediaSheet(!uiState.showMediaSheet) },
                                     onAddTextClick = { onOpenTextDialog(false, null) },
                                     onAddCaptionClick = onOpenCaptionChooser,
@@ -883,6 +895,16 @@ fun EditorScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary
                     )
+                    CaptionChooserRow(
+                        icon = Icons.Rounded.AutoAwesome,
+                        title = "Auto-Generate Captions (AI)",
+                        subtitle = "Choose clips & transcribe speech with Whisper AI",
+                        tint = colors.audioGreen,
+                        testTag = "caption_chooser_auto"
+                    ) {
+                        onDismissCaptionChooser()
+                        onOpenTranscribeDialog(null)
+                    }
                     CaptionChooserRow(
                         icon = Icons.Rounded.FileUpload,
                         title = "Import .SRT File",
@@ -1317,6 +1339,16 @@ fun EditorScreen(
                                     onAddMask(MaskType.MAGIC_AI)
                                 }
                             )
+                            AiToolActionRow(
+                                icon = Icons.Rounded.BlurOn,
+                                title = "AI Auto Background Blur",
+                                subtitle = "Soften background behind foreground subject automatically",
+                                tint = colors.clipBlue,
+                                enabled = true,
+                                badge = "Ready",
+                                testTag = "ai_tool_background_blur",
+                                onClick = { onApplyAiBackgroundBlur(targetClip.id) }
+                            )
                         }
 
                         HorizontalDivider(color = colors.borderSubtle, modifier = Modifier.padding(vertical = 2.dp))
@@ -1425,36 +1457,106 @@ fun EditorScreen(
                             )
                         }
                     } else if (analysis != null) {
-                        Row(
+                        val waveSourceClip = remember(targetClip, uiState.project.clips) {
+                            if (targetClip.waveformPeaks.isNotEmpty()) {
+                                targetClip
+                            } else if (targetClip.linkedGroupId != null) {
+                                uiState.project.clips.firstOrNull {
+                                    it.linkedGroupId == targetClip.linkedGroupId && it.waveformPeaks.isNotEmpty()
+                                } ?: targetClip
+                            } else {
+                                targetClip
+                            }
+                        }
+                        val vizBars = remember(waveSourceClip) {
+                            AudioWaveformExtractor.sliceWaveformForClip(
+                                sourcePeaks = waveSourceClip.waveformPeaks,
+                                trimStartMs = waveSourceClip.trimStartMs,
+                                clipDurationMs = waveSourceClip.durationMs,
+                                speed = waveSourceClip.speed,
+                                sourceDurationMs = waveSourceClip.sourceDurationMs,
+                                targetBars = 72
+                            )
+                        }
+                        val vizDurMs = analysis.sourceDurationMs.coerceAtLeast(targetClip.durationMs).coerceAtLeast(1L)
+                        val thresholdLinear = remember(settings.thresholdDb) {
+                            Math.pow(10.0, settings.thresholdDb / 20.0).toFloat().coerceIn(0.02f, 0.9f)
+                        }
+
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(
-                                    if (canApply) colors.audioGreen.copy(alpha = 0.14f)
-                                    else colors.card
-                                )
+                                .background(colors.card)
                                 .border(
                                     0.8.dp,
                                     if (canApply) colors.audioGreen.copy(alpha = 0.6f) else colors.borderSubtle,
                                     RoundedCornerShape(10.dp)
                                 )
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .testTag("cut_silence_waveform_visualizer")
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.GraphicEq,
-                                contentDescription = null,
-                                tint = if (canApply) colors.audioGreen else colors.textSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Canvas(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                            ) {
+                                val w = size.width
+                                val h = size.height
+                                if (w <= 4f || h <= 4f) return@Canvas
+
+                                // Highlight detected silent pause spans
+                                analysis.silenceSpans.forEach { span ->
+                                    val sx = ((span.startMs.toFloat() / vizDurMs.toFloat()) * w).coerceIn(0f, w)
+                                    val ex = ((span.endMs.toFloat() / vizDurMs.toFloat()) * w).coerceIn(sx, w)
+                                    if (ex > sx) {
+                                        drawRect(
+                                            color = colors.error.copy(alpha = 0.20f),
+                                            topLeft = Offset(sx, 0f),
+                                            size = Size(ex - sx, h)
+                                        )
+                                    }
+                                }
+
+                                // Threshold reference line
+                                val threshY = h - (thresholdLinear.coerceIn(0.04f, 0.92f) * (h - 4.dp.toPx()))
+                                drawLine(
+                                    color = colors.accent.copy(alpha = 0.65f),
+                                    start = Offset(0f, threshY),
+                                    end = Offset(w, threshY),
+                                    strokeWidth = 1.dp.toPx()
+                                )
+
+                                // Thin vertical waveform bars colored green (voiced) vs red (cut silence)
+                                val count = vizBars.size.coerceAtLeast(1)
+                                val step = w / count.toFloat()
+                                val barW = 1.5.dp.toPx().coerceAtMost(step * 0.58f)
+                                val maxRise = (h - 4.dp.toPx()).coerceAtLeast(4f)
+                                for (i in 0 until count) {
+                                    val frac = (i + 0.5f) / count.toFloat()
+                                    val ms = (frac * vizDurMs).toLong()
+                                    val isSilent = analysis.silenceSpans.any { ms in it.startMs..it.endMs }
+                                    val amp = vizBars[i].coerceIn(0.05f, 1f)
+                                    val barH = (amp * maxRise).coerceAtLeast(3.dp.toPx())
+                                    val x = i * step + step * 0.5f
+                                    drawLine(
+                                        color = if (isSilent) colors.error.copy(alpha = 0.55f) else colors.audioGreen,
+                                        start = Offset(x, h),
+                                        end = Offset(x, h - barH),
+                                        strokeWidth = barW,
+                                        cap = StrokeCap.Round
+                                    )
+                                }
+                            }
+
                             Text(
                                 text = if (canApply) {
-                                    "Found ${analysis.silenceSpans.size} silent gaps · Saves ${formatDurationShort(analysis.totalRemovedMs)} · Keeps ${analysis.keptSegments.size} segments"
+                                    "Removed ${formatDurationShort(analysis.totalRemovedMs)} (${analysis.silenceSpans.size} pauses) · Kept ${analysis.keptSegments.size} segments"
                                 } else {
                                     "No pauses matched. Raise Threshold (dB) or lower Min Pause."
                                 },
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelSmall,
                                 color = if (canApply) colors.textPrimary else colors.textSecondary
                             )
                         }

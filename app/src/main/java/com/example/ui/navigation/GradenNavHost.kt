@@ -3,11 +3,37 @@ package com.example.ui.navigation
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Theaters
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hasRoute
@@ -22,6 +48,7 @@ import com.example.ui.screens.ExportScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.MasteringScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.theme.LocalGradenColors
 import com.example.viewmodel.GradenViewModel
 import kotlinx.serialization.Serializable
 
@@ -149,10 +176,11 @@ fun GradenNavHost(
         }
     }
 
-    NavHost(
-        navController = navController,
-        startDestination = HomeRoute
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        NavHost(
+            navController = navController,
+            startDestination = HomeRoute
+        ) {
         composable<HomeRoute> {
             HomeScreen(
                 projects = uiState.savedProjects,
@@ -323,6 +351,7 @@ fun GradenNavHost(
                 onDismissCutSilence = viewModel::dismissCutSilenceDialog,
                 onUpdateCutSilenceSettings = viewModel::updateCutSilenceSettings,
                 onApplyCutSilence = viewModel::applyCutSilentSpace,
+                onApplyAiBackgroundBlur = viewModel::applyAiBackgroundBlur,
                 onPlaceholderAiTool = viewModel::triggerPlaceholderAiTool,
                 onCopyEffectsClick = viewModel::copyClipEffects,
                 onPasteEffectsClick = viewModel::pasteClipEffects,
@@ -387,6 +416,9 @@ fun GradenNavHost(
                 onToggleTrackVisible = viewModel::toggleTrackVisible,
                 onToggleTrackMute = viewModel::toggleTrackMute,
                 onAddTrackOfCategory = viewModel::addTrackOfCategory,
+                onRenameTrack = viewModel::renameTrack,
+                onMoveTrackLayerUp = viewModel::moveTrackLayerUp,
+                onMoveTrackLayerDown = viewModel::moveTrackLayerDown,
                 onOpenCaptionChooser = { viewModel.setShowCaptionChooserDialog(true) },
                 onDismissCaptionChooser = { viewModel.setShowCaptionChooserDialog(false) },
                 onMatchAudioClipClick = viewModel::requestMatchAudioClip,
@@ -533,6 +565,60 @@ fun GradenNavHost(
                 onCancelExport = viewModel::cancelExport,
                 onDismissExportStatus = viewModel::dismissExportStatus
             )
+        }
+        }
+
+        if (uiState.isInitializingApp || uiState.isLoadingProjectMedia) {
+            val colors = LocalGradenColors.current
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(colors.canvas.copy(alpha = if (uiState.isInitializingApp) 1f else 0.90f))
+                    .testTag("cut_waiver_loading_overlay"),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 320.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(colors.panel)
+                        .border(0.9.dp, colors.border, RoundedCornerShape(22.dp))
+                        .padding(horizontal = 28.dp, vertical = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(Brush.linearGradient(listOf(colors.accent, colors.accentPressed))),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Theaters,
+                            contentDescription = "Cut Waiver",
+                            tint = Color.Black,
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+                    Text(
+                        text = "Cut Waiver",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        color = colors.textPrimary
+                    )
+                    CircularProgressIndicator(
+                        color = colors.accent,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(30.dp)
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = uiState.loadingStatusMessage ?: "Preparing studio...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                }
+            }
         }
     }
 }

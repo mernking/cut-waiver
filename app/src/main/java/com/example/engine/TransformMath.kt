@@ -85,7 +85,14 @@ object TransformMath {
         if (localMs < effect.rangeStartMs || localMs > effect.rangeEndMs) {
             return Triple(0f, effect.secondaryParam, effect.tertiaryParam)
         }
+        return evaluateEffectParamsRaw(effect, localMs)
+    }
 
+    /**
+     * Evaluates interpolated effect parameters at [localMs] regardless of [ClipEffect.enabled] or range bounds,
+     * so sliders and response curves remain responsive while inspecting or keyframing.
+     */
+    fun evaluateEffectParamsRaw(effect: ClipEffect, localMs: Long): Triple<Float, Float, Float> {
         val kfs = effect.keyframes.sortedBy { it.timeOffsetMs }
         if (kfs.isEmpty()) {
             return Triple(
@@ -140,7 +147,8 @@ object TransformMath {
         secondaryParam: Float = effect.secondaryParam,
         tertiaryParam: Float = effect.tertiaryParam
     ): ClipEffect {
-        val clampedMs = localMs.coerceIn(effect.rangeStartMs, effect.rangeEndMs.coerceAtLeast(effect.rangeStartMs))
+        val safeEnd = effect.rangeEndMs.coerceAtLeast(effect.rangeStartMs + 1L)
+        val clampedMs = localMs.coerceIn(effect.rangeStartMs, safeEnd)
         val clamped1 = intensity.coerceIn(0f, 1f)
         val clamped2 = secondaryParam.coerceIn(0f, 1f)
         val clamped3 = tertiaryParam.coerceIn(0f, 1f)
@@ -165,17 +173,14 @@ object TransformMath {
     }
 
     fun toggleEffectKeyframeAt(effect: ClipEffect, localMs: Long): ClipEffect {
-        val clampedMs = localMs.coerceIn(0L, effect.rangeEndMs.coerceAtLeast(1L))
+        val safeEnd = effect.rangeEndMs.coerceAtLeast(effect.rangeStartMs + 1L)
+        val clampedMs = localMs.coerceIn(effect.rangeStartMs, safeEnd)
         val existingIdx = effect.keyframes.indexOfFirst { abs(it.timeOffsetMs - clampedMs) <= KEYFRAME_SNAP_MS }
         return if (existingIdx >= 0) {
             val remaining = effect.keyframes.toMutableList().apply { removeAt(existingIdx) }
             effect.copy(keyframes = remaining)
         } else {
-            val (p1, p2, p3) = if (effect.keyframes.isEmpty()) {
-                Triple(effect.intensity, effect.secondaryParam, effect.tertiaryParam)
-            } else {
-                evaluateEffectParams(effect, clampedMs)
-            }
+            val (p1, p2, p3) = evaluateEffectParamsRaw(effect, clampedMs)
             val newKf = EffectKeyframe(
                 timeOffsetMs = clampedMs,
                 intensity = p1,

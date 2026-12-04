@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Diamond
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -57,12 +58,18 @@ import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -71,7 +78,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -83,15 +89,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -172,6 +176,9 @@ fun MultiTrackTimeline(
     onToggleTrackVisible: (String) -> Unit,
     onToggleTrackMute: (String) -> Unit,
     onAddTrackOfCategory: (TrackCategory) -> Unit = {},
+    onRenameTrack: (String, String) -> Unit = { _, _ -> },
+    onMoveTrackLayerUp: (String) -> Unit = {},
+    onMoveTrackLayerDown: (String) -> Unit = {},
     onAddMediaClick: () -> Unit,
     onAddTextClick: () -> Unit,
     onAddCaptionClick: () -> Unit,
@@ -439,13 +446,21 @@ fun MultiTrackTimeline(
                                 .width(headerWidth)
                                 .background(colors.canvas)
                         ) {
-                            tracks.forEach { track ->
+                            tracks.forEachIndexed { trackIdx, track ->
+                                val canMoveUp = trackIdx > 0 && tracks[trackIdx - 1].isAudio == track.isAudio
+                                val canMoveDown = trackIdx < tracks.lastIndex && tracks[trackIdx + 1].isAudio == track.isAudio
                                 TrackHeaderCell(
                                     track = track,
                                     height = laneHeight,
+                                    canMoveUp = canMoveUp,
+                                    canMoveDown = canMoveDown,
                                     onToggleLock = { onToggleTrackLock(track.id) },
                                     onToggleVisible = { onToggleTrackVisible(track.id) },
-                                    onToggleMute = { onToggleTrackMute(track.id) }
+                                    onToggleMute = { onToggleTrackMute(track.id) },
+                                    onRenameTrack = { newName -> onRenameTrack(track.id, newName) },
+                                    onMoveLayerUp = { onMoveTrackLayerUp(track.id) },
+                                    onMoveLayerDown = { onMoveTrackLayerDown(track.id) },
+                                    onAddTrackOfCategory = { onAddTrackOfCategory(track.category) }
                                 )
                             }
                             if (!compactMode) {
@@ -714,65 +729,175 @@ fun MultiTrackTimeline(
 private fun TrackHeaderCell(
     track: TimelineTrack,
     height: androidx.compose.ui.unit.Dp,
+    canMoveUp: Boolean = false,
+    canMoveDown: Boolean = false,
     onToggleLock: () -> Unit,
     onToggleVisible: () -> Unit,
-    onToggleMute: () -> Unit
+    onToggleMute: () -> Unit,
+    onRenameTrack: (String) -> Unit = {},
+    onMoveLayerUp: () -> Unit = {},
+    onMoveLayerDown: () -> Unit = {},
+    onAddTrackOfCategory: () -> Unit = {}
 ) {
     val colors = LocalGradenColors.current
+    var showMenu by remember { mutableStateOf(false) }
+    var showRenameDialog by remember { mutableStateOf(false) }
     val trackTint = when (track.category) {
         TrackCategory.AUDIO -> colors.audioGreen
         TrackCategory.TEXT -> colors.textPurple
         TrackCategory.SHAPE -> colors.accent
         TrackCategory.VIDEO -> colors.clipBlue
     }
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(height)
-            .padding(horizontal = 4.dp, vertical = 2.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
+            .clickable { showMenu = true }
+            .padding(horizontal = 4.dp, vertical = 2.dp)
+            .testTag("track_header_${track.id}"),
+        contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = track.label,
-            style = MaterialTheme.typography.labelMedium,
-            color = trackTint
-        )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically
+        Column(
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Icon(
-                imageVector = if (track.isLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
-                contentDescription = "Lock track ${track.label}",
-                tint = if (track.isLocked) colors.accent else colors.textMuted,
-                modifier = Modifier
-                    .size(15.dp)
-                    .clickable(onClick = onToggleLock)
-                    .testTag("track_lock_${track.id}")
+            Text(
+                text = track.label,
+                style = MaterialTheme.typography.labelMedium,
+                color = trackTint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
-            if (track.isAudio) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Icon(
-                    imageVector = if (track.isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                    contentDescription = "Mute audio track ${track.label}",
-                    tint = if (track.isMuted) colors.error else colors.textMuted,
+                    imageVector = if (track.isLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                    contentDescription = "Lock track ${track.label}",
+                    tint = if (track.isLocked) colors.accent else colors.textMuted,
                     modifier = Modifier
                         .size(15.dp)
-                        .clickable(onClick = onToggleMute)
-                        .testTag("track_mute_${track.id}")
+                        .clickable(onClick = onToggleLock)
+                        .testTag("track_lock_${track.id}")
                 )
-            } else {
-                Icon(
-                    imageVector = if (track.isVisible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                    contentDescription = "Toggle visibility ${track.label}",
-                    tint = if (track.isVisible) colors.textMuted else colors.error,
-                    modifier = Modifier
-                        .size(15.dp)
-                        .clickable(onClick = onToggleVisible)
-                        .testTag("track_visible_${track.id}")
-                )
+                if (track.isAudio) {
+                    Icon(
+                        imageVector = if (track.isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                        contentDescription = "Mute audio track ${track.label}",
+                        tint = if (track.isMuted) colors.error else colors.textMuted,
+                        modifier = Modifier
+                            .size(15.dp)
+                            .clickable(onClick = onToggleMute)
+                            .testTag("track_mute_${track.id}")
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (track.isVisible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                        contentDescription = "Toggle visibility ${track.label}",
+                        tint = if (track.isVisible) colors.textMuted else colors.error,
+                        modifier = Modifier
+                            .size(15.dp)
+                            .clickable(onClick = onToggleVisible)
+                            .testTag("track_visible_${track.id}")
+                    )
+                }
             }
         }
+
+        DropdownMenu(
+            expanded = showMenu,
+            onDismissRequest = { showMenu = false },
+            containerColor = colors.panel
+        ) {
+            DropdownMenuItem(
+                text = { Text("Rename Track", color = colors.textPrimary) },
+                leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, tint = colors.accent) },
+                onClick = {
+                    showMenu = false
+                    showRenameDialog = true
+                },
+                modifier = Modifier.testTag("track_menu_rename_${track.id}")
+            )
+            if (canMoveUp) {
+                DropdownMenuItem(
+                    text = { Text("Move Layer Up", color = colors.textPrimary) },
+                    leadingIcon = { Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = null, tint = colors.textSecondary) },
+                    onClick = {
+                        showMenu = false
+                        onMoveLayerUp()
+                    },
+                    modifier = Modifier.testTag("track_menu_move_up_${track.id}")
+                )
+            }
+            if (canMoveDown) {
+                DropdownMenuItem(
+                    text = { Text("Move Layer Down", color = colors.textPrimary) },
+                    leadingIcon = { Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = colors.textSecondary) },
+                    onClick = {
+                        showMenu = false
+                        onMoveLayerDown()
+                    },
+                    modifier = Modifier.testTag("track_menu_move_down_${track.id}")
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("Add ${track.category.prefix} Track", color = trackTint) },
+                leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null, tint = trackTint) },
+                onClick = {
+                    showMenu = false
+                    onAddTrackOfCategory()
+                },
+                modifier = Modifier.testTag("track_menu_add_${track.id}")
+            )
+        }
+    }
+
+    if (showRenameDialog) {
+        var draftName by remember(track.id, showRenameDialog) { mutableStateOf(track.label) }
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            containerColor = colors.panel,
+            title = { Text("Rename Track", color = colors.textPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = draftName,
+                    onValueChange = { draftName = it },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colors.accent,
+                        unfocusedBorderColor = colors.border,
+                        focusedTextColor = colors.textPrimary,
+                        unfocusedTextColor = colors.textPrimary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("track_rename_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = draftName.trim()
+                        if (trimmed.isNotEmpty()) onRenameTrack(trimmed)
+                        showRenameDialog = false
+                    },
+                    enabled = draftName.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accent,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    modifier = Modifier.testTag("track_rename_confirm")
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+            }
+        )
     }
 }
 
@@ -853,10 +978,10 @@ private fun TimelineClipBlock(
     val liveOnSelect by rememberUpdatedState(onSelect)
     val liveOnLongPress by rememberUpdatedState(onLongPress)
     val liveOnDismissMenu by rememberUpdatedState(onDismissMenu)
+    val liveShowContextMenu by rememberUpdatedState(showContextMenu)
     val liveOnDragStateChange by rememberUpdatedState(onDragStateChange)
     val liveOnDragSnapPreview by rememberUpdatedState(onDragSnapPreview)
     val liveOnDragHover by rememberUpdatedState(onDragHoverChange)
-    val gestureScope = rememberCoroutineScope()
 
     var isDragging by remember { mutableStateOf(false) }
     var dragAccumX by remember { mutableFloatStateOf(0f) }
@@ -899,24 +1024,18 @@ private fun TimelineClipBlock(
             .pointerInput(clip.id) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    // Never start long-press context menu or clip drag when touching the left/right trim edge handles
+                    // Never open context menu or clip drag when touching the left/right trim edge handles
                     if (liveIsSelected && !liveIsLocked) {
                         val edgePx = trimEdgeGuardPx.coerceAtMost(size.width * 0.28f)
                         if (down.position.x <= edgePx || down.position.x >= size.width - edgePx) {
                             return@awaitEachGesture
                         }
                     }
-                    var longPressTriggered = false
+                    val wasSelectedAtDown = liveIsSelected
+                    val menuOpenAtDown = liveShowContextMenu
                     var dragStarted = false
                     var totalMove = 0f
                     val slop = viewConfiguration.touchSlop
-                    val lpJob: Job = gestureScope.launch {
-                        delay(420L)
-                        if (!dragStarted) {
-                            longPressTriggered = true
-                            liveOnLongPress()
-                        }
-                    }
 
                     try {
                         while (true) {
@@ -925,8 +1044,7 @@ private fun TimelineClipBlock(
                                 ?: event.changes.firstOrNull()
                                 ?: break
                             if (!change.pressed) {
-                                // Always consume release so parent track-lane tap never fires onSelectClip(null)
-                                // after tap or long-press context menu open
+                                // Always consume release so parent track-lane tap never clears selection
                                 change.consume()
                                 break
                             }
@@ -934,7 +1052,6 @@ private fun TimelineClipBlock(
                             if (!dragStarted) {
                                 totalMove += delta.getDistance()
                                 if (totalMove > slop) {
-                                    lpJob.cancel()
                                     if (liveIsLocked) {
                                         break
                                     }
@@ -960,7 +1077,6 @@ private fun TimelineClipBlock(
                             }
                         }
                     } finally {
-                        lpJob.cancel()
                         if (dragStarted) {
                             val deltaMs = ((dragAccumX / liveZoom) * 1000f).toLong()
                             val targetStartMs = (liveClip.startTimeMs + deltaMs).coerceAtLeast(0L)
@@ -972,7 +1088,11 @@ private fun TimelineClipBlock(
                             liveOnDragStateChange(false)
                             liveOnDragHover(null)
                             liveOnCommitMove(liveClip.id, targetStartMs, targetSlot)
-                        } else if (!longPressTriggered) {
+                        } else if (menuOpenAtDown) {
+                            liveOnDismissMenu()
+                        } else if (wasSelectedAtDown) {
+                            liveOnLongPress()
+                        } else {
                             liveOnDismissMenu()
                             liveOnSelect()
                         }
@@ -1004,8 +1124,8 @@ private fun TimelineClipBlock(
             }
         } else if (clip.type == MediaType.AUDIO) {
             val waveWidthPx = barLayout.widthPx
-            val barStepPx = with(density) { 3.dp.toPx() }.coerceAtLeast(3.0f)
-            val barCount = (waveWidthPx / barStepPx).toInt().coerceIn(8, 280)
+            val barStepPx = with(density) { 2.6.dp.toPx() }.coerceAtLeast(2.6f)
+            val barCount = (waveWidthPx / barStepPx).toInt().coerceIn(8, 4096)
             val slicedWave = remember(
                 clip.waveformPeaks,
                 clip.trimStartMs,
@@ -1040,7 +1160,7 @@ private fun TimelineClipBlock(
 
                     val count = if (slicedWave.isNotEmpty()) slicedWave.size else barCount
                     val step = w / count.toFloat()
-                    val barW = (step * 0.44f).coerceIn(1.3.dp.toPx(), 2.2.dp.toPx())
+                    val barW = 1.25.dp.toPx().coerceAtMost(step * 0.55f)
                     val halfCap = barW * 0.5f
                     val baseY = (h - halfCap - 0.5.dp.toPx()).coerceAtLeast(halfCap)
                     val maxRise = (baseY - halfCap).coerceAtLeast(1f)
@@ -1075,7 +1195,7 @@ private fun TimelineClipBlock(
                                 start = Offset(x, baseY),
                                 end = Offset(x, topY),
                                 strokeWidth = barW,
-                                cap = androidx.compose.ui.graphics.StrokeCap.Round
+                                cap = StrokeCap.Round
                             )
                         }
                     }

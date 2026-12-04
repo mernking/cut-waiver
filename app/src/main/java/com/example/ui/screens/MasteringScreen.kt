@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -53,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -63,15 +65,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.example.engine.AudioPlaybackEngine
 import com.example.engine.formatTimecode
@@ -616,7 +614,7 @@ private fun TrackChannelStrip(
                 accentColor = stripAccent,
                 modifier = Modifier
                     .fillMaxHeight()
-                    .width(42.dp)
+                    .width(48.dp)
                     .testTag("mixer_fader_${track.id}")
             )
             StereoVuMeter(
@@ -694,7 +692,7 @@ private fun MasterBusChannelStrip(
                 accentColor = colors.accent,
                 modifier = Modifier
                     .fillMaxHeight()
-                    .width(44.dp)
+                    .width(48.dp)
                     .testTag("mixer_master_fader")
             )
             StereoVuMeter(
@@ -723,34 +721,99 @@ private fun VerticalFaderSlider(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalGradenColors.current
-    Slider(
-        value = value.coerceIn(0f, 2f),
-        onValueChange = onValueChange,
-        valueRange = 0f..2f,
-        colors = SliderDefaults.colors(
-            thumbColor = accentColor,
-            activeTrackColor = accentColor,
-            inactiveTrackColor = colors.border
-        ),
+    val liveValue by rememberUpdatedState(value.coerceIn(0f, 2f))
+    val liveOnValueChange by rememberUpdatedState(onValueChange)
+
+    Canvas(
         modifier = modifier
-            .graphicsLayer {
-                rotationZ = 270f
-                transformOrigin = TransformOrigin(0f, 0f)
-            }
-            .layout { measurable, constraints ->
-                val placeable = measurable.measure(
-                    Constraints(
-                        minWidth = constraints.minHeight,
-                        maxWidth = constraints.maxHeight,
-                        minHeight = constraints.minWidth,
-                        maxHeight = constraints.maxWidth
-                    )
-                )
-                layout(placeable.height, placeable.width) {
-                    placeable.place(-placeable.width, 0)
+            .pointerInput(Unit) {
+                detectTapGestures { pos ->
+                    val h = size.height.toFloat().coerceAtLeast(1f)
+                    val pad = 12.dp.toPx()
+                    val usable = (h - pad * 2f).coerceAtLeast(1f)
+                    val norm = (1f - ((pos.y - pad) / usable)).coerceIn(0f, 1f)
+                    liveOnValueChange((norm * 2f).coerceIn(0f, 2f))
                 }
             }
-    )
+            .pointerInput(Unit) {
+                detectVerticalDragGestures { change, _ ->
+                    change.consume()
+                    val h = size.height.toFloat().coerceAtLeast(1f)
+                    val pad = 12.dp.toPx()
+                    val usable = (h - pad * 2f).coerceAtLeast(1f)
+                    val norm = (1f - ((change.position.y - pad) / usable)).coerceIn(0f, 1f)
+                    liveOnValueChange((norm * 2f).coerceIn(0f, 2f))
+                }
+            }
+    ) {
+        val padY = 12.dp.toPx()
+        val usableH = (size.height - padY * 2f).coerceAtLeast(1f)
+        val cx = size.width * 0.5f
+        val railW = 5.dp.toPx()
+        val norm = (liveValue / 2f).coerceIn(0f, 1f)
+        val thumbY = padY + (1f - norm) * usableH
+
+        // Scale tick marks (including unity 0 dB center notch at 1.0f)
+        for (i in 0..8) {
+            val tickY = padY + (i / 8f) * usableH
+            val isUnity = i == 4
+            val tickLen = if (isUnity) 14.dp.toPx() else 7.dp.toPx()
+            drawLine(
+                color = if (isUnity) accentColor.copy(alpha = 0.75f) else colors.border,
+                start = Offset(cx - tickLen, tickY),
+                end = Offset(cx - railW * 0.8f, tickY),
+                strokeWidth = if (isUnity) 1.5.dp.toPx() else 1.dp.toPx()
+            )
+            drawLine(
+                color = if (isUnity) accentColor.copy(alpha = 0.75f) else colors.border,
+                start = Offset(cx + railW * 0.8f, tickY),
+                end = Offset(cx + tickLen, tickY),
+                strokeWidth = if (isUnity) 1.5.dp.toPx() else 1.dp.toPx()
+            )
+        }
+
+        // Inactive fader groove
+        drawRoundRect(
+            color = colors.cardHigh,
+            topLeft = Offset(cx - railW * 0.5f, padY),
+            size = Size(railW, usableH),
+            cornerRadius = CornerRadius(railW * 0.5f, railW * 0.5f)
+        )
+
+        // Active fill up to thumb
+        val bottomY = padY + usableH
+        if (bottomY > thumbY) {
+            drawRoundRect(
+                color = accentColor,
+                topLeft = Offset(cx - railW * 0.5f, thumbY),
+                size = Size(railW, bottomY - thumbY),
+                cornerRadius = CornerRadius(railW * 0.5f, railW * 0.5f)
+            )
+        }
+
+        // Tactile fader cap thumb
+        val capW = 28.dp.toPx().coerceAtMost(size.width - 4.dp.toPx())
+        val capH = 16.dp.toPx()
+        drawRoundRect(
+            color = colors.card,
+            topLeft = Offset(cx - capW * 0.5f, thumbY - capH * 0.5f),
+            size = Size(capW, capH),
+            cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+        )
+        drawRoundRect(
+            color = accentColor,
+            topLeft = Offset(cx - capW * 0.5f, thumbY - capH * 0.5f),
+            size = Size(capW, capH),
+            cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.6.dp.toPx())
+        )
+        drawLine(
+            color = Color.White,
+            start = Offset(cx - capW * 0.35f, thumbY),
+            end = Offset(cx + capW * 0.35f, thumbY),
+            strokeWidth = 1.6.dp.toPx()
+        )
+    }
 }
 
 @Composable

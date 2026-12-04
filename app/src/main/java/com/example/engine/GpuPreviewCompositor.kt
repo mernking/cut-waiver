@@ -1,6 +1,7 @@
 package com.example.engine
 
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.EGLContext
@@ -106,7 +107,8 @@ object GpuPreviewCompositor {
         fxPasses: List<GpuFxPass>,
         chromaKeyHex: Long,
         isolateMatte: FloatArray?,
-        cutoutMatte: FloatArray?
+        cutoutMatte: FloatArray?,
+        scissorRect: Rect? = null
     ): Bitmap? {
         if (eglFailed) return null
         return runOnGlThread {
@@ -120,6 +122,23 @@ object GpuPreviewCompositor {
             var targetIdx = 0
 
             try {
+                // Compute hardware glScissor bounds inside [0..w, 0..h] so offscreen pixels are discarded in GPU rasterization
+                val sx = (scissorRect?.left ?: 0).coerceIn(0, w - 1)
+                val sy = (scissorRect?.top ?: 0).coerceIn(0, h - 1)
+                val sw = ((scissorRect?.right ?: w).coerceIn(sx + 1, w) - sx).coerceAtLeast(1)
+                val sh = ((scissorRect?.bottom ?: h).coerceIn(sy + 1, h) - sy).coerceAtLeast(1)
+
+                if (sx > 0 || sy > 0 || sw < w || sh < h) {
+                    GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
+                    GLES20.glClearColor(0f, 0f, 0f, 0f)
+                    for (i in 0..1) {
+                        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboIds[i])
+                        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                    }
+                }
+                GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
+                GLES20.glScissor(sx, sy, sw, sh)
+
                 // 1. Visual FX passes
                 for (pass in fxPasses) {
                     val outIdx = targetIdx
@@ -179,6 +198,7 @@ object GpuPreviewCompositor {
                 val boundFbo = if (currentTex == fboTexIds[0]) fboIds[0] else fboIds[1]
                 readFboToBitmap(boundFbo, w, h)
             } finally {
+                GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
                 GLES20.glDeleteTextures(1, intArrayOf(srcTex), 0)
             }
         }
@@ -217,6 +237,8 @@ object GpuPreviewCompositor {
             try {
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboIds[0])
                 GLES20.glViewport(0, 0, w, h)
+                GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
+                GLES20.glScissor(0, 0, w, h)
                 GLES20.glUseProgram(prog)
                 bindQuadAttributes(prog)
 
@@ -240,6 +262,7 @@ object GpuPreviewCompositor {
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
                 readFboToBitmap(fboIds[0], w, h)
             } finally {
+                GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
                 GLES20.glDeleteTextures(2, intArrayOf(toTex, fromTex), 0)
             }
         }

@@ -1488,4 +1488,266 @@ class GradenCoreTddTest {
         assertEquals(3, nonRippleVSegs.size)
         assertTrue("Non-ripple segments should keep original silence gap spacing", nonRippleVSegs[1].startTimeMs > nonRippleVSegs[0].endTimeMs + 300L)
     }
+
+    @Test
+    fun `zoomed audio waveform slicing supports high bar counts above 280 without losing peaks`() {
+        val peaks = List(600) { idx -> if (idx % 12 == 0) 0.95f else 0.25f }
+        val zoomedBars = AudioWaveformExtractor.sliceWaveformForClip(
+            sourcePeaks = peaks,
+            trimStartMs = 0L,
+            clipDurationMs = 10_000L,
+            speed = 1f,
+            sourceDurationMs = 10_000L,
+            targetBars = 720
+        )
+        assertEquals(720, zoomedBars.size)
+        assertTrue("Zoomed bars must retain loud transients", zoomedBars.max() >= 0.85f)
+        assertTrue("Zoomed bars must retain quiet valleys", zoomedBars.min() <= 0.35f)
+    }
+
+    @Test
+    fun `playhead anchored placement spawns matching track on overlap and keeps linked VA adjacent`() {
+        val initialTracks = listOf(
+            TimelineTrack("T1", "T1", TrackCategory.TEXT),
+            TimelineTrack("V1", "V1", TrackCategory.VIDEO),
+            TimelineTrack("A1", "A1", TrackCategory.AUDIO, isAudio = true),
+            TimelineTrack("A2", "A2", TrackCategory.AUDIO, isAudio = true)
+        )
+        val existingVid = sampleClip("v_exist", "V1", MediaType.VIDEO, startMs = 0L, durationMs = 4000L)
+        val existingAud = sampleClip("a_bg", "A1", MediaType.AUDIO, startMs = 0L, durationMs = 4000L)
+
+        // Place linked video + audio strictly at playhead 1000ms (overlapping existing clips on V1 and A1!)
+        val vNew = sampleClip("v_new", "V1", MediaType.VIDEO, startMs = 1000L, durationMs = 2000L, linkedGroupId = "grp_sync")
+        val aNew = sampleClip("a_new", "A1", MediaType.AUDIO, startMs = 1000L, durationMs = 2000L, linkedGroupId = "grp_sync")
+
+        val (tracks1, clips1, placedVid) = TimelineEngine.placeAtTimeWithAutoTrack(
+            tracks = initialTracks,
+            clips = listOf(existingVid, existingAud),
+            candidate = vNew,
+            preferLowestVisualForLink = true
+        )
+        val (tracks2, clips2, placedAud) = TimelineEngine.placeAtTimeWithAutoTrack(
+            tracks = tracks1,
+            clips = clips1,
+            candidate = aNew,
+            explicitTrackId = "A1"
+        )
+        val normalized = TimelineEngine.normalizeTrackOrder(tracks2)
+
+        assertEquals(1000L, placedVid.startTimeMs)
+        assertEquals(1000L, placedAud.startTimeMs)
+        assertFalse("Overlapping new video must spawn new video track", placedVid.trackId == "V1")
+        assertTrue("Overlapping new audio must stay on an audio track", normalized.first { it.id == placedAud.trackId }.isAudio)
+        assertEquals(4, clips2.size)
+
+        // Audio tracks stay at bottom, visual tracks stay on top
+        val firstAudioIdx = normalized.indexOfFirst { it.isAudio }
+        val lastVisualIdx = normalized.indexOfLast { !it.isAudio }
+        assertTrue("All visual tracks must be above all audio tracks", lastVisualIdx < firstAudioIdx)
+
+        // Linked audio/video sit in visual vs audio sections cleanly
+        val placedVIdx = normalized.indexOfFirst { it.id == placedVid.trackId }
+        val placedAIdx = normalized.indexOfFirst { it.id == placedAud.trackId }
+        assertTrue("Linked video track must remain in visual section", placedVIdx <= lastVisualIdx)
+        assertTrue("Linked audio track must remain in audio section", placedAIdx >= firstAudioIdx)
+    }
+
+    @Test
+    fun `track rename and layer reordering keep audio tracks strictly at bottom`() {
+        val tracks = listOf(
+            TimelineTrack("V2", "V2", TrackCategory.VIDEO),
+            TimelineTrack("V1", "V1", TrackCategory.VIDEO),
+            TimelineTrack("A1", "A1", TrackCategory.AUDIO, isAudio = true),
+            TimelineTrack("A2", "A2", TrackCategory.AUDIO, isAudio = true)
+        )
+
+        val renamed = TimelineEngine.renameTrack(tracks, "V2", "Overlay Cam")
+        assertEquals("Overlay Cam", renamed.first { it.id == "V2" }.label)
+
+        // Move V1 up (swaps with V2)
+        val movedVisual = TimelineEngine.moveTrackLayer(renamed, "V1", moveUp = true)
+        assertEquals("V1", movedVisual[0].id)
+        assertEquals("V2", movedVisual[1].id)
+
+        // Attempt to move A1 up across boundary into visual section -> blocked!
+        val blockedCross = TimelineEngine.moveTrackLayer(movedVisual, "A1", moveUp = true)
+        assertEquals(listOf("V1", "V2", "A1", "A2"), blockedCross.map { it.id })
+
+        // Attempt to move V2 down across boundary into audio section -> blocked!
+        val blockedDown = TimelineEngine.moveTrackLayer(blockedCross, "V2", moveUp = false)
+        assertEquals(listOf("V1", "V2", "A1", "A2"), blockedDown.map { it.id })
+
+        // Move A2 up within audio section -> allowed!
+        val movedAudio = TimelineEngine.moveTrackLayer(blockedDown, "A2", moveUp = true)
+        assertEquals(listOf("V1", "V2", "A2", "A1"), movedAudio.map { it.id })
+    }
+
+    @Test
+    fun `effect keyframes clamp to active range, evaluate raw UI values, and extend with stretched clip`() {
+        val eff = ClipEffect(
+            id = "fx1",
+            type = EffectType.GLOW,
+            enabled = true,
+            intensity = 0.25f,
+            secondaryParam = 0.4f,
+            tertiaryParam = 0.3f,
+            rangeStartMs = 0L,
+            rangeEndMs = 2000L
+        )
+        // Toggle keyframe at 0ms and 2000ms
+        val withKf0 = TransformMath.upsertEffectKeyframe(eff, localMs = 0L, intensity = 0.2f, secondaryParam = 0.4f, tertiaryParam = 0.3f)
+        val withKfEnd = TransformMath.upsertEffectKeyframe(withKf0, localMs = 2000L, intensity = 0.9f, secondaryParam = 0.8f, tertiaryParam = 0.6f)
+        assertEquals(2, withKfEnd.keyframes.size)
+
+        // Raw evaluation even when disabled still interpolates sliders for editing
+        val disabledFx = withKfEnd.copy(enabled = false)
+        val (raw1, raw2, raw3) = TransformMath.evaluateEffectParamsRaw(disabledFx, localMs = 1000L)
+        assertEquals(0.55f, raw1, 0.02f)
+        assertEquals(0.6f, raw2, 0.02f)
+        assertEquals(0.45f, raw3, 0.02f)
+
+        // Active evaluation returns 0 when disabled
+        val (active1, _, _) = TransformMath.evaluateEffectParams(disabledFx, localMs = 1000L)
+        assertEquals(0f, active1, 0.001f)
+
+        // Stretching image clip extends matching full-clip effect rangeEndMs automatically
+        val img = sampleClip("img_fx", "V1", MediaType.IMAGE, startMs = 0L, durationMs = 2000L, effects = listOf(withKfEnd))
+        val stretched = TimelineEngine.trimClipNonOverlapping(listOf(img), img.id, 0L, 3000L).first()
+        assertEquals(5000L, stretched.durationMs)
+        assertEquals(5000L, stretched.effects.first().rangeEndMs)
+    }
+
+    @Test
+    fun `visible bitmap scissor rect crops oversized clips to viewport and culls completely offscreen quads`() {
+        val scissorCentered = com.example.engine.MediaPipeline.computeVisibleScissorBounds(
+            bmpW = 1000,
+            bmpH = 1000,
+            transform = ClipTransform(offsetX = 0f, offsetY = 0f, scale = 2.0f, rotationDeg = 0f),
+            canvasW = 500,
+            canvasH = 500,
+            padPx = 0
+        )
+        assertNotNull(scissorCentered)
+        // At 2x scale (fitScale = 0.5, totalScale = 1.0), 1000px image displays [250..750] region inside 500px viewport
+        assertEquals(250, scissorCentered!!.left)
+        assertEquals(751, scissorCentered.right)
+        assertEquals(501, scissorCentered.width)
+        assertEquals(501, scissorCentered.height)
+
+        val offscreenScissor = com.example.engine.MediaPipeline.computeVisibleScissorBounds(
+            bmpW = 1000,
+            bmpH = 1000,
+            transform = ClipTransform(offsetX = 5.0f, offsetY = 0f, scale = 1.0f, rotationDeg = 0f),
+            canvasW = 500,
+            canvasH = 500,
+            padPx = 0
+        )
+        assertNull("Completely offscreen clip should cull to null scissor rect", offscreenScissor)
+    }
+
+    @Test
+    fun `yuv420PlanesToArgb converts planar, truncated semi-planar, and downscaled cropped frames accurately`() {
+        val w = 16
+        val h = 16
+        // Checker of primary colors + white across 2x2 macroblocks (Android Color.rgb packed ARGB ints)
+        val srcArgb = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            when {
+                y < 8 && x < 8 -> (0xFF shl 24) or (255 shl 16) // Red
+                y < 8 && x >= 8 -> (0xFF shl 24) or (255 shl 8) // Green
+                y >= 8 && x < 8 -> (0xFF shl 24) or 255        // Blue
+                else -> (0xFF shl 24) or (255 shl 16) or (255 shl 8) or 255 // White
+            }
+        }
+
+        // 1. Planar I420 round-trip
+        val planarBuf = java.nio.ByteBuffer.allocate(w * h * 3 / 2)
+        com.example.engine.MediaPipeline.argbToYuv420(srcArgb, w, h, w, h, semiPlanar = false, outBuffer = planarBuf)
+        val allPlanar = planarBuf.array()
+        val ySize = w * h
+        val cSize = (w / 2) * (h / 2)
+        val outPlanar = IntArray(w * h)
+        assertTrue(
+            com.example.engine.MediaPipeline.yuv420PlanesToArgb(
+                yData = allPlanar.copyOfRange(0, ySize),
+                uData = allPlanar.copyOfRange(ySize, ySize + cSize),
+                vData = allPlanar.copyOfRange(ySize + cSize, ySize + 2 * cSize),
+                srcWidth = w,
+                srcHeight = h,
+                yRowStride = w,
+                yPixelStride = 1,
+                uRowStride = w / 2,
+                vRowStride = w / 2,
+                uvPixelStride = 1,
+                outArgb = outPlanar
+            )
+        )
+        // Top-left (2,2) -> Red; Bottom-right (12,12) -> White
+        val redPx = outPlanar[2 * w + 2]
+        assertTrue(((redPx ushr 16) and 0xFF) >= 245)
+        assertTrue(((redPx ushr 8) and 0xFF) <= 10)
+        assertTrue((redPx and 0xFF) <= 10)
+        val whitePx = outPlanar[12 * w + 12]
+        assertEquals(255, (whitePx ushr 16) and 0xFF)
+        assertEquals(255, (whitePx ushr 8) and 0xFF)
+        assertEquals(255, whitePx and 0xFF)
+
+        // 2. Semi-planar NV12 with Android-style exact last-pixel remaining size (1 byte shorter than chromaH * rowStride for V)
+        val semiBuf = java.nio.ByteBuffer.allocate(w * h * 3 / 2)
+        com.example.engine.MediaPipeline.argbToYuv420(srcArgb, w, h, w, h, semiPlanar = true, outBuffer = semiBuf)
+        val allSemi = semiBuf.array()
+        val uvPlane = allSemi.copyOfRange(ySize, ySize + w * (h / 2))
+        // V plane in Android ImageReader starts at index 1 of interleaved UV buffer and ends on last V byte (length = uvPlane.size - 1)
+        val vTruncatedPlane = uvPlane.copyOfRange(1, uvPlane.size)
+        val outSemi = IntArray(w * h)
+        assertTrue(
+            com.example.engine.MediaPipeline.yuv420PlanesToArgb(
+                yData = allSemi.copyOfRange(0, ySize),
+                uData = uvPlane,
+                vData = vTruncatedPlane,
+                srcWidth = w,
+                srcHeight = h,
+                yRowStride = w,
+                yPixelStride = 1,
+                uRowStride = w,
+                vRowStride = w,
+                uvPixelStride = 2,
+                outArgb = outSemi
+            )
+        )
+        val bluePx = outSemi[12 * w + 2]
+        assertTrue(((bluePx ushr 16) and 0xFF) <= 10)
+        assertTrue(((bluePx ushr 8) and 0xFF) <= 10)
+        assertTrue((bluePx and 0xFF) >= 245)
+
+        // 3. Cropped & directly downscaled (8x8 from central region)
+        val outScaled = IntArray(8 * 8)
+        assertTrue(
+            com.example.engine.MediaPipeline.yuv420PlanesToArgb(
+                yData = allSemi.copyOfRange(0, ySize),
+                uData = uvPlane,
+                vData = vTruncatedPlane,
+                srcWidth = w,
+                srcHeight = h,
+                yRowStride = w,
+                yPixelStride = 1,
+                uRowStride = w,
+                vRowStride = w,
+                uvPixelStride = 2,
+                outArgb = outScaled,
+                targetWidth = 8,
+                targetHeight = 8,
+                cropLeft = 8,
+                cropTop = 8,
+                cropRight = 16,
+                cropBottom = 16
+            )
+        )
+        // Entire bottom-right 8x8 quadrant is white
+        assertTrue(outScaled.all { px ->
+            ((px ushr 16) and 0xFF) >= 250 && ((px ushr 8) and 0xFF) >= 250 && (px and 0xFF) >= 250
+        })
+    }
 }
+

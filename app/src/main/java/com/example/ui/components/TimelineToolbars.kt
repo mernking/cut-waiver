@@ -20,7 +20,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Check
@@ -335,11 +334,7 @@ fun EffectsInspectorPanel(
         // Keyframe + Clip Range Slider Controls for Active Effect
         if (activeEffect != null) {
             val hasKfHere = TransformMath.hasEffectKeyframeNear(activeEffect, clipLocalMs)
-            val evalIntensity = if (activeEffect.keyframes.isNotEmpty()) {
-                TransformMath.evaluateEffectIntensity(activeEffect, clipLocalMs)
-            } else {
-                activeEffect.intensity
-            }
+            val evalIntensity = TransformMath.evaluateEffectParamsRaw(activeEffect, clipLocalMs).first
             val maxDurF = clip.durationMs.coerceAtLeast(400L).toFloat()
 
             // Row 1: Keyframe Navigation (< ◆  |  ◆ Key  |  ◆ >) + Intensity Slider
@@ -537,12 +532,6 @@ fun ContextualBottomToolbar(
                 testTag = "toolbar_default_caption"
             )
             ToolbarPill(
-                icon = Icons.Rounded.AudioFile,
-                label = "Audio",
-                onClick = onImportAudioClick,
-                testTag = "toolbar_default_audio"
-            )
-            ToolbarPill(
                 icon = Icons.Rounded.SelectAll,
                 label = if (isMultiSelectMode) "Multi On" else "Multi",
                 highlighted = isMultiSelectMode,
@@ -661,14 +650,6 @@ fun ContextualBottomToolbar(
                         onClick = onOpenMasteringClick,
                         testTag = "toolbar_audio_sound"
                     )
-                    if (primary.uriString.isNotBlank()) {
-                        ToolbarPill(
-                            icon = Icons.Rounded.AutoAwesome,
-                            label = "Transcribe",
-                            onClick = { onTranscribeClipClick(primary.id) },
-                            testTag = "toolbar_transcribe_clip"
-                        )
-                    }
                 }
 
                 MediaType.TEXT, MediaType.CAPTION -> {

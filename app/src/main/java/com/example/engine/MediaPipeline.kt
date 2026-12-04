@@ -12,8 +12,10 @@ import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.ImageFormat
 import android.graphics.PixelFormat
 import android.media.ImageReader
 import android.media.MediaCodec
@@ -33,6 +35,7 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.LruCache
 import androidx.annotation.OptIn
+import androidx.core.graphics.withClip
 import androidx.core.graphics.withSave
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -148,7 +151,7 @@ object MediaPipeline {
     }
 
     /**
-     * Hardware-accelerated sequential video frame decoder pool (Extractor + MediaCodec -> ImageReader RGBA).
+     * Hardware-accelerated sequential video frame decoder pool (Extractor + MediaCodec -> ImageReader YUV_420_888).
      * Avoids full-GOP software re-seeks on forward playback by stepping frames directly from the active decoder.
      */
     private class FastSequentialVideoDecoder(private val path: String) {
@@ -157,13 +160,13 @@ object MediaPipeline {
         private var imageReader: ImageReader? = null
         private var outW = 0
         private var outH = 0
+        private var rotationDeg = 0
         private var lastDecodedUs = Long.MIN_VALUE
         private var eosReached = false
-        private val lock = Any()
 
         @Synchronized
         fun decodeFrameAt(targetUs: Long, reqW: Int, reqH: Int): Bitmap? {
-            if (!ensureInit(reqW, reqH)) return null
+            if (!ensureInit()) return null
             val ext = extractor ?: return null
             val dec = codec ?: return null
             val reader = imageReader ?: return null
@@ -203,22 +206,30 @@ object MediaPipeline {
                 val outIdx = dec.dequeueOutputBuffer(info, 6_000L)
                 if (outIdx >= 0) {
                     val ptsUs = info.presentationTimeUs
-                    val isDesired = ptsUs >= targetUs - 20_000L || ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0)
+                    val isEos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                    val isDesired = ptsUs >= targetUs - 20_000L || (isEos && info.size > 0)
                     dec.releaseOutputBuffer(outIdx, isDesired)
                     if (isDesired) {
-                        val img = runCatching { reader.acquireLatestImage() }.getOrNull()
+                        var img = runCatching { reader.acquireLatestImage() }.getOrNull()
+                        if (img == null) {
+                            var waitTry = 0
+                            while (img == null && waitTry++ < 3) {
+                                runCatching { Thread.sleep(1L) }
+                                img = runCatching { reader.acquireLatestImage() }.getOrNull()
+                            }
+                        }
                         if (img != null) {
                             latestBmp?.recycle()
-                            latestBmp = imageToScaledBitmap(img, reqW, reqH)
+                            latestBmp = imageToScaledBitmap(img, reqW, reqH, rotationDeg)
                             img.close()
                         }
                         lastDecodedUs = ptsUs
-                        if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                        if (isEos) {
                             eosReached = true
                         }
                         if (latestBmp != null) return latestBmp
                     }
-                    if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                    if (isEos) {
                         eosReached = true
                         break
                     }
@@ -229,7 +240,7 @@ object MediaPipeline {
             return latestBmp
         }
 
-        private fun ensureInit(reqW: Int, reqH: Int): Boolean {
+        private fun ensureInit(): Boolean {
             if (codec != null && imageReader != null) return true
             return runCatching {
                 val ext = MediaExtractor().apply { setDataSource(path) }
@@ -249,9 +260,13 @@ object MediaPipeline {
                 ext.selectTrack(vIdx)
                 val srcW = vFmt.getInteger(MediaFormat.KEY_WIDTH).coerceAtLeast(16)
                 val srcH = vFmt.getInteger(MediaFormat.KEY_HEIGHT).coerceAtLeast(16)
+                rotationDeg = if (vFmt.containsKey(MediaFormat.KEY_ROTATION)) {
+                    vFmt.getInteger(MediaFormat.KEY_ROTATION)
+                } else 0
                 outW = srcW
                 outH = srcH
-                val reader = ImageReader.newInstance(srcW, srcH, PixelFormat.RGBA_8888, 2)
+                // MediaCodec video decoders produce 0x23 (YUV_420_888) buffers onto ImageReader surfaces
+                val reader = ImageReader.newInstance(srcW, srcH, ImageFormat.YUV_420_888, 2)
                 val mime = vFmt.getString(MediaFormat.KEY_MIME) ?: "video/avc"
                 val dec = MediaCodec.createDecoderByType(mime)
                 dec.configure(vFmt, reader.surface, null, 0)
@@ -264,31 +279,6 @@ object MediaPipeline {
                 close()
                 false
             }
-        }
-
-        private fun imageToScaledBitmap(image: android.media.Image, reqW: Int, reqH: Int): Bitmap? {
-            val plane = image.planes.firstOrNull() ?: return null
-            val w = image.width
-            val h = image.height
-            val pxStride = plane.pixelStride.coerceAtLeast(4)
-            val rowStride = plane.rowStride
-            val rowPadPx = ((rowStride - pxStride * w) / pxStride).coerceAtLeast(0)
-            val full = Bitmap.createBitmap(w + rowPadPx, h, Bitmap.Config.ARGB_8888)
-            plane.buffer.rewind()
-            full.copyPixelsFromBuffer(plane.buffer)
-            val cropped = if (rowPadPx > 0) {
-                Bitmap.createBitmap(full, 0, 0, w, h).also { full.recycle() }
-            } else full
-
-            if (cropped.width > reqW * 1.35f || cropped.height > reqH * 1.35f) {
-                val scale = minOf(reqW.toFloat() / cropped.width, reqH.toFloat() / cropped.height)
-                val sw = (cropped.width * scale).toInt().coerceAtLeast(1)
-                val sh = (cropped.height * scale).toInt().coerceAtLeast(1)
-                return Bitmap.createScaledBitmap(cropped, sw, sh, true).also {
-                    if (it !== cropped) cropped.recycle()
-                }
-            }
-            return cropped
         }
 
         @Synchronized
@@ -706,12 +696,14 @@ object MediaPipeline {
 
             val srcW = vFmt.getInteger(MediaFormat.KEY_WIDTH).coerceAtLeast(16)
             val srcH = vFmt.getInteger(MediaFormat.KEY_HEIGHT).coerceAtLeast(16)
+            val rotationDeg = if (vFmt.containsKey(MediaFormat.KEY_ROTATION)) vFmt.getInteger(MediaFormat.KEY_ROTATION) else 0
             val fps = if (vFmt.containsKey(MediaFormat.KEY_FRAME_RATE)) vFmt.getInteger(MediaFormat.KEY_FRAME_RATE).coerceIn(15, 60) else 30
             val scale = if (maxLongEdge > 0 && maxOf(srcW, srcH) > maxLongEdge) {
                 maxLongEdge.toFloat() / maxOf(srcW, srcH).toFloat()
             } else 1f
-            val dstW = (((srcW * scale).toInt() + 8) / 16 * 16).coerceAtLeast(64)
-            val dstH = (((srcH * scale).toInt() + 8) / 16 * 16).coerceAtLeast(64)
+            // Round to even macroblock dimensions preserving exact source aspect ratio & rotation
+            val dstW = (((srcW * scale).toInt() + 1) and 1.inv()).coerceAtLeast(32)
+            val dstH = (((srcH * scale).toInt() + 1) and 1.inv()).coerceAtLeast(32)
 
             encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
             val colorFmt = pickAvcEncoderAndColorFormat(encoder!!)
@@ -720,6 +712,9 @@ object MediaPipeline {
                 setInteger(MediaFormat.KEY_BIT_RATE, (dstW * dstH * 5).coerceIn(2_000_000, 14_000_000))
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1) // 1s keyframe interval for snappy edit scrubbing
+                if (rotationDeg != 0) {
+                    setInteger(MediaFormat.KEY_ROTATION, rotationDeg)
+                }
             }
             encoder!!.configure(encFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             encoder!!.start()
@@ -728,7 +723,7 @@ object MediaPipeline {
             val stride = inputFmt?.takeIf { it.containsKey(MediaFormat.KEY_STRIDE) }?.getInteger(MediaFormat.KEY_STRIDE)?.coerceAtLeast(dstW) ?: dstW
             val sliceH = inputFmt?.takeIf { it.containsKey(MediaFormat.KEY_SLICE_HEIGHT) }?.getInteger(MediaFormat.KEY_SLICE_HEIGHT)?.coerceAtLeast(dstH) ?: dstH
 
-            imageReader = ImageReader.newInstance(srcW, srcH, PixelFormat.RGBA_8888, 2)
+            imageReader = ImageReader.newInstance(srcW, srcH, ImageFormat.YUV_420_888, 2)
             decoder = MediaCodec.createDecoderByType(vFmt.getString(MediaFormat.KEY_MIME) ?: MediaFormat.MIMETYPE_VIDEO_AVC)
             decoder!!.configure(vFmt, imageReader!!.surface, null, 0)
             decoder!!.start()
@@ -774,31 +769,33 @@ object MediaPipeline {
                     if (outIdx >= 0) {
                         val ptsUs = decInfo.presentationTimeUs
                         val eos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
-                        decoder!!.releaseOutputBuffer(outIdx, !eos || decInfo.size > 0)
-                        val img = runCatching { imageReader!!.acquireLatestImage() }.getOrNull()
+                        val shouldRender = !eos || decInfo.size > 0
+                        decoder!!.releaseOutputBuffer(outIdx, shouldRender)
+                        var img = if (shouldRender) runCatching { imageReader!!.acquireLatestImage() }.getOrNull() else null
+                        if (shouldRender && img == null) {
+                            var waitTry = 0
+                            while (img == null && waitTry++ < 3) {
+                                runCatching { Thread.sleep(1L) }
+                                img = runCatching { imageReader!!.acquireLatestImage() }.getOrNull()
+                            }
+                        }
                         if (img != null) {
-                            val pl = img.planes[0]
-                            val pad = ((pl.rowStride - pl.pixelStride * img.width) / pl.pixelStride).coerceAtLeast(0)
-                            val rawBmp = Bitmap.createBitmap(img.width + pad, img.height, Bitmap.Config.ARGB_8888)
-                            pl.buffer.rewind()
-                            rawBmp.copyPixelsFromBuffer(pl.buffer)
-                            img.close()
-                            val cleanBmp = if (pad > 0) Bitmap.createBitmap(rawBmp, 0, 0, srcW, srcH).also { rawBmp.recycle() } else rawBmp
-                            val scaled = if (srcW != dstW || srcH != dstH) {
-                                Bitmap.createScaledBitmap(cleanBmp, dstW, dstH, true).also { if (it !== cleanBmp) cleanBmp.recycle() }
-                            } else cleanBmp
-                            scaled.getPixels(argb, 0, dstW, 0, 0, dstW, dstH)
-                            scaled.recycle()
+                            val converted = runCatching {
+                                imageToArgbArray(img!!, argb, dstW, dstH)
+                            }.getOrDefault(false)
+                            img!!.close()
 
-                            val encInIdx = encoder!!.dequeueInputBuffer(10_000L)
-                            if (encInIdx >= 0) {
-                                val queued = if (colorFmt == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible) {
-                                    writeFlexibleImageToCodec(encoder!!, encInIdx, argb, dstW, dstH)
-                                } else {
-                                    val eb = encoder!!.getInputBuffer(encInIdx)
-                                    if (eb != null) argbToYuv420(argb, dstW, dstH, stride, sliceH, colorFmt == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar, eb) else 0
+                            if (converted) {
+                                val encInIdx = encoder!!.dequeueInputBuffer(10_000L)
+                                if (encInIdx >= 0) {
+                                    val queued = if (colorFmt == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible) {
+                                        writeFlexibleImageToCodec(encoder!!, encInIdx, argb, dstW, dstH)
+                                    } else {
+                                        val eb = encoder!!.getInputBuffer(encInIdx)
+                                        if (eb != null) argbToYuv420(argb, dstW, dstH, stride, sliceH, colorFmt == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar, eb) else 0
+                                    }
+                                    if (queued > 0) encoder!!.queueInputBuffer(encInIdx, 0, queued, ptsUs, 0)
                                 }
-                                if (queued > 0) encoder!!.queueInputBuffer(encInIdx, 0, queued, ptsUs, 0)
                             }
                         }
                         if (eos) {
@@ -1256,6 +1253,84 @@ object MediaPipeline {
         }
     }
 
+    data class VisibleScissorBounds(
+        val left: Int,
+        val top: Int,
+        val right: Int,
+        val bottom: Int
+    ) {
+        val width: Int get() = right - left
+        val height: Int get() = bottom - top
+    }
+
+    /**
+     * Computes conservative visible bounding rectangle in clip bitmap pixels inside the project viewport
+     * [0..canvasW, 0..canvasH], or null if the transformed clip falls completely outside the viewport.
+     */
+    internal fun computeVisibleScissorBounds(
+        bmpW: Int,
+        bmpH: Int,
+        transform: ClipTransform,
+        canvasW: Int,
+        canvasH: Int,
+        padPx: Int = 12
+    ): VisibleScissorBounds? {
+        if (bmpW <= 0 || bmpH <= 0 || canvasW <= 0 || canvasH <= 0) return null
+        val fitScale = minOf(canvasW.toFloat() / bmpW, canvasH.toFloat() / bmpH)
+        val totalScale = (fitScale * transform.scale).coerceAtLeast(0.001f)
+        val cx = canvasW * (0.5f + transform.offsetX)
+        val cy = canvasH * (0.5f + transform.offsetY)
+        val rad = Math.toRadians(transform.rotationDeg.toDouble())
+        val cosA = cos(rad).toFloat()
+        val sinA = sin(rad).toFloat()
+
+        // Quick rotated AABB check against viewport [0..canvasW, 0..canvasH]
+        val hw = (bmpW * totalScale) * 0.5f
+        val hh = (bmpH * totalScale) * 0.5f
+        val aabbHalfW = hw * abs(cosA) + hh * abs(sinA)
+        val aabbHalfH = hw * abs(sinA) + hh * abs(cosA)
+        if (cx + aabbHalfW < 0f || cx - aabbHalfW > canvasW || cy + aabbHalfH < 0f || cy - aabbHalfH > canvasH) {
+            return null
+        }
+
+        // Map the 4 viewport corners back into local bitmap pixel space (with inverse rotation & scale)
+        var minX = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        val cornersX = floatArrayOf(0f, canvasW.toFloat(), 0f, canvasW.toFloat())
+        val cornersY = floatArrayOf(0f, 0f, canvasH.toFloat(), canvasH.toFloat())
+        for (i in 0..3) {
+            val dx = cornersX[i] - cx
+            val dy = cornersY[i] - cy
+            val rx = dx * cosA + dy * sinA
+            val ry = -dx * sinA + dy * cosA
+            val bx = rx / totalScale + bmpW * 0.5f
+            val by = ry / totalScale + bmpH * 0.5f
+            if (bx < minX) minX = bx
+            if (bx > maxX) maxX = bx
+            if (by < minY) minY = by
+            if (by > maxY) maxY = by
+        }
+        val left = (minX.toInt() - padPx).coerceIn(0, bmpW - 1)
+        val top = (minY.toInt() - padPx).coerceIn(0, bmpH - 1)
+        val right = (maxX.toInt() + padPx + 1).coerceIn(left + 1, bmpW)
+        val bottom = (maxY.toInt() + padPx + 1).coerceIn(top + 1, bmpH)
+        return VisibleScissorBounds(left, top, right, bottom)
+    }
+
+    internal fun computeVisibleBitmapScissorRect(
+        bmpW: Int,
+        bmpH: Int,
+        transform: ClipTransform,
+        canvasW: Int,
+        canvasH: Int,
+        padPx: Int = 12
+    ): Rect? {
+        val bounds = computeVisibleScissorBounds(bmpW, bmpH, transform, canvasW, canvasH, padPx) ?: return null
+        return Rect(bounds.left, bounds.top, bounds.right, bounds.bottom)
+    }
+
     private fun drawClipOntoCanvas(
         context: Context,
         canvas: Canvas,
@@ -1273,6 +1348,14 @@ object MediaPipeline {
         if (evaluatedTransform.opacity <= 0.01f) return false
 
         val srcBmp = loadClipFrameCached(clip, sourceLocalMs, clipLocalTimelineMs, outW, outH, proxyEnabled) ?: return false
+        val scissorRect = computeVisibleBitmapScissorRect(
+            bmpW = srcBmp.width,
+            bmpH = srcBmp.height,
+            transform = evaluatedTransform,
+            canvasW = outW,
+            canvasH = outH
+        ) ?: return false
+
         var workingBmp: Bitmap = srcBmp
         var allocatedEffectBmp: Bitmap? = null
 
@@ -1326,7 +1409,8 @@ object MediaPipeline {
                 fxPasses = gpuFxPasses,
                 chromaKeyHex = clip.chromaKeyColorHex,
                 isolateMatte = isolateMatte,
-                cutoutMatte = cutoutMatte
+                cutoutMatte = cutoutMatte,
+                scissorRect = scissorRect
             )
         } else null
 
@@ -1441,7 +1525,7 @@ object MediaPipeline {
         val cx = canvasW * (0.5f + transform.offsetX)
         val cy = canvasH * (0.5f + transform.offsetY)
 
-        canvas.withSave {
+        canvas.withClip(0f, 0f, canvasW.toFloat(), canvasH.toFloat()) {
             translate(cx, cy)
             rotate(transform.rotationDeg)
             scale(fitScale * transform.scale, fitScale * transform.scale)
@@ -2051,6 +2135,206 @@ object MediaPipeline {
         return totalSize
     }
 
+    private fun planeBufferToByteArray(buffer: ByteBuffer): ByteArray {
+        val dup = buffer.duplicate()
+        dup.rewind()
+        val bytes = ByteArray(dup.remaining())
+        dup.get(bytes)
+        return bytes
+    }
+
+    /**
+     * Converts BT.601 studio-range YUV_420_888 planes (planar I420 or semi-planar NV12/NV21)
+     * directly into packed ARGB_8888 pixels with crop and direct target scaling.
+     */
+    internal fun yuv420PlanesToArgb(
+        yData: ByteArray,
+        uData: ByteArray,
+        vData: ByteArray,
+        srcWidth: Int,
+        srcHeight: Int,
+        yRowStride: Int,
+        yPixelStride: Int,
+        uRowStride: Int,
+        vRowStride: Int,
+        uvPixelStride: Int,
+        outArgb: IntArray,
+        targetWidth: Int = srcWidth,
+        targetHeight: Int = srcHeight,
+        cropLeft: Int = 0,
+        cropTop: Int = 0,
+        cropRight: Int = srcWidth,
+        cropBottom: Int = srcHeight,
+        vPixelStride: Int = uvPixelStride
+    ): Boolean {
+        if (srcWidth <= 0 || srcHeight <= 0 || targetWidth <= 0 || targetHeight <= 0) return false
+        if (outArgb.size < targetWidth * targetHeight) return false
+
+        val cL = cropLeft.coerceIn(0, srcWidth - 1)
+        val cT = cropTop.coerceIn(0, srcHeight - 1)
+        val cR = cropRight.coerceIn(cL + 1, srcWidth)
+        val cB = cropBottom.coerceIn(cT + 1, srcHeight)
+        val cropW = cR - cL
+        val cropH = cB - cT
+
+        val safeYStride = yRowStride.coerceAtLeast(srcWidth)
+        val safeYPxStride = yPixelStride.coerceAtLeast(1)
+        val safeUStride = uRowStride.coerceAtLeast(1)
+        val safeVStride = vRowStride.coerceAtLeast(1)
+        val safeUPxStride = uvPixelStride.coerceAtLeast(1)
+        val safeVPxStride = vPixelStride.coerceAtLeast(1)
+
+        val sameHeight = targetHeight == cropH
+        val sameWidth = targetWidth == cropW
+        val twoTargetW = 2L * targetWidth
+        val twoTargetH = 2L * targetHeight
+
+        for (dy in 0 until targetHeight) {
+            val sy = if (sameHeight) {
+                cT + dy
+            } else {
+                (cT + (((dy.toLong() * 2L + 1L) * cropH) / twoTargetH).toInt()).coerceIn(cT, cB - 1)
+            }
+            val yRowBase = sy * safeYStride
+            val cy = sy shr 1
+            val uRowBase = cy * safeUStride
+            val vRowBase = cy * safeVStride
+            val outRowBase = dy * targetWidth
+
+            for (dx in 0 until targetWidth) {
+                val sx = if (sameWidth) {
+                    cL + dx
+                } else {
+                    (cL + (((dx.toLong() * 2L + 1L) * cropW) / twoTargetW).toInt()).coerceIn(cL, cR - 1)
+                }
+                val yIdx = yRowBase + sx * safeYPxStride
+                val cx = sx shr 1
+                val uIdx = uRowBase + cx * safeUPxStride
+                val vIdx = vRowBase + cx * safeVPxStride
+
+                val yVal = if (yIdx in yData.indices) (yData[yIdx].toInt() and 0xFF) else 16
+                val uVal = if (uIdx in uData.indices) (uData[uIdx].toInt() and 0xFF) else 128
+                val vVal = if (vIdx in vData.indices) (vData[vIdx].toInt() and 0xFF) else 128
+
+                val yScaled = 298 * (yVal - 16)
+                val d = uVal - 128
+                val e = vVal - 128
+                val r = ((yScaled + 409 * e + 128) shr 8).coerceIn(0, 255)
+                val g = ((yScaled - 100 * d - 208 * e + 128) shr 8).coerceIn(0, 255)
+                val b = ((yScaled + 516 * d + 128) shr 8).coerceIn(0, 255)
+
+                outArgb[outRowBase + dx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            }
+        }
+        return true
+    }
+
+    private fun imageToArgbArray(
+        image: android.media.Image,
+        outArgb: IntArray,
+        targetWidth: Int,
+        targetHeight: Int
+    ): Boolean {
+        val w = image.width
+        val h = image.height
+        if (w <= 0 || h <= 0 || targetWidth <= 0 || targetHeight <= 0 || outArgb.size < targetWidth * targetHeight) {
+            return false
+        }
+        val crop = runCatching { image.cropRect }.getOrNull()
+        val cL = crop?.left?.coerceIn(0, w - 1) ?: 0
+        val cT = crop?.top?.coerceIn(0, h - 1) ?: 0
+        val cR = crop?.right?.takeIf { it > cL }?.coerceAtMost(w) ?: w
+        val cB = crop?.bottom?.takeIf { it > cT }?.coerceAtMost(h) ?: h
+
+        if (image.format == ImageFormat.YUV_420_888 && image.planes.size >= 3) {
+            val yPlane = image.planes[0]
+            val uPlane = image.planes[1]
+            val vPlane = image.planes[2]
+            return yuv420PlanesToArgb(
+                yData = planeBufferToByteArray(yPlane.buffer),
+                uData = planeBufferToByteArray(uPlane.buffer),
+                vData = planeBufferToByteArray(vPlane.buffer),
+                srcWidth = w,
+                srcHeight = h,
+                yRowStride = yPlane.rowStride,
+                yPixelStride = yPlane.pixelStride.coerceAtLeast(1),
+                uRowStride = uPlane.rowStride,
+                vRowStride = vPlane.rowStride,
+                uvPixelStride = uPlane.pixelStride.coerceAtLeast(1),
+                outArgb = outArgb,
+                targetWidth = targetWidth,
+                targetHeight = targetHeight,
+                cropLeft = cL,
+                cropTop = cT,
+                cropRight = cR,
+                cropBottom = cB,
+                vPixelStride = vPlane.pixelStride.coerceAtLeast(1)
+            )
+        }
+
+        if (image.format == PixelFormat.RGBA_8888 && image.planes.isNotEmpty()) {
+            val plane = image.planes[0]
+            val pxStride = plane.pixelStride.coerceAtLeast(4)
+            val rowStride = plane.rowStride
+            val rgbaData = planeBufferToByteArray(plane.buffer)
+            val cropW = (cR - cL).coerceAtLeast(1)
+            val cropH = (cB - cT).coerceAtLeast(1)
+            val twoTargetW = 2L * targetWidth
+            val twoTargetH = 2L * targetHeight
+            for (dy in 0 until targetHeight) {
+                val sy = if (targetHeight == cropH) cT + dy else (cT + (((dy.toLong() * 2L + 1L) * cropH) / twoTargetH).toInt()).coerceIn(cT, cB - 1)
+                val rowBase = sy * rowStride
+                val outRow = dy * targetWidth
+                for (dx in 0 until targetWidth) {
+                    val sx = if (targetWidth == cropW) cL + dx else (cL + (((dx.toLong() * 2L + 1L) * cropW) / twoTargetW).toInt()).coerceIn(cL, cR - 1)
+                    val idx = rowBase + sx * pxStride
+                    if (idx + 3 < rgbaData.size) {
+                        val r = rgbaData[idx].toInt() and 0xFF
+                        val g = rgbaData[idx + 1].toInt() and 0xFF
+                        val b = rgbaData[idx + 2].toInt() and 0xFF
+                        val a = rgbaData[idx + 3].toInt() and 0xFF
+                        outArgb[outRow + dx] = (a shl 24) or (r shl 16) or (g shl 8) or b
+                    }
+                }
+            }
+            return true
+        }
+
+        return false
+    }
+
+    private fun imageToScaledBitmap(
+        image: android.media.Image,
+        reqW: Int,
+        reqH: Int,
+        rotationDeg: Int = 0
+    ): Bitmap? {
+        val w = image.width
+        val h = image.height
+        if (w <= 0 || h <= 0) return null
+        val crop = runCatching { image.cropRect }.getOrNull()
+        val cropW = crop?.width()?.takeIf { it > 0 && it <= w } ?: w
+        val cropH = crop?.height()?.takeIf { it > 0 && it <= h } ?: h
+        val rotated90 = (rotationDeg % 180) != 0
+        val effReqW = (if (rotated90) reqH else reqW).coerceAtLeast(16)
+        val effReqH = (if (rotated90) reqW else reqH).coerceAtLeast(16)
+        val (dstW, dstH) = if (cropW > effReqW * 1.35f || cropH > effReqH * 1.35f) {
+            val scale = minOf(effReqW.toFloat() / cropW, effReqH.toFloat() / cropH)
+            (cropW * scale).toInt().coerceAtLeast(1) to (cropH * scale).toInt().coerceAtLeast(1)
+        } else {
+            cropW to cropH
+        }
+        val argb = IntArray(dstW * dstH)
+        if (!imageToArgbArray(image, argb, dstW, dstH)) return null
+        val base = Bitmap.createBitmap(argb, dstW, dstH, Bitmap.Config.ARGB_8888)
+        val normRot = ((rotationDeg % 360) + 360) % 360
+        if (normRot == 0) return base
+        val matrix = Matrix().apply { postRotate(normRot.toFloat()) }
+        return Bitmap.createBitmap(base, 0, 0, base.width, base.height, matrix, true).also {
+            if (it !== base) base.recycle()
+        }
+    }
+
     private fun pickAvcEncoderAndColorFormat(codec: MediaCodec): Int {
         val supported = runCatching {
             codec.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).colorFormats.toSet()
@@ -2353,6 +2637,28 @@ object MediaPipeline {
         )
     }
 
+    private fun fileHasAudioTrack(path: String): Boolean {
+        val ext = MediaExtractor()
+        return runCatching {
+            ext.setDataSource(path)
+            for (i in 0 until ext.trackCount) {
+                val m = ext.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: continue
+                if (m.startsWith("audio/")) return@runCatching true
+            }
+            false
+        }.getOrDefault(false).also { runCatching { ext.release() } }
+    }
+
+    private fun uriExistsOnDiskOrResolver(context: Context, uriStr: String): Boolean {
+        if (uriStr.isBlank()) return false
+        val uri = Uri.parse(uriStr)
+        val path = uri.path
+        if (!path.isNullOrBlank() && File(path).exists()) return File(path).length() > 0L
+        return runCatching {
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+        }.getOrDefault(false)
+    }
+
     @OptIn(UnstableApi::class)
     fun startRealExport(
         context: Context,
@@ -2367,8 +2673,10 @@ object MediaPipeline {
         val safeName = project.name.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "CutWaiver_Export" }
         val outFile = File(outDir, "${safeName}_${System.currentTimeMillis() % 10000}.${settings.format.extension}")
 
-        val exportW = if (settings.resolutionPreset == ResolutionPreset.TIMELINE) project.width else settings.effectiveWidth
-        val exportH = if (settings.resolutionPreset == ResolutionPreset.TIMELINE) project.height else settings.effectiveHeight
+        val rawW = if (settings.resolutionPreset == ResolutionPreset.TIMELINE) project.width else settings.effectiveWidth
+        val rawH = if (settings.resolutionPreset == ResolutionPreset.TIMELINE) project.height else settings.effectiveHeight
+        val exportW = (rawW.coerceAtLeast(16) and 1.inv()).coerceAtLeast(16)
+        val exportH = (rawH.coerceAtLeast(16) and 1.inv()).coerceAtLeast(16)
 
         val trackMap = project.tracks.associateBy { it.id }
         val anyTrackSolo = project.tracks.any { it.isSolo }
@@ -2385,7 +2693,11 @@ object MediaPipeline {
         val videoClips = project.clips
             .filter {
                 val isVisual = it.type == MediaType.VIDEO || it.type == MediaType.IMAGE || it.type == MediaType.SHAPE
-                val hasMedia = it.uriString.isNotBlank() || it.shapeSpec != null
+                val hasMedia = if (it.type == MediaType.SHAPE && (it.shapeSpec != null || it.uriString.isBlank())) {
+                    true
+                } else {
+                    uriExistsOnDiskOrResolver(context, it.uriString)
+                }
                 isVisual && hasMedia
             }
             .sortedBy { it.startTimeMs }
@@ -2395,6 +2707,78 @@ object MediaPipeline {
             return {}
         }
 
+        val linkedVideoByGroupId = project.clips
+            .asSequence()
+            .filter { it.type == MediaType.VIDEO && !it.linkedGroupId.isNullOrBlank() }
+            .associateBy { it.linkedGroupId!! }
+
+        val audioSequencesToBuild = mutableListOf<EditedMediaItemSequence>()
+        val exportedAudioGroupIds = HashSet<String>()
+
+        // Include timeline Audio tracks in Composition export with Fairlight fader/pan/solo & loudness target
+        val audioTracks = project.tracks.filter { it.isAudio }
+        for (aTrack in audioTracks) {
+            val trackAudioClips = project.clips
+                .filter {
+                    val linkedVClip = it.linkedGroupId?.let { gid -> linkedVideoByGroupId[gid] }
+                    val linkedVTrack = linkedVClip?.let { vc -> trackMap[vc.trackId] }
+                    val effectiveMuted = aTrack.isMuted || it.muted || (linkedVTrack?.isMuted == true)
+                    val blockedSolo = anyTrackSolo && !aTrack.isSolo && (linkedVTrack?.isSolo != true)
+                    val path = if (it.uriString.isNotBlank()) Uri.parse(it.uriString).path else null
+                    it.trackId == aTrack.id &&
+                        it.type == MediaType.AUDIO &&
+                        !effectiveMuted &&
+                        !blockedSolo &&
+                        it.durationMs >= 80L &&
+                        !path.isNullOrBlank() &&
+                        File(path).exists() &&
+                        fileHasAudioTrack(path)
+                }
+                .sortedBy { it.startTimeMs }
+            if (trackAudioClips.isEmpty()) continue
+
+            val seqBuilder = EditedMediaItemSequence.Builder()
+            var cursorMs = 0L
+            for (aClip in trackAudioClips) {
+                aClip.linkedGroupId?.let { exportedAudioGroupIds.add(it) }
+                if (aClip.startTimeMs > cursorMs) {
+                    seqBuilder.addGap((aClip.startTimeMs - cursorMs) * 1000L)
+                }
+                val itemBuilder = MediaItem.Builder().setUri(Uri.parse(aClip.uriString))
+                val safeDur = aClip.sourceDurationMs.coerceAtLeast(aClip.durationMs)
+                val safeStart = aClip.trimStartMs.coerceIn(0L, (safeDur - 100L).coerceAtLeast(0L))
+                val safeEnd = (safeStart + aClip.durationMs).coerceAtMost(safeDur).coerceAtLeast((safeStart + 50L).coerceAtMost(safeDur))
+                if (safeDur > 100L && safeEnd > safeStart + 50L && (safeStart > 0L || safeEnd < safeDur)) {
+                    itemBuilder.setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(safeStart)
+                            .setEndPositionMs(safeEnd)
+                            .build()
+                    )
+                }
+                val linkedVTrack = aClip.linkedGroupId?.let { linkedVideoByGroupId[it] }?.let { trackMap[it.trackId] }
+                val effectiveTrackVol = aTrack.volume.coerceIn(0f, 2.5f) * (linkedVTrack?.volume?.coerceIn(0f, 2.5f) ?: 1f)
+                val audioProcessors = buildClipAudioProcessors(
+                    clip = aClip,
+                    anyDialogueActive = anyDialogueActive,
+                    trackVolume = effectiveTrackVol,
+                    trackPan = aTrack.pan,
+                    masterGain = exportMasterGain,
+                    ceilingLinear = exportCeiling
+                )
+                val editedAudio = EditedMediaItem.Builder(itemBuilder.build())
+                    .setRemoveVideo(true)
+                    .setEffects(Effects(audioProcessors, emptyList()))
+                    .build()
+                seqBuilder.addItem(editedAudio)
+                cursorMs = aClip.endTimeMs
+            }
+            seqBuilder.experimentalSetForceAudioTrack(true)
+            audioSequencesToBuild.add(seqBuilder.build())
+        }
+
+        var anyVideoItemHasAudio = false
+        var anyVideoItemNoAudio = false
         val editedItems = videoClips.map { clip ->
             val resolvedUri = if (clip.shapeSpec != null && clip.uriString.isBlank()) {
                 val shapeFile = File(thumbsDir(context), "export_shape_${clip.id}.png")
@@ -2407,13 +2791,18 @@ object MediaPipeline {
             val builder = MediaItem.Builder().setUri(resolvedUri)
             if (clip.type == MediaType.IMAGE || clip.type == MediaType.SHAPE) {
                 builder.setImageDurationMs(clip.durationMs.coerceAtLeast(1000L))
-            } else if (clip.trimStartMs > 0L || clip.durationMs < clip.sourceDurationMs) {
-                builder.setClippingConfiguration(
-                    MediaItem.ClippingConfiguration.Builder()
-                        .setStartPositionMs(clip.trimStartMs)
-                        .setEndPositionMs((clip.trimStartMs + clip.durationMs).coerceAtMost(clip.sourceDurationMs))
-                        .build()
-                )
+            } else {
+                val safeDur = clip.sourceDurationMs.coerceAtLeast(clip.durationMs)
+                val safeStart = clip.trimStartMs.coerceIn(0L, (safeDur - 100L).coerceAtLeast(0L))
+                val safeEnd = (safeStart + clip.durationMs).coerceAtMost(safeDur).coerceAtLeast((safeStart + 50L).coerceAtMost(safeDur))
+                if (safeDur > 100L && safeEnd > safeStart + 50L && (safeStart > 0L || safeEnd < safeDur)) {
+                    builder.setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(safeStart)
+                            .setEndPositionMs(safeEnd)
+                            .build()
+                    )
+                }
             }
 
             val baseLayout = ExportLayoutCalculator.computeClipExportLayout(
@@ -2467,7 +2856,17 @@ object MediaPipeline {
             val tr = trackMap[clip.trackId]
             val blockedBySolo = anyTrackSolo && (tr?.isSolo != true)
             val isAudioMuted = clip.muted || tr?.isMuted == true || blockedBySolo
-            val videoAudioProcessors = if (!isAudioMuted && clip.type == MediaType.VIDEO) {
+            val srcHasAudio = clip.type == MediaType.VIDEO && (Uri.parse(clip.uriString).path?.let { fileHasAudioTrack(it) } == true)
+            val linkedExportedSeparately = !clip.linkedGroupId.isNullOrBlank() && clip.linkedGroupId in exportedAudioGroupIds
+            val removeAudio = isAudioMuted || !srcHasAudio || linkedExportedSeparately
+
+            if (removeAudio) {
+                anyVideoItemNoAudio = true
+            } else {
+                anyVideoItemHasAudio = true
+            }
+
+            val videoAudioProcessors = if (!removeAudio) {
                 buildClipAudioProcessors(
                     clip = clip,
                     anyDialogueActive = anyDialogueActive,
@@ -2481,73 +2880,35 @@ object MediaPipeline {
             val editedBuilder = EditedMediaItem.Builder(builder.build())
                 .setEffects(Effects(videoAudioProcessors, videoEffects))
             if (clip.type == MediaType.IMAGE || clip.type == MediaType.SHAPE) {
-                editedBuilder.setDurationUs(clip.durationMs * 1000L)
+                editedBuilder.setDurationUs(clip.durationMs.coerceAtLeast(1000L) * 1000L)
             }
-            if (isAudioMuted) {
+            if (removeAudio) {
                 editedBuilder.setRemoveAudio(true)
             }
             editedBuilder.build()
         }
 
         val sequences = mutableListOf<EditedMediaItemSequence>()
-        sequences.add(EditedMediaItemSequence.Builder(editedItems).build())
-
-        // Include timeline Audio tracks in Composition export with Fairlight fader/pan/solo & loudness target
-        val audioTracks = project.tracks.filter { it.isAudio && !it.isMuted && (!anyTrackSolo || it.isSolo) }
-        for (aTrack in audioTracks) {
-            val trackAudioClips = project.clips
-                .filter {
-                    it.trackId == aTrack.id &&
-                        it.type == MediaType.AUDIO &&
-                        !it.muted &&
-                        it.uriString.isNotBlank() &&
-                        (Uri.parse(it.uriString).path?.let { p -> File(p).exists() } == true)
-                }
-                .sortedBy { it.startTimeMs }
-            if (trackAudioClips.isEmpty()) continue
-
-            val seqBuilder = EditedMediaItemSequence.Builder()
-            var cursorMs = 0L
-            for (aClip in trackAudioClips) {
-                if (aClip.startTimeMs > cursorMs) {
-                    seqBuilder.addGap((aClip.startTimeMs - cursorMs) * 1000L)
-                }
-                val itemBuilder = MediaItem.Builder().setUri(Uri.parse(aClip.uriString))
-                if (aClip.trimStartMs > 0L || aClip.durationMs < aClip.sourceDurationMs) {
-                    itemBuilder.setClippingConfiguration(
-                        MediaItem.ClippingConfiguration.Builder()
-                            .setStartPositionMs(aClip.trimStartMs)
-                            .setEndPositionMs((aClip.trimStartMs + aClip.durationMs).coerceAtMost(aClip.sourceDurationMs))
-                            .build()
-                    )
-                }
-                val audioProcessors = buildClipAudioProcessors(
-                    clip = aClip,
-                    anyDialogueActive = anyDialogueActive,
-                    trackVolume = aTrack.volume,
-                    trackPan = aTrack.pan,
-                    masterGain = exportMasterGain,
-                    ceilingLinear = exportCeiling
-                )
-                val editedAudio = EditedMediaItem.Builder(itemBuilder.build())
-                    .setRemoveVideo(true)
-                    .setEffects(Effects(audioProcessors, emptyList()))
-                    .build()
-                seqBuilder.addItem(editedAudio)
-                cursorMs = aClip.endTimeMs
-            }
-            sequences.add(seqBuilder.build())
+        val mainVideoSeqBuilder = EditedMediaItemSequence.Builder(editedItems)
+        if (anyVideoItemHasAudio && anyVideoItemNoAudio) {
+            mainVideoSeqBuilder.experimentalSetForceAudioTrack(true)
         }
+        sequences.add(mainVideoSeqBuilder.build())
+        sequences.addAll(audioSequencesToBuild)
 
         val composition = Composition.Builder(sequences).build()
 
         val mimeType = if (settings.codec == VideoCodecOption.H265) MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264
         var cancelled = false
-        lateinit var transformer: Transformer
+        var transformerRef: Transformer? = null
 
         val listener = object : Transformer.Listener {
             override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                 if (cancelled) return
+                if (!outFile.exists() || outFile.length() <= 0L) {
+                    onStatus(ExportStatus.Failed("Export produced an empty file."))
+                    return
+                }
                 publishToMediaStore(context, outFile)
                 val videoMime = if (settings.format.extension == "mov") "video/quicktime" else "video/mp4"
                 val customExportTree = appSettings.customExportsTreeUri
@@ -2574,6 +2935,7 @@ object MediaPipeline {
                 exportException: ExportException
             ) {
                 if (cancelled) return
+                runCatching { if (outFile.exists() && outFile.length() == 0L) outFile.delete() }
                 onStatus(ExportStatus.Failed(exportException.localizedMessage ?: "Export failed"))
             }
         }
@@ -2587,23 +2949,34 @@ object MediaPipeline {
             .setEnableFallback(true)
             .build()
 
-        transformer = Transformer.Builder(context)
+        val transformer = Transformer.Builder(context)
             .setVideoMimeType(mimeType)
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
             .setEncoderFactory(encoderFactory)
             .setMuxerFactory(InAppMp4Muxer.Factory())
-            .experimentalSetTrimOptimizationEnabled(true)
             .addListener(listener)
             .build()
+        transformerRef = transformer
 
         onStatus(ExportStatus.Rendering(0, "Preparing ${settings.codec.label} (${exportW}×${exportH})..."))
-        transformer.start(composition, outFile.absolutePath)
+        val started = runCatching {
+            transformer.start(composition, outFile.absolutePath)
+            true
+        }.getOrElse { err ->
+            runCatching { if (outFile.exists() && outFile.length() == 0L) outFile.delete() }
+            onStatus(ExportStatus.Failed(err.localizedMessage ?: "Could not start export encoder"))
+            false
+        }
+        if (!started) {
+            return {}
+        }
 
         val progressHolder = ProgressHolder()
         mainHandler.post(object : Runnable {
             override fun run() {
                 if (cancelled) return
-                val state = transformer.getProgress(progressHolder)
+                val activeTransformer = transformerRef ?: return
+                val state = runCatching { activeTransformer.getProgress(progressHolder) }.getOrDefault(Transformer.PROGRESS_STATE_NOT_STARTED)
                 if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
                     onStatus(ExportStatus.Rendering(progressHolder.progress.coerceIn(0, 99), "Encoding ${exportW}×${exportH}"))
                 }
@@ -2615,7 +2988,7 @@ object MediaPipeline {
 
         return {
             cancelled = true
-            transformer.cancel()
+            runCatching { transformerRef?.cancel() }
         }
     }
 
