@@ -141,7 +141,7 @@ class Compositor(
             // FULL_QUAD no-flip as preview, so applying flipV only in export inverted the
             // canvas (upside-down export vs preview). The OES orientation is fully handled
             // by the texMatrix in drawOes and by the latch, matching the preview path.
-            flipV = false
+            flipV = true
         )
         val target = canvasA
         clearTarget(target)
