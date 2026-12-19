@@ -142,7 +142,7 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Image(
-                        painter = painterResource(R.drawable.ic_launcher_logo),
+                        painter = painterResource(R.drawable.ic_cut_weaver_logo),
                         contentDescription = "Cweaver logo",
                         modifier = Modifier
                             .size(44.dp)
@@ -326,7 +326,7 @@ fun HomeScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Image(
-                            painter = painterResource(R.drawable.ic_launcher_logo),
+                            painter = painterResource(R.drawable.ic_cut_weaver_logo),
                             contentDescription = "Cweaver",
                             modifier = Modifier.size(48.dp)
                         )
@@ -552,7 +552,7 @@ private fun RecentProjectCard(
                     )
                 } else {
                     Image(
-                        painter = painterResource(R.drawable.ic_launcher_logo),
+                        painter = painterResource(R.drawable.ic_cut_weaver_logo),
                         contentDescription = null,
                         modifier = Modifier.size(28.dp)
                     )

@@ -39,9 +39,9 @@ class ExactFrameGrabber(private val context: Context) {
     private val stThread = HandlerThread("grab-frames").apply { start() }
     private val stHandler = Handler(stThread.looper)
 
-    private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
-    private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
-    private var pbuffer: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var display: EGLDisplay? = null
+    private var eglContext: EGLContext? = null
+    private var pbuffer: EGLSurface? = null
     private var program = 0
     private var aPosLoc = -1
     private var uSrcLoc = -1
@@ -69,43 +69,69 @@ class ExactFrameGrabber(private val context: Context) {
     private var frameUs = 33_333L
     private var mime = ""
 
-    private fun setUpGl() {
-        if (eglContext != EGL14.EGL_NO_CONTEXT) return
-        display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+    private fun setUpGl(): Boolean {
+        if (eglContext != null && eglContext != EGL14.EGL_NO_CONTEXT && display != null && pbuffer != null) return true
+        val disp = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        if (disp == null || disp == EGL14.EGL_NO_DISPLAY) {
+            Log.e("ExactFrameGrabber", "No EGL display")
+            return false
+        }
         val v = IntArray(2)
-        EGL14.eglInitialize(display, v, 0, v, 1)
+        if (!EGL14.eglInitialize(disp, v, 0, v, 1)) {
+            Log.e("ExactFrameGrabber", "eglInitialize failed")
+            return false
+        }
         val configs = arrayOfNulls<EGLConfig>(1)
-        EGL14.eglChooseConfig(
-            display,
-            intArrayOf(
-                EGL14.EGL_RED_SIZE, 8,
-                EGL14.EGL_GREEN_SIZE, 8,
-                EGL14.EGL_BLUE_SIZE, 8,
-                EGL14.EGL_ALPHA_SIZE, 8,
-                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
-                EGL14.EGL_NONE
-            ),
-            0, configs, 0, 1, IntArray(1), 0,
-        )
-        eglContext = EGL14.eglCreateContext(
-            display, configs[0], EGL14.EGL_NO_CONTEXT,
+        val numCfg = IntArray(1)
+        if (!EGL14.eglChooseConfig(
+                disp,
+                intArrayOf(
+                    EGL14.EGL_RED_SIZE, 8,
+                    EGL14.EGL_GREEN_SIZE, 8,
+                    EGL14.EGL_BLUE_SIZE, 8,
+                    EGL14.EGL_ALPHA_SIZE, 8,
+                    EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                    EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+                    EGL14.EGL_NONE
+                ),
+                0, configs, 0, 1, numCfg, 0,
+            ) || numCfg[0] <= 0 || configs[0] == null
+        ) {
+            Log.e("ExactFrameGrabber", "eglChooseConfig failed")
+            EGL14.eglTerminate(disp)
+            return false
+        }
+        val cfg = configs[0]!!
+        val ctx = EGL14.eglCreateContext(
+            disp, cfg, EGL14.EGL_NO_CONTEXT,
             intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
         )
+        if (ctx == null || ctx == EGL14.EGL_NO_CONTEXT) {
+            Log.e("ExactFrameGrabber", "eglCreateContext failed")
+            EGL14.eglTerminate(disp)
+            return false
+        }
         // Offscreen rendering goes to an FBO, so the pbuffer only needs to be 1x1.
-        pbuffer = EGL14.eglCreatePbufferSurface(
-            display, configs[0],
+        val surf = EGL14.eglCreatePbufferSurface(
+            disp, cfg,
             intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0
         )
-        if (pbuffer == EGL14.EGL_NO_SURFACE) {
+        if (surf == null || surf == EGL14.EGL_NO_SURFACE) {
             Log.e("ExactFrameGrabber", "Failed to create pbuffer surface")
-            return
+            EGL14.eglDestroyContext(disp, ctx)
+            EGL14.eglTerminate(disp)
+            return false
         }
-        EGL14.eglMakeCurrent(display, pbuffer, pbuffer, eglContext)
-        if (EGL14.eglGetError() != 0) {
+        if (!EGL14.eglMakeCurrent(disp, surf, surf, ctx)) {
             Log.e("ExactFrameGrabber", "EGL context make current failed")
-            return
+            EGL14.eglDestroySurface(disp, surf)
+            EGL14.eglDestroyContext(disp, ctx)
+            EGL14.eglTerminate(disp)
+            return false
         }
+        display = disp
+        eglContext = ctx
+        pbuffer = surf
         program = link(VERTEX, FRAGMENT)
         aPosLoc = GLES20.glGetAttribLocation(program, "aPos")
         uSrcLoc = GLES20.glGetUniformLocation(program, "uSrc")
@@ -130,6 +156,7 @@ class ExactFrameGrabber(private val context: Context) {
             put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f))
             position(0)
         }
+        return true
     }
 
     private fun link(vs: String, fs: String): Int {
@@ -150,12 +177,15 @@ class ExactFrameGrabber(private val context: Context) {
      * Pass [allIntra] = true for all-keyframe SCRUB proxies to jump directly with SEEK_TO_CLOSEST_SYNC.
      */
     fun grab(path: String, timeUs: Long, w: Int, h: Int, allIntra: Boolean = false, cancelled: () -> Boolean): Bitmap? {
-        setUpGl()
-        EGL14.eglMakeCurrent(display, pbuffer, pbuffer, eglContext)
         val t0 = System.nanoTime()
         var decoded = 0
         fun log(what: String) = android.util.Log.d("ExactFrameGrabber", "GRAB $what ${path.substringAfterLast('/')} @${timeUs / 1000}ms: ${(System.nanoTime() - t0) / 1_000_000}ms, decoded $decoded")
         try {
+            if (!setUpGl()) { log("gl unavailable"); return null }
+            val disp = display ?: return null
+            val surf = pbuffer ?: return null
+            val ctx = eglContext ?: return null
+            if (!EGL14.eglMakeCurrent(disp, surf, surf, ctx)) { log("eglMakeCurrent failed"); return null }
             if (source != path || extractor == null) open(path) ?: run { log("could not open"); return null }
             val ex = extractor!!
             val dec = codec!!
@@ -316,20 +346,31 @@ class ExactFrameGrabber(private val context: Context) {
 
     fun release() {
         close()
-        if (rbFbo != 0) { GLES20.glDeleteFramebuffers(1, intArrayOf(rbFbo), 0); rbFbo = 0 }
-        if (rbTex != 0) { GLES20.glDeleteTextures(1, intArrayOf(rbTex), 0); rbTex = 0 }
+        if (rbFbo != 0) { runCatching { GLES20.glDeleteFramebuffers(1, intArrayOf(rbFbo), 0) }; rbFbo = 0 }
+        if (rbTex != 0) { runCatching { GLES20.glDeleteTextures(1, intArrayOf(rbTex), 0) }; rbTex = 0 }
         rbW = 0; rbH = 0; rbBuf = null
-        runCatching { texture.release() }
-        runCatching { surface.release() }
-        if (eglContext != EGL14.EGL_NO_CONTEXT) {
-            EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
-            EGL14.eglDestroyContext(display, eglContext)
-            EGL14.eglDestroySurface(display, pbuffer)
-            EGL14.eglTerminate(display)
-            eglContext = EGL14.EGL_NO_CONTEXT
-            display = EGL14.EGL_NO_DISPLAY
-            pbuffer = EGL14.EGL_NO_SURFACE
+        runCatching { if (::texture.isInitialized) texture.setOnFrameAvailableListener(null) }
+        runCatching { if (::surface.isInitialized) surface.release() }
+        runCatching { if (::texture.isInitialized) texture.release() }
+        val disp = display
+        val ctx = eglContext
+        val surf = pbuffer
+        if (disp != null && disp != EGL14.EGL_NO_DISPLAY) {
+            runCatching {
+                EGL14.eglMakeCurrent(disp, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+            }
+            if (ctx != null && ctx != EGL14.EGL_NO_CONTEXT) {
+                runCatching { EGL14.eglDestroyContext(disp, ctx) }
+            }
+            if (surf != null && surf != EGL14.EGL_NO_SURFACE) {
+                runCatching { EGL14.eglDestroySurface(disp, surf) }
+            }
+            runCatching { EGL14.eglTerminate(disp) }
+            runCatching { EGL14.eglReleaseThread() }
         }
+        eglContext = null
+        display = null
+        pbuffer = null
         stThread.quitSafely()
     }
 
