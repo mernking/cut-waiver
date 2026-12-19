@@ -137,11 +137,21 @@ class Compositor(
             centerX = canvasW * (0.5f + transform.offsetX),
             centerY = canvasH * (0.5f + transform.offsetY),
             rotationDeg = transform.rotationDeg + processed.rotationDeg,
-            flipV = processed.oes || processed.fromOes
+            // No V flip here: the preview never flips and the OES->proc latch uses the same
+            // FULL_QUAD no-flip as preview, so applying flipV only in export inverted the
+            // canvas (upside-down export vs preview). The OES orientation is fully handled
+            // by the texMatrix in drawOes and by the latch, matching the preview path.
+            flipV = false
         )
         val target = canvasA
         clearTarget(target)
-        if (processed.oes) {
+        if (processed.fromOes) {
+            // Shaded (or not) but resolved through a 2D FBO texture: always drawTexture2D.
+            // Binding a 2D texture as GL_TEXTURE_EXTERNAL_OES (the old `processed.oes` branch)
+            // was invalid and produced the upside-down/garbled export.
+            drawTexture2D(processed.texture, target, vertices, transform.opacity, premultiply = true)
+        } else if (processed.oes) {
+            // Neutral OES straight from the decoder: draw the external texture with its matrix.
             drawOes(
                 processed.texture, target, vertices,
                 texMatrix = sourceFor(layer.clipId)?.texMatrix, alpha = transform.opacity
