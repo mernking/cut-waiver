@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
@@ -293,7 +294,9 @@ fun EditorScreen(
     onOpenSettings: () -> Unit = {},
     onUpdateProxyRatio: (PreviewQualityRatio) -> Unit = {},
     onUpdatePreviewRatio: (PreviewQualityRatio) -> Unit = {},
-    onClearToast: () -> Unit
+    onClearToast: () -> Unit,
+    onDismissPendingMediaDelete: () -> Unit = {},
+    onConfirmPendingMediaDelete: () -> Unit = {}
 ) {
     LaunchedEffect(uiState.isPlaying) {
         if (!uiState.isPlaying) return@LaunchedEffect
@@ -1786,6 +1789,86 @@ fun EditorScreen(
                 TextButton(
                     onClick = onDismissCutSilence,
                     modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
+    // Media bin delete confirmation (files and/or a folder). Warns when timeline clips reference
+    // the media so the user knows those clips will be removed from the timeline too.
+    val pendingDelete = uiState.pendingMediaDelete
+    if (pendingDelete != null) {
+        val isFolder = pendingDelete.folderId != null
+        val clipCount = pendingDelete.usedByClipIds.size
+        AlertDialog(
+            onDismissRequest = onDismissPendingMediaDelete,
+            containerColor = colors.panel,
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isFolder) Icons.Rounded.Folder else Icons.Rounded.DeleteOutline,
+                        contentDescription = null,
+                        tint = colors.error
+                    )
+                    Text(
+                        text = if (isFolder) "Delete folder?" else "Delete media?",
+                        color = colors.textPrimary
+                    )
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (isFolder) {
+                            "Remove the folder \"${pendingDelete.folderName ?: ""}\"? Files stay in Root and stay usable."
+                        } else {
+                            "Delete ${pendingDelete.assetIds.size} item${if (pendingDelete.assetIds.size > 1) "s" else ""} from the Media Bin?"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                    if (clipCount > 0) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(colors.error.copy(alpha = 0.14f))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Info,
+                                contentDescription = null,
+                                tint = colors.error,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "$clipCount timeline clip${if (clipCount > 1) "s" else ""} ${if (clipCount > 1) "use" else "uses"} this media and ${if (clipCount > 1) "will be" else "will be"} removed from the timeline.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.error
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = onConfirmPendingMediaDelete,
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.error),
+                    modifier = Modifier.testTag("confirm_delete_media_button")
+                ) {
+                    Text(if (isFolder) "Delete Folder" else "Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = onDismissPendingMediaDelete,
+                    modifier = Modifier.testTag("cancel_delete_media_button")
                 ) {
                     Text("Cancel", color = colors.textSecondary)
                 }

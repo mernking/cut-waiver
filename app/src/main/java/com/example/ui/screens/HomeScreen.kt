@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,9 +41,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Theaters
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -75,6 +74,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.model.AppSettings
 import com.example.model.GradenProject
 import com.example.model.MediaType
@@ -141,24 +141,13 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Box(
+                    Image(
+                        painter = painterResource(R.drawable.ic_launcher_logo),
+                        contentDescription = "Cut Weaver logo",
                         modifier = Modifier
                             .size(44.dp)
                             .clip(RoundedCornerShape(13.dp))
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(colors.accent, colors.accentPressed)
-                                )
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Theaters,
-                            contentDescription = "Cut Weaver logo",
-                            tint = Color.Black,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
+                    )
                     Column {
                         Text(
                             text = "Cut Weaver",
@@ -336,11 +325,10 @@ fun HomeScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MovieCreation,
-                            contentDescription = "No projects",
-                            tint = colors.textMuted,
-                            modifier = Modifier.size(40.dp)
+                        Image(
+                            painter = painterResource(R.drawable.ic_launcher_logo),
+                            contentDescription = "Cut Weaver",
+                            modifier = Modifier.size(48.dp)
                         )
                         Text(
                             text = "No projects yet",
@@ -563,10 +551,9 @@ private fun RecentProjectCard(
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
-                    Icon(
-                        imageVector = Icons.Rounded.MovieCreation,
+                    Image(
+                        painter = painterResource(R.drawable.ic_launcher_logo),
                         contentDescription = null,
-                        tint = colors.textMuted,
                         modifier = Modifier.size(28.dp)
                     )
                 }

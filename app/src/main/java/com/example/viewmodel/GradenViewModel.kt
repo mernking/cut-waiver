@@ -84,6 +84,18 @@ import java.util.concurrent.atomic.AtomicLong
 /** One proxy job in flight, for the "Optimizing media…" indicator. */
 data class ProxyUiJob(val assetId: String, val kind: ProxyStore.Kind, val percent: Int)
 
+/**
+ * Assets selected for deletion in the media bin. [assetIds] are the media files; [usedByClipIds]
+ * are timeline clips that reference them (so the UI can warn the user they will be removed from
+ * the timeline too). [folderId] is set when a folder is being deleted instead of files.
+ */
+data class PendingMediaDelete(
+    val assetIds: Set<String> = emptySet(),
+    val usedByClipIds: Set<String> = emptySet(),
+    val folderId: String? = null,
+    val folderName: String? = null
+)
+
 data class EditorUiState(
     val project: GradenProject = GradenProject(),
     val savedProjects: List<GradenProject> = emptyList(),
@@ -155,7 +167,9 @@ data class EditorUiState(
     val showCutSilenceDialog: Boolean = false,
     val cutSilenceSettings: CutSilenceSettings = CutSilenceSettings(),
     val cutSilenceAnalysis: TimelineEngine.CutSilenceAnalysis? = null,
-    val isAnalyzingSilence: Boolean = false
+    val isAnalyzingSilence: Boolean = false,
+    /** Assets awaiting delete confirmation; non-null shows the media bin delete dialog. */
+    val pendingMediaDelete: PendingMediaDelete? = null
 ) {
     val showKeyframePanel: Boolean
         get() = activeInspectorTab == ActiveInspectorTab.KEYFRAMES
@@ -1441,6 +1455,128 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /**
+     * Media-bin delete: first ASK. Sets [pendingMediaDelete] with the assets and the timeline clips
+     * that reference them, so the UI can warn that those clips will be removed from the timeline.
+     * The destructive action happens in [confirmDeletePendingMedia].
+     */
+    fun requestDeleteMediaAssets(assetIds: Set<String>) {
+        if (assetIds.isEmpty()) return
+        val proj = _uiState.value.project
+        val deletedAssets = proj.assets.filter { it.id in assetIds }
+        if (deletedAssets.isEmpty()) return
+        // Clips on any track that reference these assets (video clips split off audio may share).
+        val usedByClipIds = proj.clips.filter { it.assetId in assetIds }.map { it.id }.toSet()
+        _uiState.update {
+            it.copy(
+                pendingMediaDelete = PendingMediaDelete(
+                    assetIds = assetIds,
+                    usedByClipIds = usedByClipIds
+                )
+            )
+        }
+    }
+
+    /** Folder delete: files in the folder (they stay on disk in Root) plus a confirmation. */
+    fun requestDeleteMediaFolder(folderId: String) {
+        val proj = _uiState.value.project
+        val folder = proj.mediaFolders.firstOrNull { it.id == folderId } ?: return
+        val assetIds = proj.assets.filter { it.folderId == folderId }.map { it.id }.toSet()
+        val usedByClipIds = proj.clips.filter { it.assetId in assetIds }.map { it.id }.toSet()
+        _uiState.update {
+            it.copy(
+                pendingMediaDelete = PendingMediaDelete(
+                    assetIds = assetIds,
+                    usedByClipIds = usedByClipIds,
+                    folderId = folderId,
+                    folderName = folder.name
+                )
+            )
+        }
+    }
+
+    /** Performs the delete the user confirmed: removes timeline clips then the assets. */
+    fun confirmDeletePendingMedia() {
+        val pending = _uiState.value.pendingMediaDelete ?: return
+        _uiState.update { it.copy(pendingMediaDelete = null) }
+        if (pending.folderId != null) {
+            // Deleting a folder only clears its membership; the media files remain usable (Root).
+            commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+                proj.copy(
+                    mediaFolders = proj.mediaFolders.filterNot { it.id == pending.folderId },
+                    assets = proj.assets.map { a -> if (a.folderId == pending.folderId) a.copy(folderId = null) else a }
+                )
+            }
+            _uiState.update { it.copy(statusToast = "Folder removed (files kept in Root)") }
+            return
+        }
+        if (pending.assetIds.isEmpty()) return
+
+        // 1) Remove every timeline clip that references a deleted asset, so the timeline does not
+        //    point at missing media (and the track/playhead re-lay out).
+        if (pending.usedByClipIds.isNotEmpty()) {
+            commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+                proj.copy(clips = proj.clips.filterNot { it.id in pending.usedByClipIds })
+            }
+            _uiState.update {
+                it.copy(
+                    statusToast = "Deleted ${pending.assetIds.size} item${if (pending.assetIds.size > 1) "s" else ""} " +
+                        "and ${pending.usedByClipIds.size} timeline clip${if (pending.usedByClipIds.size > 1) "s" else ""}"
+                )
+            }
+        } else {
+            _uiState.update { it.copy(statusToast = "Deleted ${pending.assetIds.size} item${if (pending.assetIds.size > 1) "s" else ""} from Media Bin") }
+        }
+
+        // 2) Remove the assets and their proxies/files.
+        val deletedAssets = _uiState.value.project.assets.filter { it.id in pending.assetIds }
+        if (deletedAssets.isEmpty()) return
+        proxyBuilder.cancel(deletedAssets.map { it.id }.toSet())
+        viewModelScope.launch(Dispatchers.IO) {
+            val dir = ProxyStore.dir(appContext.filesDir)
+            deletedAssets.forEach { ProxyStore.deleteFor(dir, it.id, it.durationMs) }
+        }
+        commitProjectMutation(recordUndo = false, pruneEmpty = false) { proj ->
+            proj.copy(assets = proj.assets.filterNot { it.id in pending.assetIds })
+        }
+
+        // 3) Delete the on-disk media/thumb/proxy files now unreferenced by any project.
+        viewModelScope.launch(Dispatchers.IO) {
+            val allProj = MediaPipeline.loadAllProjects(appContext) + _uiState.value.project
+            val referencedPaths = HashSet<String>()
+            for (p in allProj) {
+                for (a in p.assets) {
+                    Uri.parse(a.uriString).path?.let(referencedPaths::add)
+                    a.thumbnailPath?.let(referencedPaths::add)
+                    a.proxyPath?.let(referencedPaths::add)
+                    a.proxyVideoPath?.let { Uri.parse(it).path?.let(referencedPaths::add) }
+                }
+                for (c in p.clips) {
+                    Uri.parse(c.uriString).path?.let(referencedPaths::add)
+                    c.proxyUriString?.let { Uri.parse(it).path?.let(referencedPaths::add) }
+                    referencedPaths.addAll(c.thumbnailPaths)
+                }
+            }
+            for (dead in deletedAssets) {
+                listOfNotNull(
+                    Uri.parse(dead.uriString).path,
+                    dead.thumbnailPath,
+                    dead.proxyPath,
+                    dead.proxyVideoPath?.let { Uri.parse(it).path }
+                ).forEach { p ->
+                    if (p !in referencedPaths && (p.contains("/graden_media/") || p.contains("/graden_thumbs/") || p.contains("/graden_proxies/"))) {
+                        runCatching { File(p).delete() }
+                    }
+                }
+            }
+        }
+    }
+
+    fun dismissPendingMediaDelete() {
+        _uiState.update { it.copy(pendingMediaDelete = null) }
+    }
+
+    /** Legacy one-shot delete kept for any caller that does not want a prompt. */
     fun deleteMediaAssets(assetIds: Set<String>) {
         if (assetIds.isEmpty()) return
         val projBefore = _uiState.value.project
@@ -1505,13 +1641,8 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteMediaFolder(folderId: String) {
-        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
-            proj.copy(
-                mediaFolders = proj.mediaFolders.filterNot { it.id == folderId },
-                assets = proj.assets.map { a -> if (a.folderId == folderId) a.copy(folderId = null) else a }
-            )
-        }
-        _uiState.update { it.copy(statusToast = "Removed folder (files moved to Root)") }
+        // Ask first (shows affected clips too); confirm clears the folder and keeps files in Root.
+        requestDeleteMediaFolder(folderId)
     }
 
     fun moveMediaAssetsToFolder(assetIds: Set<String>, folderId: String?) {
