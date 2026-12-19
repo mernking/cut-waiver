@@ -488,6 +488,7 @@ fun GradenNavHost(
                 onDownloadTranscriptionModel = viewModel::downloadTranscriptionModel,
                 onDeleteTranscriptionModel = viewModel::deleteTranscriptionModel,
                 onToggleEditFriendlyImport = viewModel::setConvertMediaToEditFriendly,
+                onToggleSeparateAudioOnInsert = viewModel::setSeparateAudioOnInsert,
                 onUpdateDefaultExport = { fmt, codec, res, fps, masterTarget, normalizeAudio ->
                     viewModel.updateDefaultExportSettings(
                         format = fmt,

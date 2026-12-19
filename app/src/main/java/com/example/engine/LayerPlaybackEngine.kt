@@ -14,6 +14,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.ScrubbingModeParameters
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
@@ -47,6 +48,42 @@ class LayerPlaybackEngine(context: Context) {
 
     var currentProject: GradenProject? = null
         private set
+
+    // Cached per-project index so 60/120 Hz sync ticks avoid re-sorting/allocating every frame.
+    private var indexedProjectRef: GradenProject? = null
+    private var cachedClipsByTrack: Map<String, List<TimelineClip>> = emptyMap()
+    private var cachedTrackById: Map<String, TimelineTrack> = emptyMap()
+    private var cachedLinkedAudioGroups: Set<String> = emptySet()
+    private var cachedLinkedVideoByGroup: Map<String, TimelineClip> = emptyMap()
+    private var cachedAssetById: Map<String, com.example.model.MediaAsset> = emptyMap()
+    private var cachedAnyTrackSolo: Boolean = false
+
+    private fun ensureIndex(project: GradenProject) {
+        if (indexedProjectRef === project) return
+        indexedProjectRef = project
+        cachedTrackById = project.tracks.associateBy { it.id }
+        cachedAnyTrackSolo = project.tracks.any { it.isSolo }
+        cachedAssetById = project.assets.associateBy { it.id }
+        cachedLinkedAudioGroups = project.clips
+            .asSequence()
+            .filter { it.type == MediaType.AUDIO && !it.linkedGroupId.isNullOrBlank() }
+            .mapNotNull { it.linkedGroupId }
+            .toSet()
+        cachedLinkedVideoByGroup = project.clips
+            .asSequence()
+            .filter { it.type == MediaType.VIDEO && !it.linkedGroupId.isNullOrBlank() }
+            .associateBy { it.linkedGroupId!! }
+        cachedClipsByTrack = project.clips
+            .asSequence()
+            .filter {
+                when (it.type) {
+                    MediaType.VIDEO, MediaType.IMAGE, MediaType.AUDIO -> true
+                    else -> false
+                }
+            }
+            .groupBy { it.trackId }
+            .mapValues { (_, list) -> list.sortedBy { it.startTimeMs } }
+    }
 
     private fun lane(track: TimelineTrack): LanePlayer {
         return lanes.getOrPut(track.id) {
@@ -83,6 +120,7 @@ class LayerPlaybackEngine(context: Context) {
         lanes.clear()
         activeByTrack.clear()
         currentProject = null
+        indexedProjectRef = null
     }
 
     fun pauseAll() {
@@ -104,11 +142,49 @@ class LayerPlaybackEngine(context: Context) {
         return prepared.all { (lane, item) -> lane.ready(item) }
     }
 
-    fun clockMs(project: GradenProject, playheadMs: Long): Long? {
-        for ((lane, item) in preparedLanes(project, playheadMs)) {
-            lane.clockOf(item)?.let { return it }
+    fun clockMs(project: GradenProject, playheadMs: Long): Long? = masterClockMs(project, playheadMs)
+
+    /**
+     * Picks the single hardware-timed master lane for [playheadMs]:
+     * 1. Active visible video track carrying embedded, unmuted audio (0 ms native A/V sync!).
+     * 2. Else active unmuted audio track (audio-first lip sync).
+     * 3. Else any active visible video track.
+     */
+    private fun pickMasterTrackId(project: GradenProject, playheadMs: Long): String? {
+        ensureIndex(project)
+        val linkedAudioGroups = cachedLinkedAudioGroups
+        var firstAudioTrack: String? = null
+        var firstVideoTrack: String? = null
+
+        for (track in project.tracks) {
+            if (!track.isVisible && !track.isAudio) continue
+            val clips = cachedClipsByTrack[track.id].orEmpty()
+            val index = laneIndex(clips, playheadMs)
+            val current = clips.getOrNull(index)?.takeIf { playheadMs >= it.startTimeMs } ?: continue
+
+            if (!track.isAudio && current.type == MediaType.VIDEO) {
+                if (firstVideoTrack == null) firstVideoTrack = track.id
+                val detached = !current.linkedGroupId.isNullOrBlank() && current.linkedGroupId in linkedAudioGroups
+                if (!detached && !track.isMuted && !current.muted) return track.id
+            } else if (track.isAudio && current.type == MediaType.AUDIO && !track.isMuted && !current.muted) {
+                if (firstAudioTrack == null) firstAudioTrack = track.id
+            }
         }
-        return null
+        return firstAudioTrack ?: firstVideoTrack
+    }
+
+    /**
+     * Returns the master ExoPlayer's real hardware playback position mapped to timeline ms,
+     * or null when no master player is currently playing (e.g. inside a timeline gap).
+     */
+    fun masterClockMs(project: GradenProject, playheadMs: Long): Long? {
+        val masterTrackId = pickMasterTrackId(project, playheadMs) ?: return null
+        val lp = lanes[masterTrackId] ?: return null
+        val clips = cachedClipsByTrack[masterTrackId].orEmpty()
+        val index = laneIndex(clips, playheadMs)
+        val current = clips.getOrNull(index)?.takeIf { playheadMs >= it.startTimeMs } ?: return null
+        val item = item(current, project, cachedLinkedAudioGroups, null) ?: return null
+        return lp.clockOf(item)
     }
 
     /**
@@ -122,55 +198,52 @@ class LayerPlaybackEngine(context: Context) {
         playing: Boolean,
         exact: Boolean,
         light: Boolean = false,
-        soloClipId: String? = null
+        soloClipId: String? = null,
+        preferredPlayShortSide: Int? = null
     ) {
         setProject(project)
-        val anyTrackSolo = project.tracks.any { it.isSolo }
-        val trackById = project.tracks.associateBy { it.id }
-        val linkedAudioGroups = project.clips
-            .filter { it.type == MediaType.AUDIO && !it.linkedGroupId.isNullOrBlank() }
-            .mapNotNull { it.linkedGroupId }
-            .toSet()
-        val linkedVideoByGroup = project.clips
-            .filter { it.type == MediaType.VIDEO && !it.linkedGroupId.isNullOrBlank() }
-            .associateBy { it.linkedGroupId!! }
+        ensureIndex(project)
+        val anyTrackSolo = cachedAnyTrackSolo
+        val trackById = cachedTrackById
+        val linkedAudioGroups = cachedLinkedAudioGroups
+        val linkedVideoByGroup = cachedLinkedVideoByGroup
+        val masterTrackId = if (playing) pickMasterTrackId(project, playheadMs) else null
 
         for (track in project.tracks) {
             val lp = lane(track)
-            val clips = clipsForTrack(project, track.id)
+            val clips = cachedClipsByTrack[track.id].orEmpty()
             val index = laneIndex(clips, playheadMs)
             val current = clips.getOrNull(index)?.takeIf { playheadMs >= it.startTimeMs }
             val next = clips.getOrNull(if (current != null) index + 1 else index)
                 ?.takeIf { it.startTimeMs > playheadMs && it.startTimeMs - playheadMs <= if (playing) 1500L else 0L }
             lp.setTrackVolume(track.volume)
             lp.sync(
-                current = current?.let { item(it, project, linkedAudioGroups) },
-                next = next?.let { item(it, project, linkedAudioGroups) },
+                current = current?.let { item(it, project, linkedAudioGroups, preferredPlayShortSide) },
+                next = next?.let { item(it, project, linkedAudioGroups, preferredPlayShortSide) },
                 clockMs = playheadMs,
                 playing = playing,
                 exact = exact,
                 hold = null,
-                light = light
+                light = light,
+                isMaster = (track.id == masterTrackId)
             )
-            val currentSound = current?.let { soundFor(it, track, project, trackById, linkedVideoByGroup, playheadMs, anyTrackSolo, soloClipId) }
+            val currentSound = current?.let { soundFor(it, track, project, trackById, linkedVideoByGroup, playheadMs, anyTrackSolo, soloClipId, linkedAudioGroups) }
             val nextSound = next?.takeIf { next.startTimeMs - playheadMs < 120L }
-                ?.let { soundFor(it, track, project, trackById, linkedVideoByGroup, playheadMs, anyTrackSolo, soloClipId) }
+                ?.let { soundFor(it, track, project, trackById, linkedVideoByGroup, playheadMs, anyTrackSolo, soloClipId, linkedAudioGroups) }
             lp.setSound(currentSound, current?.pitchSemitones ?: 0f, nextSound, next?.pitchSemitones ?: 0f)
         }
     }
 
     private fun preparedLanes(project: GradenProject, playheadMs: Long): List<Pair<LanePlayer, LanePlayer.Item>> {
-        val linkedAudioGroups = project.clips
-            .filter { it.type == MediaType.AUDIO && !it.linkedGroupId.isNullOrBlank() }
-            .mapNotNull { it.linkedGroupId }
-            .toSet()
+        ensureIndex(project)
+        val linkedAudioGroups = cachedLinkedAudioGroups
         val out = ArrayList<Pair<LanePlayer, LanePlayer.Item>>()
         for (track in project.tracks) {
             val lp = lanes[track.id] ?: continue
-            val clips = clipsForTrack(project, track.id)
+            val clips = cachedClipsByTrack[track.id].orEmpty()
             val index = laneIndex(clips, playheadMs)
             val current = clips.getOrNull(index)?.takeIf { playheadMs >= it.startTimeMs } ?: continue
-            val item = item(current, project, linkedAudioGroups) ?: continue
+            val item = item(current, project, linkedAudioGroups, null) ?: continue
             out += lp to item
         }
         return out
@@ -209,24 +282,30 @@ class LayerPlaybackEngine(context: Context) {
      * `content://` uris pass through untouched; nothing parses `.path` or checks `File.exists()`
      * to decide whether a proxy exists.
      */
-    private fun sourceFor(clip: TimelineClip, project: GradenProject): String? {
-        if (clip.type == MediaType.IMAGE) return clip.uriString.ifBlank { null }
+    private fun sourceFor(clip: TimelineClip, project: GradenProject, preferredPlayShortSide: Int?): Pair<String, Boolean>? {
+        if (clip.type == MediaType.IMAGE) return clip.uriString.ifBlank { null }?.let { it to false }
         if (clip.type == MediaType.VIDEO && project.proxyEnabled) {
-            val asset = project.assets.firstOrNull { it.id == clip.assetId }
+            val asset = cachedAssetById[clip.assetId] ?: project.assets.firstOrNull { it.id == clip.assetId }
+            val onDiskPreferred = if (asset != null && preferredPlayShortSide != null) {
+                val dir = com.example.render.proxy.ProxyStore.dir(appContext.filesDir)
+                com.example.render.proxy.ProxyStore.existing(
+                    dir = dir,
+                    assetId = asset.id,
+                    durationMs = asset.durationMs,
+                    kind = com.example.render.proxy.ProxyStore.Kind.PLAY,
+                    playShortSide = preferredPlayShortSide
+                )
+            } else null
+            if (onDiskPreferred != null) return android.net.Uri.fromFile(onDiskPreferred).toString() to true
+
             val recorded = clip.proxyUriString?.takeIf { it.isNotBlank() && it != clip.uriString }
                 ?: asset?.proxyVideoPath?.takeIf { it.isNotBlank() && it != clip.uriString }
-            if (recorded != null && proxyFileUsable(recorded)) return recorded
+            if (recorded != null && proxyFileUsable(recorded)) return recorded to true
+
             val onDisk = asset?.let { a ->
                 val dir = com.example.render.proxy.ProxyStore.dir(appContext.filesDir)
-                // Try every side the Proxy Ratio setting can produce (plus the tier default),
-                // largest first, so a ratio change is picked up without waiting for re-record.
-                val sides = listOf(
-                    com.example.render.proxy.DeviceProfiler.proxyShortSide(a.tier),
-                    1080,
-                    com.example.render.proxy.ProxyStore.PLAY_SHORT_SIDE,
-                    com.example.render.proxy.ProxyStore.PLAY_SHORT_SIDE_LOW,
-                    360
-                ).distinct()
+                val sides = (listOfNotNull(preferredPlayShortSide, com.example.render.proxy.DeviceProfiler.proxyShortSide(a.tier)) +
+                    com.example.render.proxy.ProxyStore.ALL_PLAY_SHORT_SIDES).distinct()
                 sides.firstNotNullOfOrNull { side ->
                     com.example.render.proxy.ProxyStore.existing(
                         dir = dir,
@@ -237,9 +316,9 @@ class LayerPlaybackEngine(context: Context) {
                     )
                 }
             }
-            if (onDisk != null) return android.net.Uri.fromFile(onDisk).toString()
+            if (onDisk != null) return android.net.Uri.fromFile(onDisk).toString() to true
         }
-        return clip.uriString.ifBlank { null }
+        return clip.uriString.ifBlank { null }?.let { it to false }
     }
 
     /** True when [uri] names a readable file. `content://` cannot be checked this way and is trusted. */
@@ -249,8 +328,13 @@ class LayerPlaybackEngine(context: Context) {
         else parsed.path?.let { java.io.File(it).exists() } == true
     }
 
-    private fun item(clip: TimelineClip, project: GradenProject, linkedAudioGroups: Set<String>): LanePlayer.Item? {
-        val source = sourceFor(clip, project) ?: return null
+    private fun item(
+        clip: TimelineClip,
+        project: GradenProject,
+        linkedAudioGroups: Set<String>,
+        preferredPlayShortSide: Int?
+    ): LanePlayer.Item? {
+        val (source, isProxy) = sourceFor(clip, project, preferredPlayShortSide) ?: return null
         val mediaItem = if (clip.type == MediaType.IMAGE) {
             null
         } else {
@@ -266,7 +350,13 @@ class LayerPlaybackEngine(context: Context) {
                 )
                 .build()
         }
-        return LanePlayer.Item(clip, source, mediaItem, imageMime = if (clip.type == MediaType.IMAGE) "image/*" else null)
+        return LanePlayer.Item(
+            clip = clip,
+            source = source,
+            mediaItem = mediaItem,
+            imageMime = if (clip.type == MediaType.IMAGE) "image/*" else null,
+            isProxy = isProxy
+        )
     }
 
     private fun soundFor(
@@ -277,13 +367,15 @@ class LayerPlaybackEngine(context: Context) {
         linkedVideoByGroup: Map<String, TimelineClip>,
         playheadMs: Long,
         anyTrackSolo: Boolean,
-        soloClipId: String?
+        soloClipId: String?,
+        linkedAudioGroups: Set<String>
     ): LaneSoundNow? {
         val linkedAudio = clip.type == MediaType.AUDIO && !clip.linkedGroupId.isNullOrBlank()
         // A video whose sound is carried by a linked audio clip must stay silent in its own lane,
         // matching the PCM mixer convention; otherwise the same sound plays twice and drifts.
-        val carriedByLinkedAudio = clip.type == MediaType.VIDEO && !clip.linkedGroupId.isNullOrBlank() &&
-            project.clips.any { it.type == MediaType.AUDIO && it.linkedGroupId == clip.linkedGroupId }
+        val carriedByLinkedAudio = clip.type == MediaType.VIDEO &&
+            !clip.linkedGroupId.isNullOrBlank() &&
+            clip.linkedGroupId in linkedAudioGroups
         if (carriedByLinkedAudio) return LaneSoundNow(gain = 0f, pan = 0f, clip = null, localMs = 0L)
         val linkedVideo = if (linkedAudio) clip.linkedGroupId?.let { linkedVideoByGroup[it] } else null
         val linkedTrack = linkedVideo?.trackId?.let { trackById[it] }
@@ -342,9 +434,19 @@ class LayerPlaybackEngine(context: Context) {
             val channels = inChannels.coerceAtLeast(1)
             val frames = remaining / 2 / channels
             if (frames <= 0) return
-            val out = replaceOutputBuffer(frames * 4)
             val t = target
             val clip = t.clip
+            val hasAudioFx = clip != null && clip.effects.any { it.enabled && it.type.isAudioEffect }
+            val unityGain = abs(t.gain - 1f) < 0.005f && abs(gainNow - 1f) < 0.005f
+            val centerPan = abs(t.pan) < 0.005f
+            // Fast zero-math bypass for clean stereo audio (eliminates jitter & CPU load).
+            if (!hasAudioFx && unityGain && centerPan && channels == 2) {
+                val out = replaceOutputBuffer(remaining)
+                out.put(inputBuffer)
+                out.flip()
+                return
+            }
+            val out = replaceOutputBuffer(frames * 4)
             if (clip != null && workClipId != clip.id) {
                 chain?.reset()
                 workClipId = clip.id
@@ -360,7 +462,7 @@ class LayerPlaybackEngine(context: Context) {
                 x[f * 2] = l
                 x[f * 2 + 1] = r
             }
-            if (clip != null) {
+            if (clip != null && hasAudioFx) {
                 chain?.processInterleavedStereo(
                     samples = x,
                     frameCount = frames,
@@ -412,9 +514,24 @@ class LayerPlaybackEngine(context: Context) {
         audioOnly: Boolean = false,
         private val onActiveChanged: (Int) -> Unit
     ) {
-        class Item(val clip: TimelineClip, val source: String, val mediaItem: MediaItem?, val imageMime: String?) {
+        class Item(
+            val clip: TimelineClip,
+            val source: String,
+            val mediaItem: MediaItem?,
+            val imageMime: String?,
+            val isProxy: Boolean = false
+        ) {
             val key: String = "$source|${clip.uriString}|${clip.trimStartMs}|${clip.sourceDurationMs}|${clip.durationMs}|${clip.speed}|${clip.type}"
         }
+
+        private val scrubbingParams: ScrubbingModeParameters = ScrubbingModeParameters.Builder()
+            .setDisabledTrackTypes(setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_METADATA))
+            .setShouldIncreaseCodecOperatingRate(true)
+            .setShouldEnableDynamicScheduling(true)
+            .setAllowSkippingMediaCodecFlush(true)
+            .setAllowSkippingKeyFrameReset(true)
+            .setUseDecodeOnlyFlag(true)
+            .build()
 
         private val sound = List(2) { LaneSoundProcessor() }
         private val pitch = floatArrayOf(0f, 0f)
@@ -443,8 +560,8 @@ class LayerPlaybackEngine(context: Context) {
             ExoPlayer.Builder(context, renderers)
                 .setLoadControl(
                     DefaultLoadControl.Builder()
-                        .setBufferDurationsMs(3000, 8000, 100, 200)
-                        .setTargetBufferBytes(12 * 1024 * 1024)
+                        .setBufferDurationsMs(1500, 5000, 50, 120)
+                        .setTargetBufferBytes(8 * 1024 * 1024)
                         .setPrioritizeTimeOverSizeThresholds(false)
                         .build()
                 )
@@ -452,6 +569,7 @@ class LayerPlaybackEngine(context: Context) {
                 .apply {
                     videoChangeFrameRateStrategy = C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
                     setSeekParameters(SeekParameters.EXACT)
+                    setScrubbingModeParameters(scrubbingParams)
                     if (audioOnly) {
                         trackSelectionParameters = trackSelectionParameters.buildUpon()
                             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
@@ -520,7 +638,16 @@ class LayerPlaybackEngine(context: Context) {
             return true
         }
 
-        fun sync(current: Item?, next: Item?, clockMs: Long, playing: Boolean, exact: Boolean, hold: Item? = null, light: Boolean = false) {
+        fun sync(
+            current: Item?,
+            next: Item?,
+            clockMs: Long,
+            playing: Boolean,
+            exact: Boolean,
+            hold: Item? = null,
+            light: Boolean = false,
+            isMaster: Boolean = false
+        ) {
             this.light = light
             if (current != null) {
                 if (loaded[active] != current.key && loaded[1 - active] == current.key) {
@@ -532,9 +659,9 @@ class LayerPlaybackEngine(context: Context) {
                         startLeadMs = (startLeadMs - err / 2).coerceIn(0L, 900L)
                     }
                 }
-                follow(active, current, clockMs - current.clip.startTimeMs, playing, exact)
+                follow(active, current, clockMs - current.clip.startTimeMs, playing, exact, isMaster)
                 if (hold != null) {
-                    follow(1 - active, hold, clockMs - hold.clip.startTimeMs, playing, exact)
+                    follow(1 - active, hold, clockMs - hold.clip.startTimeMs, playing, exact, isMaster = false)
                 } else if (light) {
                     rest(1 - active)
                 } else {
@@ -558,8 +685,13 @@ class LayerPlaybackEngine(context: Context) {
             return (sourceRelativeMs / speed).toLong()
         }
 
-        private fun follow(slot: Int, item: Item, localMs: Long, playing: Boolean, exact: Boolean) {
+        private fun follow(slot: Int, item: Item, localMs: Long, playing: Boolean, exact: Boolean, isMaster: Boolean) {
             val player = players[slot]
+            // Enable Media3 1.11's native scrubbing pipeline during paused drags for non-flushing fast seeks.
+            val wantScrubMode = !playing && light
+            if (player.isScrubbingModeEnabled != wantScrubMode) {
+                player.isScrubbingModeEnabled = wantScrubMode
+            }
             val fresh = load(slot, item, localMs)
             val targetRelativeMs = (TimelineEngine.computeSourceFrameMs(item.clip, item.clip.startTimeMs + localMs) - item.clip.trimStartMs)
                 .coerceAtLeast(0L)
@@ -569,43 +701,37 @@ class LayerPlaybackEngine(context: Context) {
                 val error = player.currentPosition - targetRelativeMs
                 if (!fresh && exact && abs(error) > 15L) {
                     val now = SystemClock.uptimeMillis()
-                    if (light && pausedSeekAt[slot] != 0L && now - pausedSeekAt[slot] < 250L) return
+                    // Short-GOP/zero-B-frame PLAY proxies can scrub much faster than long-GOP originals.
+                    val throttleMs = if (item.isProxy) 50L else 110L
+                    if (light && pausedSeekAt[slot] != 0L && now - pausedSeekAt[slot] < throttleMs) return
                     pausedSeekAt[slot] = now
                     player.seekTo(targetRelativeMs)
                 }
+                return
+            }
+            if (isMaster) {
+                // Master lane drives the timeline clock via its own hardware audio/video PTS:
+                // keep speed locked at exact 1.0x so audio never wobbles or pitches.
+                setSpeed(slot, 1f)
+                if (!player.playWhenReady) player.play()
                 return
             }
             if (!fresh) {
                 val errorTimeline = timelinePosition(item, player.currentPosition) - localMs
                 when {
                     seekInFlight(slot) -> Unit
-                    // Narrow hold window: pausing a player that is moderately ahead freezes it
-                    // until the clock catches up, which reads as a stutter pause. Speed-offset
-                    // correction below handles small errors smoothly; hold only for a brief,
-                    // clearly-ahead case.
-                    errorTimeline > 350L && errorTimeline < 900L -> {
-                        if (player.playWhenReady) player.pause()
-                        return
-                    }
-                    errorTimeline < -250L || errorTimeline >= 900L -> {
+                    abs(errorTimeline) > 400L -> {
+                        // Direct seek to master clock target (no overshoot!).
                         setSpeed(slot, 1f)
                         seekStartedAt[slot] = SystemClock.elapsedRealtime()
-                        measureLanding[slot] = true
-                        val aheadMs = localMs + seekAheadMs
-                        val target = (TimelineEngine.computeSourceFrameMs(item.clip, item.clip.startTimeMs + aheadMs) - item.clip.trimStartMs).coerceAtLeast(0L)
-                        player.seekTo(target)
+                        player.seekTo(targetRelativeMs)
                     }
-                    // Deadband ±25 ms; proportional nudges between 25 and 250 ms so lanes track
-                    // the timeline clock smoothly instead of drifting until a hard correction.
-                    errorTimeline < -120L -> setSpeed(slot, 1.08f)
-                    errorTimeline < -25L -> setSpeed(slot, 1.03f)
-                    errorTimeline > 120L -> setSpeed(slot, 0.92f)
-                    errorTimeline > 25L -> setSpeed(slot, 0.97f)
-                    abs(errorTimeline) <= 25L -> setSpeed(slot, 1f)
-                }
-                if (measureLanding[slot] && !seekInFlight(slot) && player.isPlaying) {
-                    measureLanding[slot] = false
-                    seekAheadMs = (seekAheadMs - errorTimeline).coerceIn(120L, 1500L)
+                    // Gentle slip correction only on secondary lanes; wide ±45 ms deadband prevents wobble.
+                    errorTimeline < -120L -> setSpeed(slot, 1.06f)
+                    errorTimeline < -45L -> setSpeed(slot, 1.03f)
+                    errorTimeline > 120L -> setSpeed(slot, 0.94f)
+                    errorTimeline > 45L -> setSpeed(slot, 0.97f)
+                    else -> setSpeed(slot, 1f)
                 }
             }
             if (!player.playWhenReady) player.play()
@@ -666,6 +792,7 @@ class LayerPlaybackEngine(context: Context) {
         }
 
         private fun release(slot: Int) {
+            if (players[slot].isScrubbingModeEnabled) players[slot].isScrubbingModeEnabled = false
             if (loaded[slot] == null) {
                 rest(slot)
                 return

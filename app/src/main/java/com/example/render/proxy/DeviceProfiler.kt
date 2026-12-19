@@ -7,6 +7,7 @@ import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
@@ -43,9 +44,7 @@ object DeviceProfiler {
     fun profile(context: Context, uri: Uri, a: MediaAsset): Result {
         val fmt = probeFormat(context, uri)
         val mime = fmt?.getString(MediaFormat.KEY_MIME).orEmpty()
-        val fps = fmt?.let {
-            if (it.containsKey(MediaFormat.KEY_FRAME_RATE)) it.getInteger(MediaFormat.KEY_FRAME_RATE).toFloat() else 30f
-        } ?: 30f
+        val fps = readFrameRate(fmt)
         val hardware = hardwareDecoderCovers(a, mime, fps)
         val measuredFps = benchmark(context, uri, fmt)
         val headroom = if (fps > 0f) measuredFps / fps else 0f
@@ -60,6 +59,16 @@ object DeviceProfiler {
         forcedTier()?.let { tier = it }
         Log.i("ProxyProfile", "profile ${a.name}: $mime ${a.width}x${a.height}@$fps hw=$hardware decode=${measuredFps.toInt()}fps headroom=${"%.1f".format(headroom)} tier=$tier")
         return Result(tier, headroom, fps, mime)
+    }
+
+    /** Safely reads the video track's frame rate (handles both integer and float KEY_FRAME_RATE). */
+    fun probeFps(context: Context, uri: Uri): Float = readFrameRate(probeFormat(context, uri))
+
+    private fun readFrameRate(fmt: MediaFormat?): Float {
+        if (fmt == null || !fmt.containsKey(MediaFormat.KEY_FRAME_RATE)) return 30f
+        val raw = runCatching { fmt.getInteger(MediaFormat.KEY_FRAME_RATE).toFloat() }
+            .getOrElse { runCatching { fmt.getFloat(MediaFormat.KEY_FRAME_RATE) }.getOrDefault(30f) }
+        return if (raw.isFinite() && raw > 1f) raw else 30f
     }
 
     private fun probeFormat(context: Context, uri: Uri): MediaFormat? = runCatching {
@@ -79,7 +88,8 @@ object DeviceProfiler {
     private fun hardwareDecoderCovers(a: MediaAsset, mime: String, fps: Float): Boolean {
         if (mime.isBlank()) return false
         for (info in MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos) {
-            if (info.isEncoder || !info.isHardwareAccelerated) continue
+            if (info.isEncoder) continue
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !info.isHardwareAccelerated) continue
             val type = info.supportedTypes.firstOrNull { it.equals(mime, ignoreCase = true) } ?: continue
             val v = runCatching { info.getCapabilitiesForType(type).videoCapabilities }.getOrNull() ?: continue
             val rate = fps.toDouble()
@@ -107,8 +117,30 @@ object DeviceProfiler {
                     break
                 }
             }
+            val probeFmt = MediaFormat.createVideoFormat(
+                f.getString(MediaFormat.KEY_MIME)!!,
+                f.getInteger(MediaFormat.KEY_WIDTH),
+                f.getInteger(MediaFormat.KEY_HEIGHT)
+            )
+            // Copy codec-specific buffers & orientation if present so decode starts cleanly.
+            for (csd in listOf("csd-0", "csd-1", "csd-2")) {
+                if (f.containsKey(csd)) probeFmt.setByteBuffer(csd, f.getByteBuffer(csd))
+            }
+            if (f.containsKey(MediaFormat.KEY_ROTATION)) {
+                probeFmt.setInteger(MediaFormat.KEY_ROTATION, f.getInteger(MediaFormat.KEY_ROTATION))
+            }
+            // Benchmark unthrottled hardware headroom, matching real proxy/playback speed.
+            probeFmt.setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
+            probeFmt.setInteger(MediaFormat.KEY_PRIORITY, 1)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                probeFmt.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            }
             codec = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME)!!)
-            codec.configure(f, surface, null, 0)
+            try {
+                codec.configure(probeFmt, surface, null, 0)
+            } catch (_: Exception) {
+                codec.configure(f, surface, null, 0)
+            }
             codec.start()
             val info = MediaCodec.BufferInfo()
             var frames = 0

@@ -683,16 +683,24 @@ object MediaPipeline {
         if (clip.type == MediaType.TEXT || clip.type == MediaType.CAPTION || clip.type == MediaType.AUDIO) {
             return@withContext emptyList()
         }
-        // Filmstrip frames come from the SCRUB proxy when one exists (every frame is a keyframe,
-        // so each grab is a seek to the nearest frame), otherwise from the original. The proxy
-        // is found by its deterministic ProxyStore name; the clip's source duration keys it.
-        val scrubProxy = com.example.render.proxy.ProxyStore.existing(
-            dir = com.example.render.proxy.ProxyStore.dir(context.filesDir),
+        // Filmstrip frames come from the single short-GOP PLAY proxy when one exists (fast
+        // keyframe seeks, zero B-frames), falling back to the legacy SCRUB proxy or original.
+        val proxyDir = com.example.render.proxy.ProxyStore.dir(context.filesDir)
+        val fastProxy = com.example.render.proxy.ProxyStore.ALL_PLAY_SHORT_SIDES.firstNotNullOfOrNull { side ->
+            com.example.render.proxy.ProxyStore.existing(
+                dir = proxyDir,
+                assetId = clip.assetId,
+                durationMs = clip.sourceDurationMs.coerceAtLeast(0L),
+                kind = com.example.render.proxy.ProxyStore.Kind.PLAY,
+                playShortSide = side
+            )
+        } ?: com.example.render.proxy.ProxyStore.existing(
+            dir = proxyDir,
             assetId = clip.assetId,
             durationMs = clip.sourceDurationMs.coerceAtLeast(0L),
             kind = com.example.render.proxy.ProxyStore.Kind.SCRUB
         )
-        val filePath = (scrubProxy?.absolutePath ?: Uri.parse(clip.uriString).path)
+        val filePath = (fastProxy?.absolutePath ?: Uri.parse(clip.uriString).path)
             ?: return@withContext emptyList()
         if (!File(filePath).exists()) return@withContext emptyList()
 
@@ -710,44 +718,49 @@ object MediaPipeline {
         }
 
         val grabber = ExactFrameGrabber(context)
+        val useAllIntra = fastProxy != null
         val visibleSpanMs = (clip.durationMs.toFloat() * clip.speed.coerceIn(0.25f, 3f))
             .toLong()
             .coerceIn(200L, (clip.sourceDurationMs - clip.trimStartMs).coerceAtLeast(200L))
-        for (i in 0 until frameCount) {
-            val outFile = File(thumbsDir(context), "${clip.id}_${clip.trimStartMs}_${clip.durationMs}_$i.jpg")
-            if (outFile.exists()) {
-                result.add(outFile.absolutePath)
-                continue
-            }
-            val timeMs = (clip.trimStartMs + (i * visibleSpanMs) / frameCount.coerceAtLeast(1))
-                .coerceIn(0L, clip.sourceDurationMs.coerceAtLeast(1L))
-            val timeUs = timeMs * 1000L
-            val frame = runCatching {
-                grabber.grab(filePath, timeUs, 180, 120) { false }
-            }.getOrNull()
-            // Do not fall back to the ImageReader decoder here. Some Android 14 vendor codecs
-            // return invalid YUV plane buffers and Image.getPlanes() aborts the process in JNI.
-            val fallbackFrame = if (frame == null) {
-                runCatching {
-                    val retriever = MediaMetadataRetriever().apply { setDataSource(filePath) }
-                    try {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                            retriever.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST, 180, 120)
-                        } else {
-                            retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
-                        }
-                    } finally {
-                        retriever.release()
-                    }
+        try {
+            for (i in 0 until frameCount) {
+                val outFile = File(thumbsDir(context), "${clip.id}_${clip.trimStartMs}_${clip.durationMs}_$i.jpg")
+                if (outFile.exists()) {
+                    result.add(outFile.absolutePath)
+                    continue
+                }
+                val timeMs = (clip.trimStartMs + (i * visibleSpanMs) / frameCount.coerceAtLeast(1))
+                    .coerceIn(0L, clip.sourceDurationMs.coerceAtLeast(1L))
+                val timeUs = timeMs * 1000L
+                val frame = runCatching {
+                    grabber.grab(filePath, timeUs, 180, 120, allIntra = useAllIntra) { false }
                 }.getOrNull()
-            } else frame
-            if (fallbackFrame != null) {
-                saveScaledJpeg(fallbackFrame, outFile, 160)
-                fallbackFrame.recycle()
-                result.add(outFile.absolutePath)
+                // Do not fall back to the ImageReader decoder here. Some Android 14 vendor codecs
+                // return invalid YUV plane buffers and Image.getPlanes() aborts the process in JNI.
+                val fallbackFrame = if (frame == null) {
+                    runCatching {
+                        val retriever = MediaMetadataRetriever().apply { setDataSource(filePath) }
+                        try {
+                            val opt = if (useAllIntra) MediaMetadataRetriever.OPTION_CLOSEST_SYNC else MediaMetadataRetriever.OPTION_CLOSEST
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                                retriever.getScaledFrameAtTime(timeUs, opt, 180, 120)
+                            } else {
+                                retriever.getFrameAtTime(timeUs, opt)
+                            }
+                        } finally {
+                            retriever.release()
+                        }
+                    }.getOrNull()
+                } else frame
+                if (fallbackFrame != null) {
+                    saveScaledJpeg(fallbackFrame, outFile, 160)
+                    fallbackFrame.recycle()
+                    result.add(outFile.absolutePath)
+                }
             }
+        } finally {
+            grabber.release()
         }
-        grabber.release()
         result
     }
 
@@ -1437,12 +1450,34 @@ object MediaPipeline {
                 .also { frameCache.put(key, it) }
         }
 
-        val proxyVideoPath = if (proxyMode && !clip.proxyUriString.isNullOrBlank()) {
-            val pp = Uri.parse(clip.proxyUriString).path
-            if (!pp.isNullOrBlank() && pp.endsWith(".mp4", ignoreCase = true) && File(pp).exists()) pp else null
-        } else null
-        val path = proxyVideoPath ?: Uri.parse(clip.uriString).path ?: return null
-        if (!File(path).exists()) return null
+        val proxyDir = com.example.render.proxy.ProxyStore.dir(ctx.filesDir)
+        val proxyVideoPath = if (proxyMode) {
+            val recorded = clip.proxyUriString?.takeIf { it.isNotBlank() }?.let { raw ->
+                val pp = Uri.parse(raw).path
+                if (!pp.isNullOrBlank() && pp.endsWith(".mp4", ignoreCase = true) && File(pp).exists()) pp else null
+            }
+            recorded ?: com.example.render.proxy.ProxyStore.ALL_PLAY_SHORT_SIDES.firstNotNullOfOrNull { side ->
+                com.example.render.proxy.ProxyStore.existing(
+                    dir = proxyDir,
+                    assetId = clip.assetId,
+                    durationMs = clip.sourceDurationMs.coerceAtLeast(0L),
+                    kind = com.example.render.proxy.ProxyStore.Kind.PLAY,
+                    playShortSide = side
+                )?.absolutePath
+            }
+        } else {
+            // For exact paused frames, prefer a stream-copied SEEKABLE remux if one exists (faststart/seekable).
+            com.example.render.proxy.ProxyStore.existing(
+                dir = proxyDir,
+                assetId = clip.assetId,
+                durationMs = clip.sourceDurationMs.coerceAtLeast(0L),
+                kind = com.example.render.proxy.ProxyStore.Kind.SEEKABLE
+            )?.absolutePath
+        }
+        val origUri = Uri.parse(clip.uriString)
+        val isContentUri = origUri.scheme == "content"
+        val path = proxyVideoPath ?: if (isContentUri) clip.uriString else origUri.path ?: return null
+        if (!isContentUri && proxyVideoPath == null && !File(path).exists()) return null
 
         val bucketStepMs = when {
             clip.type == MediaType.IMAGE || clip.type == MediaType.SHAPE -> 0L
@@ -1462,7 +1497,7 @@ object MediaPipeline {
                 // Use ExactFrameGrabber for precise frame extraction (decodes exact frames, not keyframes)
                 val grabber = getExactFrameGrabber(ctx)
                 val cancelledCallback = { false }
-                var exactBmp = grabber.grab(path, timeUs, reqW.coerceAtLeast(64), reqH.coerceAtLeast(64), cancelledCallback)
+                var exactBmp = grabber.grab(path, timeUs, reqW.coerceAtLeast(64), reqH.coerceAtLeast(64), allIntra = false, cancelled = cancelledCallback)
 
                 // The ImageReader fallback can abort in native code on affected Android 14 devices.
                 if (exactBmp == null) {
@@ -1519,7 +1554,7 @@ object MediaPipeline {
         } else {
             (targetLongEdge * aspect).toInt().coerceAtLeast(120) to targetLongEdge
         }
-        val bucketStepMs = if (project.proxyEnabled) 66L else 33L
+        val bucketStepMs = if (project.proxyEnabled) 50L else 33L
         val lookaheadOffsets = listOf(bucketStepMs, bucketStepMs * 2L, bucketStepMs * 3L)
 
         for (offset in lookaheadOffsets) {

@@ -85,6 +85,7 @@ data class AppSettings(
     val defaultImageDurationMs: Long = 5000L,
     val selectedTranscriptionModelId: String = "whisper_tiny_en",
     val convertMediaToEditFriendly: Boolean = false,
+    val separateAudioOnInsert: Boolean = false,
     val defaultExportFormat: ExportFormat = ExportFormat.MP4,
     val defaultExportCodec: VideoCodecOption = VideoCodecOption.H265,
     val defaultExportBitDepth: BitDepthOption = BitDepthOption.BIT_8,

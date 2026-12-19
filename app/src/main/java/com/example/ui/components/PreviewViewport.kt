@@ -118,9 +118,12 @@ private enum class GizmoDragMode {
 @Composable
 private fun TimelineVideoLane(
     renderProject: RenderProject,
+    transitionLayer: com.example.render.LayerDraw?,
     track: TimelineTrack,
     clip: TimelineClip?,
     playheadMs: Long,
+    isPlaying: Boolean,
+    showLiveVideo: Boolean,
     projectWidth: Int,
     projectHeight: Int,
     lanePlayer: ((String, Int) -> ExoPlayer?)?,
@@ -128,10 +131,6 @@ private fun TimelineVideoLane(
     bypassGradeForClipId: String?,
     modifier: Modifier = Modifier
 ) {
-    val transitionLayer = remember(renderProject, playheadMs, bypassGradeForClipId) {
-        RenderMath.layers(renderProject, playheadMs, bypassGradeForClipId)
-            .firstOrNull { it.trackId == track.id && it.transition != null }
-    }
     val transform = if (clip != null) TransformMath.evaluateAt(clip, playheadMs) else ClipTransform()
     val sourceAspect = if (clip != null) clip.sourceWidth.coerceAtLeast(1).toFloat() / clip.sourceHeight.coerceAtLeast(1) else 16f / 9f
     val projectAspect = projectWidth.coerceAtLeast(1).toFloat() / projectHeight.coerceAtLeast(1)
@@ -158,6 +157,7 @@ private fun TimelineVideoLane(
             factory = { ctx ->
                 GradedVideoView(ctx).also { view ->
                     viewHolder[0] = view
+                    view.setDrawEnabled(showLiveVideo && isActiveSlot)
                     if (isActiveSlot && player != null) {
                         view.onSurfaceReady = { surface ->
                             if (viewHolder[0] === view) runCatching { player.setVideoSurface(surface) }
@@ -167,6 +167,7 @@ private fun TimelineVideoLane(
                 }
             },
             update = { view ->
+                view.setDrawEnabled(showLiveVideo && isActiveSlot)
                 if (player != null) {
                     // Register the async surface callback every time the active player for this
                     // slot changes: the view's surface is created on its render thread, possibly
@@ -203,7 +204,7 @@ private fun TimelineVideoLane(
                         runCatching { player.clearVideoSurface(view.videoSurface) }
                     }
                 }
-                if (isActiveSlot) {
+                if (isActiveSlot && isPlaying) {
                     view.setLook(
                         grade = lookLayer?.grade ?: RenderMath.gradeAt(clip, bypassGradeForClipId),
                         fx = lookLayer?.fx ?: RenderMath.fxAt(clip, playheadMs),
@@ -221,19 +222,19 @@ private fun TimelineVideoLane(
             },
             modifier = Modifier.fillMaxSize()
                 .then(
-                    if (playbackLook != null && playbackLook.circle >= 0f && isActiveSlot) {
+                    if (playbackLook != null && playbackLook.circle >= 0f && isActiveSlot && showLiveVideo) {
                         Modifier.clip(androidx.compose.foundation.shape.CircleShape)
                     } else Modifier
                 )
                 .graphicsLayer {
-                val visible = clip != null && slot == activeSlot
+                val visible = showLiveVideo && clip != null && slot == activeSlot
                 val lookAlpha = if (visible) playbackLook?.alpha ?: 1f else 1f
                 val lookScaleX = if (visible) playbackLook?.sx ?: 1f else 1f
                 val lookScaleY = if (visible) playbackLook?.sy ?: 1f else 1f
                 val lookTx = if (visible) playbackLook?.tx ?: 0f else 0f
                 val lookTy = if (visible) playbackLook?.ty ?: 0f else 0f
                 val lookRot = if (visible) playbackLook?.rot ?: 0f else 0f
-                alpha = (if (visible) transform.opacity.coerceIn(0.004f, 1f) else 0.004f) * lookAlpha.coerceIn(0f, 1f)
+                alpha = if (visible) (transform.opacity.coerceIn(0f, 1f) * lookAlpha.coerceIn(0f, 1f)) else 0f
                 scaleX = if (visible) transform.scale * fitX * lookScaleX else 0.01f
                 scaleY = if (visible) transform.scale * fitY * lookScaleY else 0.01f
                 translationX = transform.offsetX * size.width + lookTx * size.width
@@ -651,18 +652,7 @@ fun PreviewViewport(
                         }
                         .testTag("preview_aspect_frame")
                 ) {
-                    // The composite bitmap is the paused still (exact frames, full grade/FX/transition
-                    // shading). While playing it would double-draw under the live lanes, so it is
-                    // only shown when paused; the lanes carry grade/FX/masks live via GradedVideoView.
-                    if (!isPlaying && bitmap != null) {
-                        val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
-                        Image(
-                            bitmap = imageBitmap,
-                            contentDescription = "Video composition preview",
-                            contentScale = ContentScale.FillBounds,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
+                    val showPausedComposite = !isPlaying && bitmap != null
                     val laneTracks = if (timelineTracks.isNotEmpty()) timelineTracks.filter { !it.isAudio && it.isVisible } else videoTrackOrder.mapNotNull { id -> TimelineTrack(id = id, label = id, isAudio = false) }
                     // Snapshot for RenderMath. Callers pass a frozen RenderProject; this fallback
                     // covers call sites that only hand over clips/tracks (e.g. MasteringScreen).
@@ -676,42 +666,55 @@ fun PreviewViewport(
                             assets = emptyMap()
                         )
                     }
+                    // Compute transition layers once per frame across all tracks instead of per track.
+                    val transitionByTrack = remember(snapshot, playheadMs, bypassGradeForClipId, isPlaying) {
+                        if (!isPlaying) emptyMap()
+                        else RenderMath.layers(snapshot, playheadMs, bypassGradeForClipId)
+                            .filter { it.transition != null }
+                            .associateBy { it.trackId }
+                    }
+                    val showLiveVideo = isPlaying || bitmap == null
                     // The compositor draws reversed tracks so the top UI track lands on top; match it here.
                     laneTracks.reversed().forEach { track ->
                         val clip = timelineClips.firstOrNull { it.trackId == track.id && (it.type == MediaType.VIDEO || it.type == MediaType.IMAGE) && playheadMs >= it.startTimeMs && playheadMs < it.endTimeMs }
                         if (clip?.type == MediaType.IMAGE) {
-                            // Still images are drawn from the decoded bitmap, not through a lane
-                            // player: ExoPlayer's image renderer only writes into a TextureView's
-                            // own surface, never into an arbitrary Surface, so a GradedVideoView
-                            // would stay blank. Same transform math as the video lanes.
-                            val stillBmp = remember(clip.id, clip.uriString, canvasSize.width, canvasSize.height) {
-                                decodeStillBitmap(context, clip.uriString, canvasSize.width.coerceAtLeast(2), canvasSize.height.coerceAtLeast(2))
-                            }
-                            if (stillBmp != null) {
-                                val tr = TransformMath.evaluateAt(clip, playheadMs)
-                                val sAspect = clip.sourceWidth.coerceAtLeast(1).toFloat() / clip.sourceHeight.coerceAtLeast(1)
-                                val pAspect = projectWidth.coerceAtLeast(1).toFloat() / projectHeight.coerceAtLeast(1)
-                                val fX = if (sAspect < pAspect) sAspect / pAspect else 1f
-                                val fY = if (sAspect > pAspect) pAspect / sAspect else 1f
-                                Image(
-                                    bitmap = stillBmp.asImageBitmap(),
-                                    contentDescription = null,
-                                    contentScale = ContentScale.FillBounds,
-                                    modifier = Modifier.fillMaxSize().graphicsLayer {
-                                        alpha = tr.opacity.coerceIn(0f, 1f)
-                                        scaleX = tr.scale * fX; scaleY = tr.scale * fY
-                                        translationX = tr.offsetX * size.width
-                                        translationY = tr.offsetY * size.height
-                                        rotationZ = tr.rotationDeg
-                                    }
-                                )
+                            if (showLiveVideo) {
+                                // Still images are drawn from the decoded bitmap, not through a lane
+                                // player: ExoPlayer's image renderer only writes into a TextureView's
+                                // own surface, never into an arbitrary Surface, so a GradedVideoView
+                                // would stay blank. Same transform math as the video lanes.
+                                val stillBmp = remember(clip.id, clip.uriString, canvasSize.width, canvasSize.height) {
+                                    decodeStillBitmap(context, clip.uriString, canvasSize.width.coerceAtLeast(2), canvasSize.height.coerceAtLeast(2))
+                                }
+                                if (stillBmp != null) {
+                                    val tr = TransformMath.evaluateAt(clip, playheadMs)
+                                    val sAspect = clip.sourceWidth.coerceAtLeast(1).toFloat() / clip.sourceHeight.coerceAtLeast(1)
+                                    val pAspect = projectWidth.coerceAtLeast(1).toFloat() / projectHeight.coerceAtLeast(1)
+                                    val fX = if (sAspect < pAspect) sAspect / pAspect else 1f
+                                    val fY = if (sAspect > pAspect) pAspect / sAspect else 1f
+                                    Image(
+                                        bitmap = stillBmp.asImageBitmap(),
+                                        contentDescription = null,
+                                        contentScale = ContentScale.FillBounds,
+                                        modifier = Modifier.fillMaxSize().graphicsLayer {
+                                            alpha = tr.opacity.coerceIn(0f, 1f)
+                                            scaleX = tr.scale * fX; scaleY = tr.scale * fY
+                                            translationX = tr.offsetX * size.width
+                                            translationY = tr.offsetY * size.height
+                                            rotationZ = tr.rotationDeg
+                                        }
+                                    )
+                                }
                             }
                         } else if (lanePlayer != null) {
                             TimelineVideoLane(
                                 renderProject = snapshot,
+                                transitionLayer = transitionByTrack[track.id],
                                 track = track,
                                 clip = clip,
                                 playheadMs = playheadMs,
+                                isPlaying = isPlaying,
+                                showLiveVideo = showLiveVideo,
                                 projectWidth = projectWidth,
                                 projectHeight = projectHeight,
                                 lanePlayer = lanePlayer,
@@ -720,38 +723,51 @@ fun PreviewViewport(
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
-                        // Text/caption/shape overlays are not player surfaces: draw a cached bitmap for
-                        // the active overlay clip at this lane's z position so it moves during playback.
-                        // Sized to the canvas so text scale matches the paused composite.
-                        val overlayW = canvasSize.width.coerceAtLeast(2)
-                        val overlayH = canvasSize.height.coerceAtLeast(2)
-                        timelineClips.filter { it.trackId == track.id && (it.type == MediaType.TEXT || it.type == MediaType.CAPTION || it.type == MediaType.SHAPE) && playheadMs >= it.startTimeMs && playheadMs < it.endTimeMs }
-                            .forEach { overlay ->
-                                val overlayBmp = remember(overlay.id, overlay.hashCode(), playheadMs / 250L, overlayW, overlayH) {
-                                    val local = (playheadMs - overlay.startTimeMs).coerceIn(0L, overlay.durationMs)
-                                    when {
-                                        overlay.type == MediaType.SHAPE && overlay.shapeSpec != null ->
-                                            com.example.engine.ShapeAndMaskEngine.renderShapeBitmap(overlay.shapeSpec, local, overlayW, overlayH)
-                                        overlay.type == MediaType.SHAPE ->
-                                            com.example.engine.ShapeAndMaskEngine.renderShapeBitmap(com.example.model.ClipShapeSpec(), local, overlayW, overlayH)
-                                        else ->
-                                            com.example.engine.SrtParserAndFontEngine.renderYouTubeCaptionBitmap(clip = overlay, localMs = local, w = overlayW, h = overlayH)
+                        if (showLiveVideo) {
+                            // Text/caption/shape overlays are not player surfaces: draw a cached bitmap for
+                            // the active overlay clip at this lane's z position so it moves during playback.
+                            // Sized to the canvas so text scale matches the paused composite.
+                            val overlayW = canvasSize.width.coerceAtLeast(2)
+                            val overlayH = canvasSize.height.coerceAtLeast(2)
+                            timelineClips.filter { it.trackId == track.id && (it.type == MediaType.TEXT || it.type == MediaType.CAPTION || it.type == MediaType.SHAPE) && playheadMs >= it.startTimeMs && playheadMs < it.endTimeMs }
+                                .forEach { overlay ->
+                                    val overlayBmp = remember(overlay.id, overlay.hashCode(), playheadMs / 250L, overlayW, overlayH) {
+                                        val local = (playheadMs - overlay.startTimeMs).coerceIn(0L, overlay.durationMs)
+                                        when {
+                                            overlay.type == MediaType.SHAPE && overlay.shapeSpec != null ->
+                                                com.example.engine.ShapeAndMaskEngine.renderShapeBitmap(overlay.shapeSpec, local, overlayW, overlayH)
+                                            overlay.type == MediaType.SHAPE ->
+                                                com.example.engine.ShapeAndMaskEngine.renderShapeBitmap(com.example.model.ClipShapeSpec(), local, overlayW, overlayH)
+                                            else ->
+                                                com.example.engine.SrtParserAndFontEngine.renderYouTubeCaptionBitmap(clip = overlay, localMs = local, w = overlayW, h = overlayH)
+                                        }
                                     }
+                                    val tr = TransformMath.evaluateAt(overlay, playheadMs)
+                                    Image(
+                                        bitmap = overlayBmp.asImageBitmap(),
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxSize().graphicsLayer {
+                                            alpha = tr.opacity.coerceIn(0f, 1f)
+                                            scaleX = tr.scale; scaleY = tr.scale
+                                            translationX = tr.offsetX * size.width
+                                            translationY = tr.offsetY * size.height
+                                            rotationZ = tr.rotationDeg
+                                        }
+                                    )
                                 }
-                                val tr = TransformMath.evaluateAt(overlay, playheadMs)
-                                Image(
-                                    bitmap = overlayBmp.asImageBitmap(),
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier.fillMaxSize().graphicsLayer {
-                                        alpha = tr.opacity.coerceIn(0f, 1f)
-                                        scaleX = tr.scale; scaleY = tr.scale
-                                        translationX = tr.offsetX * size.width
-                                        translationY = tr.offsetY * size.height
-                                        rotationZ = tr.rotationDeg
-                                    }
-                                )
-                            }
+                        }
+                    }
+                    // Single-renderer rule: while paused, the exact composite (GLTransitions, AI masks,
+                    // full grade/FX) owns the viewport on top while live lanes sit idle & warm at alpha=0.
+                    if (showPausedComposite) {
+                        val imageBitmap = remember(bitmap) { bitmap!!.asImageBitmap() }
+                        Image(
+                            bitmap = imageBitmap,
+                            contentDescription = "Video composition preview",
+                            contentScale = ContentScale.FillBounds,
+                            modifier = Modifier.fillMaxSize()
+                        )
                     }
                 }
             }

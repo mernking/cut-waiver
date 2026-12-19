@@ -24,12 +24,22 @@ object ProxyStore {
     const val SCRUB_FPS = 10f
     const val PLAY_SHORT_SIDE = 540
     const val PLAY_SHORT_SIDE_LOW = 432
+    const val PLAY_SHORT_SIDE_FULL = 1080
+    const val PLAY_SHORT_SIDE_TINY = 360
     const val PLAY_MAX_FPS = 30f
     const val PLAY_KEYFRAME_S = 0.25f
 
+    /** Every valid PLAY proxy short side selectable via device tier or user Proxy Ratio. */
+    val ALL_PLAY_SHORT_SIDES: List<Int> = listOf(
+        PLAY_SHORT_SIDE_FULL,
+        PLAY_SHORT_SIDE,
+        PLAY_SHORT_SIDE_LOW,
+        PLAY_SHORT_SIDE_TINY
+    )
+
     /** Bump when proxy parameters change, so stale files are rebuilt and reclaimed. */
-    const val REVISION = 1
-    const val PLAY_REVISION = 1
+    const val REVISION = 2
+    const val PLAY_REVISION = 2
 
     fun dir(filesDir: File): File = File(filesDir, "proxies").apply { mkdirs() }
 
@@ -78,24 +88,41 @@ object ProxyStore {
     fun cleanupOrphans(dir: File, liveAssetIds: Set<String>, liveDurationsMs: Map<String, Long>) {
         val keep = liveAssetIds.flatMap { id ->
             val dur = liveDurationsMs[id] ?: 0L
-            listOf(
-                fileFor(dir, id, dur, Kind.SCRUB).name,
-                fileFor(dir, id, dur, Kind.PLAY).name,
-                fileFor(dir, id, dur, Kind.PLAY, PLAY_SHORT_SIDE_LOW).name,
-                fileFor(dir, id, dur, Kind.SEEKABLE).name
-            )
+            buildList {
+                val scrub = fileFor(dir, id, dur, Kind.SCRUB).name
+                val seek = fileFor(dir, id, dur, Kind.SEEKABLE).name
+                add(scrub)
+                add("$scrub.failed")
+                add(seek)
+                add("$seek.failed")
+                ALL_PLAY_SHORT_SIDES.forEach { side ->
+                    val play = fileFor(dir, id, dur, Kind.PLAY, side).name
+                    add(play)
+                    add("$play.failed")
+                }
+            }
         }.toSet()
         dir.listFiles()?.forEach { f ->
             if (f.name !in keep && !f.name.endsWith(".tmp")) f.delete()
         }
     }
 
-    /** Removes every proxy (including in-flight temp files) of an asset. */
+    /** Removes every proxy (including failed sentinels and in-flight temp files) of an asset. */
     fun deleteFor(dir: File, assetId: String, durationMs: Long) {
         Kind.values().forEach { kind ->
-            fileFor(dir, assetId, durationMs, kind).delete()
-            fileFor(dir, assetId, durationMs, kind, PLAY_SHORT_SIDE_LOW).delete()
-            tmpFor(fileFor(dir, assetId, durationMs, kind)).delete()
+            if (kind == Kind.PLAY) {
+                ALL_PLAY_SHORT_SIDES.forEach { side ->
+                    val f = fileFor(dir, assetId, durationMs, kind, side)
+                    f.delete()
+                    File(f.path + ".failed").delete()
+                    tmpFor(f).delete()
+                }
+            } else {
+                val f = fileFor(dir, assetId, durationMs, kind)
+                f.delete()
+                File(f.path + ".failed").delete()
+                tmpFor(f).delete()
+            }
         }
     }
 

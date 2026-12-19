@@ -7,6 +7,7 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
+import android.os.Build
 import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.EGLContext
@@ -42,7 +43,15 @@ class ExactFrameGrabber(private val context: Context) {
     private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
     private var pbuffer: EGLSurface = EGL14.EGL_NO_SURFACE
     private var program = 0
+    private var aPosLoc = -1
+    private var uSrcLoc = -1
+    private var uTexLoc = -1
     private var oesTex = 0
+    private var rbFbo = 0
+    private var rbTex = 0
+    private var rbW = 0
+    private var rbH = 0
+    private var rbBuf: ByteBuffer? = null
     private lateinit var texture: SurfaceTexture
     private lateinit var surface: Surface
     private val frameLock = Object()
@@ -83,12 +92,10 @@ class ExactFrameGrabber(private val context: Context) {
             display, configs[0], EGL14.EGL_NO_CONTEXT,
             intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
         )
-        // Use conservative default dimensions for the pbuffer surface
-        val surfaceWidth = 640
-        val surfaceHeight = 480
+        // Offscreen rendering goes to an FBO, so the pbuffer only needs to be 1x1.
         pbuffer = EGL14.eglCreatePbufferSurface(
             display, configs[0],
-            intArrayOf(EGL14.EGL_WIDTH, surfaceWidth, EGL14.EGL_HEIGHT, surfaceHeight, EGL14.EGL_NONE), 0
+            intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0
         )
         if (pbuffer == EGL14.EGL_NO_SURFACE) {
             Log.e("ExactFrameGrabber", "Failed to create pbuffer surface")
@@ -100,6 +107,9 @@ class ExactFrameGrabber(private val context: Context) {
             return
         }
         program = link(VERTEX, FRAGMENT)
+        aPosLoc = GLES20.glGetAttribLocation(program, "aPos")
+        uSrcLoc = GLES20.glGetUniformLocation(program, "uSrc")
+        uTexLoc = GLES20.glGetUniformLocation(program, "uTex")
         val t = IntArray(1)
         GLES20.glGenTextures(1, t, 0)
         oesTex = t[0]
@@ -137,8 +147,9 @@ class ExactFrameGrabber(private val context: Context) {
     /**
      * The frame of [path] (a file path or content URI) whose timestamp is [timeUs] (or the one just after, if none is
      * exactly there), as a [w] × [h] bitmap. Null if it cannot be read. [cancelled] is polled to give up early.
+     * Pass [allIntra] = true for all-keyframe SCRUB proxies to jump directly with SEEK_TO_CLOSEST_SYNC.
      */
-    fun grab(path: String, timeUs: Long, w: Int, h: Int, cancelled: () -> Boolean): Bitmap? {
+    fun grab(path: String, timeUs: Long, w: Int, h: Int, allIntra: Boolean = false, cancelled: () -> Boolean): Bitmap? {
         setUpGl()
         EGL14.eglMakeCurrent(display, pbuffer, pbuffer, eglContext)
         val t0 = System.nanoTime()
@@ -148,10 +159,12 @@ class ExactFrameGrabber(private val context: Context) {
             if (source != path || extractor == null) open(path) ?: run { log("could not open"); return null }
             val ex = extractor!!
             val dec = codec!!
-            // Carry on from where the decoder is if the frame is ahead of it and not far; otherwise seek to the
-            // keyframe before it and start decoding from there.
-            if (lastOutUs < 0 || timeUs < lastOutUs - frameUs / 2 || timeUs - lastOutUs > 3_000_000L || inputDone) {
-                ex.seekTo(timeUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            // All-intra SCRUB proxies jump straight to the closest keyframe in 1 frame.
+            // Long-GOP sources carry on forward when close, otherwise seek to PREVIOUS_SYNC.
+            val needSeek = allIntra || lastOutUs < 0 || timeUs < lastOutUs - frameUs / 2 || timeUs - lastOutUs > 3_000_000L || inputDone
+            if (needSeek) {
+                val mode = if (allIntra) MediaExtractor.SEEK_TO_CLOSEST_SYNC else MediaExtractor.SEEK_TO_PREVIOUS_SYNC
+                ex.seekTo(timeUs, mode)
                 dec.flush()
                 inputDone = false
                 lastOutUs = -1L
@@ -220,9 +233,12 @@ class ExactFrameGrabber(private val context: Context) {
             }
             mime = f.getString(MediaFormat.KEY_MIME)!!
             val dec = MediaCodec.createDecoderByType(mime)
-            // As fast as the hardware goes, not paced for real-time playback.
-            f.setInteger(MediaFormat.KEY_PRIORITY, 1)
+            // Decode at realtime priority and max operating rate for fast interactive frame grabs.
+            f.setInteger(MediaFormat.KEY_PRIORITY, 0)
             f.setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            }
             dec.configure(f, surface, null, 0)
             dec.start()
             extractor = ex
@@ -237,32 +253,51 @@ class ExactFrameGrabber(private val context: Context) {
         }
     }
 
-    /** Draws the decoded frame into a [w] × [h] target and reads it back, top row first. */
+    /** Draws the decoded frame into a reusable [w] × [h] FBO and reads it back, top row first. */
     private fun readBack(w: Int, h: Int): Bitmap {
-        val fb = IntArray(1)
-        val tx = IntArray(1)
-        GLES20.glGenTextures(1, tx, 0)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tx[0])
-        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
-        GLES20.glGenFramebuffers(1, fb, 0)
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fb[0])
-        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, tx[0], 0)
+        if (rbFbo == 0 || rbTex == 0 || rbW != w || rbH != h) {
+            if (rbFbo != 0) GLES20.glDeleteFramebuffers(1, intArrayOf(rbFbo), 0)
+            if (rbTex != 0) GLES20.glDeleteTextures(1, intArrayOf(rbTex), 0)
+            val tx = IntArray(1)
+            GLES20.glGenTextures(1, tx, 0)
+            rbTex = tx[0]
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, rbTex)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+            val fb = IntArray(1)
+            GLES20.glGenFramebuffers(1, fb, 0)
+            rbFbo = fb[0]
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, rbFbo)
+            GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, rbTex, 0)
+            rbW = w
+            rbH = h
+        } else {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, rbFbo)
+        }
         GLES20.glViewport(0, 0, w, h)
         GLES20.glUseProgram(program)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uSrc"), 0)
-        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uTex"), 1, false, texM, 0)
-        val aPos = GLES20.glGetAttribLocation(program, "aPos")
-        GLES20.glEnableVertexAttribArray(aPos)
-        GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, quad)
+        GLES20.glUniform1i(uSrcLoc, 0)
+        GLES20.glUniformMatrix4fv(uTexLoc, 1, false, texM, 0)
+        quad.position(0)
+        GLES20.glEnableVertexAttribArray(aPosLoc)
+        GLES20.glVertexAttribPointer(aPosLoc, 2, GLES20.GL_FLOAT, false, 0, quad)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-        val buf = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
+
+        val byteCount = w * h * 4
+        var buf = rbBuf
+        if (buf == null || buf.capacity() < byteCount) {
+            buf = ByteBuffer.allocateDirect(byteCount).order(ByteOrder.nativeOrder())
+            rbBuf = buf
+        }
+        buf.clear()
         GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
-        GLES20.glDeleteFramebuffers(1, fb, 0)
-        GLES20.glDeleteTextures(1, tx, 0)
-        buf.position(0)
+        buf.rewind()
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         bmp.copyPixelsFromBuffer(buf)
         return bmp
@@ -281,6 +316,9 @@ class ExactFrameGrabber(private val context: Context) {
 
     fun release() {
         close()
+        if (rbFbo != 0) { GLES20.glDeleteFramebuffers(1, intArrayOf(rbFbo), 0); rbFbo = 0 }
+        if (rbTex != 0) { GLES20.glDeleteTextures(1, intArrayOf(rbTex), 0); rbTex = 0 }
+        rbW = 0; rbH = 0; rbBuf = null
         runCatching { texture.release() }
         runCatching { surface.release() }
         if (eglContext != EGL14.EGL_NO_CONTEXT) {

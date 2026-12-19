@@ -74,18 +74,25 @@ class ProxyBuilder(
     private class Job(val asset: MediaAsset, val kind: ProxyStore.Kind, val attempt: Int = 0, val noAudio: Boolean = false)
 
     /** How a try is made. Later attempts trade a little speed or size for whatever works on this phone right now. */
-    private class Strategy(val noAudio: Boolean, val shortSide: Int?, val decoderFallback: Boolean, val softwareEncoderFirst: Boolean)
+    internal class Strategy(
+        val noAudio: Boolean,
+        val shortSide: Int?,
+        val decoderFallback: Boolean,
+        val softwareEncoderFirst: Boolean,
+        val disableBFrames: Boolean,
+        val maxThroughput: Boolean
+    )
 
-    private fun strategyFor(job: Job): Strategy {
-        val level = if (job.attempt == 0) 0 else 1 + (job.attempt - 1) % 5
+    internal fun strategyFor(attempt: Int, kind: ProxyStore.Kind, jobNoAudio: Boolean = false): Strategy {
+        val level = if (attempt == 0) 0 else 1 + (attempt - 1) % 5
         // Sound is dropped only when it is known to be the problem (or for the scrub proxy, which never has it).
-        val noAudio = job.noAudio || job.kind == ProxyStore.Kind.SCRUB
+        val noAudio = jobNoAudio || kind == ProxyStore.Kind.SCRUB
         return when (level) {
-            0, 1 -> Strategy(noAudio, null, false, false)            // as designed (1: again, after codecs were freed)
-            2 -> Strategy(noAudio, null, true, false)               // software decoders allowed as a fallback
-            3 -> Strategy(noAudio, 432, true, false)                // a smaller picture is lighter on every codec
-            4 -> Strategy(noAudio, 432, true, true)                 // the software encoder first
-            else -> Strategy(true, 360, true, true)                 // the lightest form that still serves playback
+            0, 1 -> Strategy(noAudio, null, false, false, disableBFrames = true, maxThroughput = true)
+            2 -> Strategy(noAudio, null, true, false, disableBFrames = false, maxThroughput = true)
+            3 -> Strategy(noAudio, ProxyStore.PLAY_SHORT_SIDE_LOW, true, false, disableBFrames = false, maxThroughput = false)
+            4 -> Strategy(noAudio, ProxyStore.PLAY_SHORT_SIDE_LOW, true, true, disableBFrames = false, maxThroughput = false)
+            else -> Strategy(true, ProxyStore.PLAY_SHORT_SIDE_TINY, true, true, disableBFrames = false, maxThroughput = false)
         }
     }
 
@@ -102,28 +109,39 @@ class ProxyBuilder(
     /** The play-proxy short side for [a]: the app setting if provided, else its device tier. */
     private fun playShortSide(a: MediaAsset): Int = playSideProvider(a)
 
+    /** Source frame rate cache so each asset is only probed once during a session. */
+    private val sourceFpsCache = HashMap<String, Float>()
+
     init {
         // Proxies made with earlier settings carry another revision in their name; they are no
-        // longer used, so reclaim the space. A previous short-side play proxy stays until its
-        // replacement is ready, so playback never falls back to the heavy original meanwhile.
+        // longer used, so reclaim the space. Keep `.failed` sentinels for the current revision
+        // so failed assets are not retried on every app launch.
         dir.listFiles()?.forEach { f ->
-            val keep = "_r${ProxyStore.REVISION}_s" in f.name || "_e${ProxyStore.PLAY_REVISION}_p" in f.name || "_seek." in f.name
+            val keep = "_r${ProxyStore.REVISION}_s" in f.name ||
+                "_e${ProxyStore.PLAY_REVISION}_p" in f.name ||
+                "_seek." in f.name ||
+                f.name.endsWith(".tmp")
             if (!keep) f.delete()
         }
     }
 
     /**
-     * Queues whatever [a] still needs; proxies that already exist are reported straight away.
-     * [clipByClip] (an import) keeps the file's two proxies together at the end of the queue,
-     * so each clip is finished before the next starts.
+     * Single-pass proxy scheduling: every video builds exactly ONE edit-friendly [ProxyStore.Kind.PLAY]
+     * proxy (H.264, short GOP, zero B-frames, embedded AAC audio). That single file serves smooth
+     * playback, fast scrubbing, and filmstrip thumbnails — no duplicate SCRUB/SEEKABLE passes.
      */
     fun enqueue(a: MediaAsset, clipByClip: Boolean = false) {
         if (a.type != MediaType.VIDEO) return
-        enqueue(a, ProxyStore.Kind.SCRUB, clipByClip)
-        if (DeviceProfiler.needsPlayProxy(a)) enqueue(a, ProxyStore.Kind.PLAY, clipByClip)
-        // A seekable copy made earlier is picked up again.
-        ProxyStore.existing(dir, a.id, a.durationMs, ProxyStore.Kind.SEEKABLE, playShortSide(a))
-            ?.let { onReady(a.id, ProxyStore.Kind.SEEKABLE, it.absolutePath) }
+        enqueue(a, ProxyStore.Kind.PLAY, clipByClip)
+    }
+
+    /** True if [a] already has a proxy ready, queued, running, or permanently marked failed. */
+    fun hasOrPending(a: MediaAsset): Boolean {
+        val side = playShortSide(a)
+        if (ProxyStore.existing(dir, a.id, a.durationMs, ProxyStore.Kind.PLAY, side) != null) return true
+        if (isGivenUp(a.id, a.durationMs, ProxyStore.Kind.PLAY, side)) return true
+        fun same(j: Job?) = j != null && j.asset.id == a.id && j.kind == ProxyStore.Kind.PLAY
+        return same(currentJob) || queue.any { same(it) }
     }
 
     /**
@@ -264,29 +282,41 @@ class ProxyBuilder(
             poll()
             return
         }
-        val st = strategyFor(job)
+        val st = strategyFor(job.attempt, job.kind, job.noAudio)
         val designed = if (job.kind == ProxyStore.Kind.SCRUB) ProxyStore.SCRUB_SHORT_SIDE else playShortSide(a)
         val target = min(designed, st.shortSide ?: designed)
         val (outW, outH) = ProxyStore.outputSize(a.width, a.height, job.kind, target)
-        // The two proxies together are budgeted at about 500 MB per hour of footage:
-        //  - scrub: every frame a keyframe, which is costly, so it is small and keeps only [ProxyStore.SCRUB_FPS]
-        //    frames a second. That is still a new picture every tenth of a second while dragging.
-        //  - play: ordinary H.264 at no more than 30 frames a second, with its sound at a modest rate.
+        val sourceUri = Uri.parse(a.uriString)
+        val sourceFps = sourceFpsCache.getOrPut(a.id) { DeviceProfiler.probeFps(context, sourceUri) }
+        // The two proxies together stay compact and ultra-fast to seek:
+        //  - scrub: 240p short side, 10 fps, all-intra (every frame a keyframe), zero B-frames, no audio.
+        //  - play: short side 540 (432/360 fallback or user ratio), ≤30 fps, 0.25 s GOP, zero B-frames.
         val scrub = job.kind == ProxyStore.Kind.SCRUB
-        val fps = if (scrub) ProxyStore.SCRUB_FPS else ProxyStore.PLAY_MAX_FPS
+        val targetFps = if (scrub) ProxyStore.SCRUB_FPS else min(sourceFps, ProxyStore.PLAY_MAX_FPS)
+        val videoBps = estimateVideoBitrate(outW, outH, targetFps, scrub)
         val settings = VideoEncoderSettings.Builder()
-        if (scrub) settings.setBitrate((outW * outH * fps * 0.35f).toInt().coerceIn(200_000, 600_000)).setiFrameIntervalSeconds(0f)
-        // Constant bitrate: left to itself the phone's encoder ignores a low target and spends about 1 Mbps anyway.
-        // The short keyframe interval costs some size; the bitrate is raised a little to keep the picture as clean.
-        // Where the phone's H.264 encoder has no constant-bitrate mode (MediaTek's, for one), variable: asked for a mode
-        // it does not have, it refuses the job outright.
-        else settings.setBitrate((outW * outH * fps * 0.062f).toInt().coerceIn(400_000, 1_400_000)).setiFrameIntervalSeconds(ProxyStore.PLAY_KEYFRAME_S)
-            .setBitrateMode(if (cbrH264) MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR else MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
-        val effects = ArrayList<Effect>()
-        effects += Presentation.createForHeight(outH)
-        val videoBps = if (scrub) (outW * outH * fps * 0.35f).toLong().coerceIn(200_000, 600_000) else (outW * outH * fps * 0.062f).toLong().coerceIn(400_000, 1_400_000)
+        if (scrub) {
+            settings.setBitrate(videoBps.toInt()).setiFrameIntervalSeconds(0f)
+        } else {
+            // Constant bitrate keeps encoders from overspending on low-res proxies; fall back to
+            // VBR on chipsets (e.g. MediaTek) whose H.264 encoder does not advertise CBR.
+            settings.setBitrate(videoBps.toInt())
+                .setiFrameIntervalSeconds(ProxyStore.PLAY_KEYFRAME_S)
+                .setBitrateMode(if (cbrH264) MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR else MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+        }
+        // Zero B-frames removes reorder/DPB latency so seeks and cuts land immediately.
+        if (st.disableBFrames) settings.setMaxBFrames(0)
+        // Ask the encoder to run flat out instead of pacing proxy builds to real time.
+        if (st.maxThroughput) settings.setEncoderPerformanceParameters(Short.MAX_VALUE.toInt(), 1)
+        val effects = ArrayList<Effect>(2)
+        // Drop redundant frames before scaling so SCRUB drops 20-60fps to 10fps and PLAY caps 60fps+ to 30fps.
+        if (shouldDropFrames(sourceFps, targetFps)) {
+            effects += FrameDropEffect.createDefaultFrameDropEffect(targetFps)
+        }
+        // Scale by short side so portrait (e.g. 1080x1920, 2160x3840) and rotated clips keep exact target geometry.
+        effects += Presentation.createForShortSide(target)
         expectedBytes = (videoBps + if (scrub || st.noAudio) 0 else 96_000) * (a.durationMs * 1000L) / 8_000_000L
-        val item = EditedMediaItem.Builder(MediaItem.fromUri(Uri.parse(a.uriString)))
+        val item = EditedMediaItem.Builder(MediaItem.fromUri(sourceUri))
             .setRemoveAudio(scrub || st.noAudio)
             .setEffects(Effects(emptyList(), effects))
             .build()
@@ -353,8 +383,35 @@ class ProxyBuilder(
     fun isGivenUp(assetId: String, durationMs: Long, kind: ProxyStore.Kind, playShortSide: Int): Boolean =
         File(dir, ProxyStore.fileFor(dir, assetId, durationMs, kind, playShortSide).name + ".failed").exists()
 
+    /**
+     * Discards every queued or in-flight [Kind.PLAY] job whose short side differs from [keepSide],
+     * deleting its temp output. Called when the user changes the Proxy Ratio so a proxy still
+     * encoding at the OLD size is not finished and left on disk. Jobs already at [keepSide]
+     * (including .failed sentinels that should be retried) are left alone.
+     */
+    fun cancelStaleShortSides(keepSide: Int) {
+        val stale = queue.filter {
+            it.kind == ProxyStore.Kind.PLAY && playShortSide(it.asset) != keepSide
+        }
+        queue.removeAll { it.kind == ProxyStore.Kind.PLAY && playShortSide(it.asset) != keepSide }
+        val j = currentJob
+        if (j != null && j.kind == ProxyStore.Kind.PLAY && playShortSide(j.asset) != keepSide) {
+            current?.cancel()
+            currentTmp?.delete()
+            current = null
+            currentJob = null
+            // The remaining queued jobs may include the wanted size; re-pump.
+            pump()
+            return
+        }
+        if (stale.isNotEmpty()) {
+            android.util.Log.i("ProxyBuilder", "cancelStaleShortSides: dropped ${stale.size} stale-size PLAY job(s), keep=$keepSide")
+        }
+    }
+
     /** Drops every job for these assets, stopping the one running now if it is theirs. */
     fun cancel(assetIds: Set<String>) {
+        assetIds.forEach { sourceFpsCache.remove(it) }
         queue.removeAll { it.asset.id in assetIds }
         val j = currentJob ?: return
         if (j.asset.id !in assetIds) return
@@ -395,6 +452,25 @@ class ProxyBuilder(
     companion object {
         /** Tries before giving up and recording a sentinel. Each try escalates the strategy. */
         const val MAX_ATTEMPTS = 8
+
+        /** Only insert FrameDropEffect when the source actually runs faster than the target cap. */
+        internal fun shouldDropFrames(sourceFps: Float, targetFps: Float): Boolean =
+            sourceFps > targetFps + 1f
+
+        /**
+         * Target video bitrate in bps for a proxy.
+         * Higher bpp for all-intra SCRUB (no inter-frame prediction), tighter bpp for GOP PLAY.
+         */
+        internal fun estimateVideoBitrate(outW: Int, outH: Int, targetFps: Float, scrub: Boolean): Long {
+            val safeFps = targetFps.coerceAtLeast(1f)
+            return if (scrub) {
+                (outW * outH * safeFps * 0.35f).toLong().coerceIn(200_000L, 600_000L)
+            } else {
+                // Scale upper cap gently for 1080p user-selected proxies while keeping 540p/432p lean.
+                val maxBps = if (min(outW, outH) >= 900) 4_000_000L else 1_400_000L
+                (outW * outH * safeFps * 0.062f).toLong().coerceIn(400_000L, maxBps)
+            }
+        }
     }
 }
 

@@ -246,10 +246,10 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
 
     /** PLAY proxy short side for a user-visible Proxy Ratio (1:1 keeps source size). */
     private fun playShortSideForRatio(ratio: PreviewQualityRatio): Int = when (ratio) {
-        PreviewQualityRatio.RATIO_1_1 -> 1080
+        PreviewQualityRatio.RATIO_1_1 -> ProxyStore.PLAY_SHORT_SIDE_FULL
         PreviewQualityRatio.RATIO_1_2 -> ProxyStore.PLAY_SHORT_SIDE
         PreviewQualityRatio.RATIO_1_4 -> ProxyStore.PLAY_SHORT_SIDE_LOW
-        PreviewQualityRatio.RATIO_1_8 -> 360
+        PreviewQualityRatio.RATIO_1_8 -> ProxyStore.PLAY_SHORT_SIDE_TINY
     }
 
     /**
@@ -283,7 +283,8 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             project = st.project,
             playheadMs = st.playheadMs,
             playing = st.isPlaying && clockRunning,
-            exact = true
+            exact = true,
+            preferredPlayShortSide = playShortSideForRatio(st.appSettings.proxyRatio)
         )
     }
     @Volatile private var seekEpoch: Long = 0L
@@ -506,7 +507,8 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             playing = transportPlaying && clockRunning,
             exact = exact,
             light = light,
-            soloClipId = state.soloAuditionClipId
+            soloClipId = state.soloAuditionClipId,
+            preferredPlayShortSide = playShortSideForRatio(state.appSettings.proxyRatio)
         )
     }
 
@@ -526,7 +528,14 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             }
             state.playheadMs
         } else {
-            (state.playheadMs + dt).coerceAtMost(total)
+            // Audio/Primary-Video Master Clock: follow the real hardware player position so
+            // video, audio, and overlays never drift apart. Fall back to dt only inside gaps.
+            val hwClock = layerEngine.masterClockMs(state.project, state.playheadMs)
+            if (hwClock != null) {
+                hwClock.coerceIn(state.playheadMs, total)
+            } else {
+                (state.playheadMs + dt).coerceAtMost(total)
+            }
         }
         if (nextMs != state.playheadMs) _uiState.update { it.copy(playheadMs = nextMs) }
         if (nextMs >= total && clockRunning) {
@@ -552,7 +561,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         // starting the players here while the clock is held makes them run ahead and freeze.
         clockRunning = false
         lastDisplayFrameMs = SystemClock.elapsedRealtime()
-        playbackHoldUntilMs = SystemClock.elapsedRealtime() + 1000L
+        playbackHoldUntilMs = SystemClock.elapsedRealtime() + 1500L
         // Paused prepare: loads/seeks every lane at the playhead without starting transport.
         syncPlayerLayers(exact = true)
         _uiState.update { it.copy(isPlaying = true) }
@@ -893,6 +902,15 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         // The new size is a new file name: re-enqueue so PLAY proxies rebuild at the chosen
         // size (the old size keeps serving playback until the new one lands).
         ensureProxyVideosForProject()
+        // DISCARD in-flight/queued proxies: when the user switches the ratio while a proxy at
+        // the OLD size is still processing, stop that job and delete its temp file so it is
+        // not finished and left on disk (or silently shown as if it were the new setting).
+        // Only cancel jobs whose short side differs from the requested one; jobs already at
+        // the new size are untouched.
+        val desiredSide = playShortSideForRatio(ratio)
+        proxyBuilder.cancelStaleShortSides(desiredSide)
+        // Re-sync immediately in case a PLAY proxy at the new ratio already exists on disk.
+        syncPlayerLayers(exact = true)
         requestRenderFrame(computeScopes = false, fastMode = false)
     }
 
@@ -973,7 +991,18 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 appSettings = nextSettings,
-                statusToast = if (enabled) "Edit-Friendly conversion enabled on import" else "Direct original video import enabled"
+                statusToast = if (enabled) "Extra seekable copy enabled for imports" else "Single-pass edit proxy enabled"
+            )
+        }
+    }
+
+    fun setSeparateAudioOnInsert(enabled: Boolean) {
+        val nextSettings = _uiState.value.appSettings.copy(separateAudioOnInsert = enabled)
+        MediaPipeline.saveSettings(appContext, nextSettings)
+        _uiState.update {
+            it.copy(
+                appSettings = nextSettings,
+                statusToast = if (enabled) "Video audio will split to a separate track" else "Video clips keep embedded audio for tighter sync"
             )
         }
     }
@@ -1344,10 +1373,8 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             val imported = mutableListOf<MediaAsset>()
             try {
                 uris.forEachIndexed { idx, uri ->
-                    // "Convert to edit-friendly" now means: also keep a seekable stream copy.
-                    val prefix = if (settings.convertMediaToEditFriendly) "Optimizing" else "Importing"
                     _uiState.update {
-                        it.copy(importProgressMessage = "$prefix ${idx + 1}/${uris.size}...")
+                        it.copy(importProgressMessage = "Importing ${idx + 1}/${uris.size}...")
                     }
                     val importedAsset = MediaPipeline.importMediaUri(appContext, uri, forcedType, settings)
                     if (importedAsset != null) {
@@ -1501,14 +1528,8 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * Queues every proxy the project still needs (SCRUB + PLAY per video). The builder reports
-     * proxies that already exist on disk immediately, so this is cheap on every open. Imported
-     * assets are profiled for their playback tier first (one short decode each, off main).
-     *
-     * Scope is deliberately narrow: only assets actually on the timeline, plus assets imported
-     * during this app session. Media sitting unused in the bin is not optimized until it is
-     * placed on the timeline (or re-imported), which keeps proxy work off files the user may
-     * never use.
+     * Queues a single edit-friendly PLAY proxy per video asset that doesn't already have one
+     * (ready, in-flight, or permanently failed). Never runs duplicate SCRUB or SEEKABLE passes.
      */
     private fun ensureProxyVideosForProject(targetAssets: List<MediaAsset>? = null) {
         val project = _uiState.value.project
@@ -1521,17 +1542,10 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         if (candidates.isEmpty()) return
         val known = _uiState.value.project.assets.associateBy { it.id }
         val dir = ProxyStore.dir(appContext.filesDir)
-        val seekableOnImport = _uiState.value.appSettings.convertMediaToEditFriendly
         for (asset in candidates) {
             val current = known[asset.id] ?: asset
-            val side = DeviceProfiler.proxyShortSide(current.tier)
-            if (ProxyStore.existing(dir, current.id, current.durationMs, ProxyStore.Kind.PLAY, side) == null &&
-                proxyBuilder.isGivenUp(current.id, current.durationMs, ProxyStore.Kind.PLAY, side)
-            ) continue
+            if (proxyBuilder.hasOrPending(current)) continue
             proxyBuilder.enqueue(current, clipByClip = targetAssets != null)
-            // "Convert to edit-friendly" now means: also keep a seekable stream copy, built on
-            // demand for assets whose original cannot be seeked exactly.
-            if (seekableOnImport) proxyBuilder.makeSeekable(current)
         }
         // Reclaim proxies of assets no longer in the project.
         val liveIds = _uiState.value.project.assets.map { it.id }.toSet()
@@ -1639,7 +1653,8 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         desiredStartMs: Long,
         explicitTrackId: String?
     ): Triple<List<TimelineTrack>, List<TimelineClip>, TimelineClip> {
-        val linkId = if (asset.type == MediaType.VIDEO && asset.hasAudio) UUID.randomUUID().toString() else null
+        val separateAudio = _uiState.value.appSettings.separateAudioOnInsert
+        val linkId = if (separateAudio && asset.type == MediaType.VIDEO && asset.hasAudio) UUID.randomUUID().toString() else null
         val dur = asset.durationMs.coerceAtLeast(1500L)
         val anchorStart = desiredStartMs.coerceAtLeast(0L)
 
@@ -1647,7 +1662,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             assetId = asset.id,
             name = asset.name,
             uriString = asset.uriString,
-            proxyUriString = asset.proxyPath,
+            proxyUriString = asset.proxyVideoPath ?: asset.proxyPath,
             type = asset.type,
             trackId = explicitTrackId ?: "V1",
             startTimeMs = anchorStart,

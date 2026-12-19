@@ -6,6 +6,7 @@ import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Process
 import android.view.Surface
 import android.view.TextureView
 import com.example.engine.ShapeAndMaskEngine
@@ -17,18 +18,25 @@ import com.example.render.FxPass
 import com.example.render.gl.EglCore
 import com.example.render.gl.GlUtil
 import com.example.render.gl.ShaderLib
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.max
 
 /**
  * A lane surface that shows a player's output with the clip's grade, visual FX and masks applied,
  * using the same GLSL the export compositor uses.
  *
- * The player renders into [videoSurface]; this view samples it as an OES texture, shades it at the
- * surface size and draws the result into its own window surface. Scale, offset, rotation and
- * opacity stay in the caller's `graphicsLayer`, exactly as they were with a plain `TextureView`.
- *
- * All GL work happens on a private render thread; [setLook] only publishes parameters, so the UI
- * thread never blocks on EGL. Masks refresh at 10 Hz and pixel-derived masks (luma, chroma, AI)
- * are neutral here — they are exact at rest and in export, which is the documented divergence.
+ * Performance characteristics:
+ * - Dedicated render thread at [Process.THREAD_PRIORITY_DISPLAY] (matching Graden's GradeGl).
+ * - Coalesced frame draws via [drawPending] so bursts never queue redundant swaps.
+ * - Dirty-checked [setLook] so unchanged 60/120 Hz playhead ticks never trigger extra swaps.
+ * - Direct single-pass OES -> window draw when grade/FX/masks are neutral (zero FBO copy).
+ * - Pre-queried uniform/attrib locations and reusable direct quad/matte buffers (no per-frame GC).
+ * - Downscaled matte rasterization (<= 320 px long edge, GPU bilinearly filtered) refreshed at 10 Hz.
+ * - [setDrawEnabled] pauses GPU swaps while the paused composite bitmap owns the viewport,
+ *   keeping the EGL context and decoder surface warm for instant zero-flash playback start.
  */
 class GradedVideoView(context: Context) : TextureView(context), TextureView.SurfaceTextureListener {
 
@@ -37,18 +45,11 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
     var videoSurface: Surface? = null
         private set
 
-    /**
-     * Set when [videoSurface] becomes usable. The caller that wants the surface polls it or
-     * registers a one-shot callback; the surface is published on the render thread, so the
-     * player must be attached from a callback rather than read directly.
-     */
+    /** Called on the render thread once [videoSurface] is usable. */
     @Volatile
     var onSurfaceReady: ((Surface) -> Unit)? = null
 
-    /**
-     * Set just before [videoSurface] is released, so the owner can detach the player while the
-     * surface is still valid. Detaching after release would crash the player.
-     */
+    /** Called on the render thread just before [videoSurface] is released. */
     @Volatile
     var onSurfaceRelease: (() -> Unit)? = null
 
@@ -58,14 +59,18 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
     private var masks: List<ClipMask> = emptyList()
     private var localMs: Long = 0L
     private var chromaHex: Long = 0L
+    private var lookDirty = true
 
-    private class Matte(val texture: Int, val bucket: Long, val key: Int)
+    private class Matte(val texture: Int, val bucket: Long, val key: Int, val w: Int, val h: Int)
 
     private var thread: HandlerThread? = null
     private var handler: Handler? = null
     private var renderer: LaneRenderer? = null
+    private var windowInputSurface: Surface? = null
 
+    private val drawPending = AtomicBoolean(false)
     @Volatile private var frameAvailable = false
+    @Volatile private var drawEnabled = true
     @Volatile private var destroyed = false
 
     init {
@@ -73,7 +78,18 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
         surfaceTextureListener = this
     }
 
-    /** Publishes what to draw. Called on every playhead tick and on any grade/FX edit. */
+    /**
+     * Enables or pauses GPU presentation for this lane. While false (e.g. paused with the exact
+     * composite visible on top), incoming decoder frames are still latched when needed, but no
+     * redundant shader passes or `eglSwapBuffers()` occur.
+     */
+    fun setDrawEnabled(enabled: Boolean) {
+        if (drawEnabled == enabled) return
+        drawEnabled = enabled
+        if (enabled) scheduleDraw()
+    }
+
+    /** Publishes what to draw. Skips scheduling a redraw when nothing visually changed. */
     fun setLook(
         grade: ColorGrade,
         fx: List<FxPass>,
@@ -81,18 +97,40 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
         localMs: Long,
         chromaHex: Long
     ) {
-        val masksChanged = synchronized(lookLock) {
-            val changed = this.masks !== masks
-            this.grade = grade
-            this.fx = fx
-            this.masks = masks
-            this.localMs = localMs
-            this.chromaHex = chromaHex
-            changed
+        val (shouldDraw, masksChanged) = synchronized(lookLock) {
+            val masksDiff = this.masks != masks
+            val gradeDiff = this.grade != grade
+            val fxDiff = this.fx != fx
+            val chromaDiff = this.chromaHex != chromaHex
+            val timeSensitive = masks.isNotEmpty() && (localMs / 100L) != (this.localMs / 100L) ||
+                fx.any { isTimeAnimatedFx(it.type) } && localMs != this.localMs
+
+            val changed = masksDiff || gradeDiff || fxDiff || chromaDiff || timeSensitive
+            if (changed) {
+                this.grade = grade
+                this.fx = fx
+                this.masks = masks
+                this.localMs = localMs
+                this.chromaHex = chromaHex
+                this.lookDirty = true
+            }
+            (changed && drawEnabled) to masksDiff
         }
-        handler?.post {
-            if (masksChanged) renderer?.invalidateMasks()
-            renderer?.draw()
+        if (masksChanged) handler?.post { renderer?.invalidateMasks() }
+        if (shouldDraw) scheduleDraw()
+    }
+
+    private fun isTimeAnimatedFx(type: EffectType): Boolean =
+        type == EffectType.FILM_GRAIN || type == EffectType.GLITCH_VHS
+
+    private fun scheduleDraw() {
+        val h = handler ?: return
+        if (destroyed) return
+        if (drawPending.compareAndSet(false, true)) {
+            h.post {
+                drawPending.set(false)
+                renderer?.draw()
+            }
         }
     }
 
@@ -100,35 +138,47 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
 
     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
         destroyed = false
-        surface.setDefaultBufferSize(width.coerceAtLeast(2), height.coerceAtLeast(2))
-        val t = HandlerThread("lane-grade").apply { start() }
+        drawPending.set(false)
+        val safeW = width.coerceAtLeast(2)
+        val safeH = height.coerceAtLeast(2)
+        surface.setDefaultBufferSize(safeW, safeH)
+        val inputSurface = Surface(surface)
+        windowInputSurface = inputSurface
+        val t = HandlerThread("lane-grade", Process.THREAD_PRIORITY_DISPLAY).apply { start() }
         thread = t
         val h = Handler(t.looper)
         handler = h
         h.post {
             runCatching {
                 val egl = EglCore()
-                val window = egl.createWindowSurface(Surface(surface))
+                val window = egl.createWindowSurface(inputSurface)
                 egl.makeCurrent(window)
-                val r = LaneRenderer(egl, window, width.coerceAtLeast(2), height.coerceAtLeast(2))
+                val r = LaneRenderer(egl, window, safeW, safeH)
                 renderer = r
                 videoSurface = r.playerSurface
                 onSurfaceReady?.invoke(r.playerSurface)
-                r.draw()
-            }.onFailure { t.quitSafely() }
+                if (drawEnabled) r.draw()
+            }.onFailure {
+                runCatching { inputSurface.release() }
+                windowInputSurface = null
+                t.quitSafely()
+            }
         }
     }
 
     override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
-        surface.setDefaultBufferSize(width.coerceAtLeast(2), height.coerceAtLeast(2))
+        val safeW = width.coerceAtLeast(2)
+        val safeH = height.coerceAtLeast(2)
+        surface.setDefaultBufferSize(safeW, safeH)
         handler?.post {
-            renderer?.resize(width.coerceAtLeast(2), height.coerceAtLeast(2))
-            renderer?.draw()
+            renderer?.resize(safeW, safeH)
+            if (drawEnabled) renderer?.draw()
         }
     }
 
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
         destroyed = true
+        drawPending.set(false)
         stopRenderer()
         return true
     }
@@ -137,15 +187,18 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
 
     private fun onFrame() {
         frameAvailable = true
-        handler?.post { renderer?.draw() }
+        if (drawEnabled) scheduleDraw()
     }
 
     private fun stopRenderer() {
         val h = handler
         val t = thread
+        val inputSurface = windowInputSurface
         handler = null
         thread = null
+        windowInputSurface = null
         if (h == null) {
+            runCatching { inputSurface?.release() }
             t?.quitSafely()
             return
         }
@@ -155,8 +208,69 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             runCatching { renderer?.release() }
             renderer = null
             videoSurface = null
+            runCatching { inputSurface?.release() }
             t?.quitSafely()
         }
+    }
+
+    // ------------------------------------------------------------------ program helpers
+
+    private class OesProg(val id: Int) {
+        val aPos = GLES20.glGetAttribLocation(id, "aPos")
+        val aUv = GLES20.glGetAttribLocation(id, "aUv")
+        val uTex = GLES20.glGetUniformLocation(id, "uTex")
+        val uTexMatrix = GLES20.glGetUniformLocation(id, "uTexMatrix")
+        val uAlpha = GLES20.glGetUniformLocation(id, "uAlpha")
+    }
+
+    private class BlitProg(val id: Int) {
+        val aPos = GLES20.glGetAttribLocation(id, "aPos")
+        val aUv = GLES20.glGetAttribLocation(id, "aUv")
+        val uTex = GLES20.glGetUniformLocation(id, "uTex")
+    }
+
+    private class GradeProg(val id: Int) {
+        val aPos = GLES20.glGetAttribLocation(id, "aPos")
+        val aUv = GLES20.glGetAttribLocation(id, "aUv")
+        val uTex = GLES20.glGetUniformLocation(id, "uTex")
+        val uLift = GLES20.glGetUniformLocation(id, "uLift")
+        val uGamma = GLES20.glGetUniformLocation(id, "uGamma")
+        val uGain = GLES20.glGetUniformLocation(id, "uGain")
+        val uOffset = GLES20.glGetUniformLocation(id, "uOffset")
+        val uContrast = GLES20.glGetUniformLocation(id, "uContrast")
+        val uPivot = GLES20.glGetUniformLocation(id, "uPivot")
+        val uSat = GLES20.glGetUniformLocation(id, "uSat")
+        val uTemp = GLES20.glGetUniformLocation(id, "uTemp")
+        val uTint = GLES20.glGetUniformLocation(id, "uTint")
+        val uShadows = GLES20.glGetUniformLocation(id, "uShadows")
+        val uHighlights = GLES20.glGetUniformLocation(id, "uHighlights")
+        val uColorBoost = GLES20.glGetUniformLocation(id, "uColorBoost")
+    }
+
+    private class FxProg(val id: Int) {
+        val aPos = GLES20.glGetAttribLocation(id, "aPos")
+        val aUv = GLES20.glGetAttribLocation(id, "aUv")
+        val uTex = GLES20.glGetUniformLocation(id, "uTex")
+        val uFxType = GLES20.glGetUniformLocation(id, "uFxType")
+        val uParams = GLES20.glGetUniformLocation(id, "uParams")
+        val uKeyColor = GLES20.glGetUniformLocation(id, "uKeyColor")
+        val uTexel = GLES20.glGetUniformLocation(id, "uTexel")
+        val uTimeSec = GLES20.glGetUniformLocation(id, "uTimeSec")
+    }
+
+    private class CutoutProg(val id: Int) {
+        val aPos = GLES20.glGetAttribLocation(id, "aPos")
+        val aUv = GLES20.glGetAttribLocation(id, "aUv")
+        val uTex = GLES20.glGetUniformLocation(id, "uTex")
+        val uMatteTex = GLES20.glGetUniformLocation(id, "uMatteTex")
+    }
+
+    private class IsolateProg(val id: Int) {
+        val aPos = GLES20.glGetAttribLocation(id, "aPos")
+        val aUv = GLES20.glGetAttribLocation(id, "aUv")
+        val uOrigTex = GLES20.glGetUniformLocation(id, "uOrigTex")
+        val uFxTex = GLES20.glGetUniformLocation(id, "uFxTex")
+        val uMatteTex = GLES20.glGetUniformLocation(id, "uMatteTex")
     }
 
     // ------------------------------------------------------------------ renderer
@@ -171,27 +285,35 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
         private val source = SurfaceTexture(oes)
         val playerSurface: Surface = Surface(source)
 
-        private val oesProgram = GlUtil.link(ShaderLib.OES_VERTEX, ShaderLib.OES_DRAW_FRAGMENT)
-        private val blitProgram = GlUtil.link(ShaderLib.QUAD_VERTEX, ShaderLib.SIMPLE_BLIT_FRAGMENT)
-        private val gradeProgram = GlUtil.link(ShaderLib.QUAD_VERTEX, ShaderLib.COLOR_GRADE_FRAGMENT)
-        private val fxProgram = GlUtil.link(ShaderLib.QUAD_VERTEX, ShaderLib.VISUAL_FX_FRAGMENT)
-        private val cutoutProgram = GlUtil.link(ShaderLib.QUAD_VERTEX, ShaderLib.ALPHA_CUTOUT_FRAGMENT)
-        private val isolateProgram = GlUtil.link(ShaderLib.QUAD_VERTEX, ShaderLib.ISOLATE_MASK_FRAGMENT)
+        private val oesProg = OesProg(GlUtil.link(ShaderLib.OES_VERTEX, ShaderLib.OES_DRAW_FRAGMENT))
+        private val blitProg = BlitProg(GlUtil.link(ShaderLib.QUAD_VERTEX, ShaderLib.SIMPLE_BLIT_FRAGMENT))
+        private val gradeProg = GradeProg(GlUtil.link(ShaderLib.QUAD_VERTEX, ShaderLib.COLOR_GRADE_FRAGMENT))
+        private val fxProg = FxProg(GlUtil.link(ShaderLib.QUAD_VERTEX, ShaderLib.VISUAL_FX_FRAGMENT))
+        private val cutoutProg = CutoutProg(GlUtil.link(ShaderLib.QUAD_VERTEX, ShaderLib.ALPHA_CUTOUT_FRAGMENT))
+        private val isolateProg = IsolateProg(GlUtil.link(ShaderLib.QUAD_VERTEX, ShaderLib.ISOLATE_MASK_FRAGMENT))
+
+        private val quadBuf: FloatBuffer = ByteBuffer.allocateDirect(GlUtil.FULL_QUAD.size * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+            .apply { put(GlUtil.FULL_QUAD).position(0) }
 
         private val texMatrix = FloatArray(16)
+        private var hasTextureA = false
+        private var hasOesFrame = false
 
-        /** Surface size; updated by [resize] when the view is laid out again. */
         private var width = initialWidth
         private var height = initialHeight
 
-        private var textureA = GlUtil.createTexture2D(width, height)
-        private var fboA = GlUtil.createFbo(textureA)
-        private var textureB = GlUtil.createTexture2D(width, height)
-        private var fboB = GlUtil.createFbo(textureB)
+        // Lazily allocated FBOs: neutral video takes the direct single-pass OES -> window path.
+        private var textureA = 0
+        private var fboA = 0
+        private var textureB = 0
+        private var fboB = 0
         private var textureOrig = 0
         private var fboOrig = 0
 
         private val mattes = HashMap<MaskScope, Matte>()
+        private var matteBuf: ByteBuffer? = null
 
         init {
             source.setOnFrameAvailableListener { onFrame() }
@@ -202,10 +324,7 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             width = w
             height = h
             releaseTargets()
-            textureA = GlUtil.createTexture2D(w, h)
-            fboA = GlUtil.createFbo(textureA)
-            textureB = GlUtil.createTexture2D(w, h)
-            fboB = GlUtil.createFbo(textureB)
+            synchronized(lookLock) { lookDirty = true }
         }
 
         fun invalidateMasks() {
@@ -213,13 +332,43 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             mattes.clear()
         }
 
+        private fun ensurePingPongTargets() {
+            if (fboA != 0 && fboB != 0) return
+            textureA = GlUtil.createTexture2D(width, height)
+            fboA = GlUtil.createFbo(textureA)
+            textureB = GlUtil.createTexture2D(width, height)
+            fboB = GlUtil.createFbo(textureB)
+            hasTextureA = false
+        }
+
+        private fun ensureOrigTarget() {
+            if (textureOrig != 0) return
+            textureOrig = GlUtil.createTexture2D(width, height)
+            fboOrig = GlUtil.createFbo(textureOrig)
+        }
+
+        private fun drawQuadCached(aPos: Int, aUv: Int) {
+            if (aPos >= 0) {
+                quadBuf.position(0)
+                GLES20.glEnableVertexAttribArray(aPos)
+                GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, quadBuf)
+            }
+            if (aUv >= 0) {
+                quadBuf.position(2)
+                GLES20.glEnableVertexAttribArray(aUv)
+                GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, 16, quadBuf)
+            }
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        }
+
         fun draw() {
-            if (destroyed) return
+            if (destroyed || !drawEnabled) return
             val freshFrame = frameAvailable
             if (freshFrame) {
                 runCatching { source.updateTexImage() }
                 source.getTransformMatrix(texMatrix)
                 frameAvailable = false
+                hasOesFrame = true
             }
 
             val gradeSnapshot: ColorGrade
@@ -227,49 +376,75 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             val masksSnapshot: List<ClipMask>
             val localSnapshot: Long
             val chromaSnapshot: Long
+            val dirty: Boolean
             synchronized(lookLock) {
                 gradeSnapshot = grade
                 fxSnapshot = fx
                 masksSnapshot = masks
                 localSnapshot = localMs
                 chromaSnapshot = chromaHex
+                dirty = lookDirty
+                lookDirty = false
             }
+
+            if (!freshFrame && !dirty) return
 
             egl.makeCurrent(window)
 
-            // 1. Decoder frame -> A, sampled through the SurfaceTexture transform — only when a
-            // fresh frame arrived. Still-image clips produce exactly one frame; re-sampling the
-            // OES texture afterwards is harmless, but re-presenting the cached texture A is what
-            // keeps the still (and every grade/FX edit) correct without a new decoder frame.
-            if (freshFrame) {
+            val needsShading = !gradeSnapshot.isNeutral || fxSnapshot.isNotEmpty() || masksSnapshot.isNotEmpty()
+            if (!needsShading) {
+                // Fast single-pass path: sample decoded OES texture directly to the window surface.
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+                GLES20.glViewport(0, 0, width, height)
+                GLES20.glDisable(GLES20.GL_BLEND)
+                if (hasOesFrame) {
+                    GLES20.glUseProgram(oesProg.id)
+                    GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                    GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oes)
+                    GLES20.glUniform1i(oesProg.uTex, 0)
+                    GLES20.glUniformMatrix4fv(oesProg.uTexMatrix, 1, false, texMatrix, 0)
+                    GLES20.glUniform1f(oesProg.uAlpha, 1f)
+                    drawQuadCached(oesProg.aPos, oesProg.aUv)
+                } else {
+                    GLES20.glClearColor(0f, 0f, 0f, 0f)
+                    GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                }
+                egl.swapBuffers(window)
+                return
+            }
+
+            ensurePingPongTargets()
+
+            // Latch the latest OES frame into texture A when a fresh frame arrived or FBO was recreated.
+            if (hasOesFrame && (freshFrame || !hasTextureA)) {
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboA)
                 GLES20.glViewport(0, 0, width, height)
                 GLES20.glDisable(GLES20.GL_BLEND)
-                useProgram(oesProgram)
+                GLES20.glUseProgram(oesProg.id)
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
                 GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oes)
-                GLES20.glUniform1i(location(oesProgram, "uTex"), 0)
-                GLES20.glUniformMatrix4fv(location(oesProgram, "uTexMatrix"), 1, false, texMatrix, 0)
-                GLES20.glUniform1f(location(oesProgram, "uAlpha"), 1f)
-                GlUtil.drawQuad(oesProgram, GlUtil.FULL_QUAD)
+                GLES20.glUniform1i(oesProg.uTex, 0)
+                GLES20.glUniformMatrix4fv(oesProg.uTexMatrix, 1, false, texMatrix, 0)
+                GLES20.glUniform1f(oesProg.uAlpha, 1f)
+                drawQuadCached(oesProg.aPos, oesProg.aUv)
+                hasTextureA = true
             }
 
             val isolateMasks = masksSnapshot.filter { it.scope == MaskScope.ISOLATE_EFFECTS }
-            if (isolateMasks.isNotEmpty()) {
+            if (isolateMasks.isNotEmpty() && hasTextureA) {
                 ensureOrigTarget()
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboOrig)
                 GLES20.glViewport(0, 0, width, height)
-                useProgram(blitProgram)
-                bindTexture(textureA, 0, "uTex")
-                GlUtil.drawQuad(blitProgram, GlUtil.FULL_QUAD)
+                GLES20.glUseProgram(blitProg.id)
+                bindTex2D(textureA, 0, blitProg.uTex)
+                drawQuadCached(blitProg.aPos, blitProg.aUv)
             }
 
             var curTex = textureA
-            var curFbo = fboA
             var outTex = textureB
             var outFbo = fboB
+            var curFbo = fboA
 
-            /** Renders the current result into the spare target, then swaps the two. */
             fun step(render: (input: Int, targetFbo: Int) -> Unit) {
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, outFbo)
                 GLES20.glViewport(0, 0, width, height)
@@ -280,115 +455,137 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             }
 
             if (!gradeSnapshot.isNeutral) {
-                step { input, target -> runGrade(gradeSnapshot, input, target) }
+                step { input, _ -> runGrade(gradeSnapshot, input) }
             }
             for (pass in fxSnapshot) {
-                step { input, target -> runFx(pass, chromaSnapshot, input, target) }
+                step { input, _ -> runFx(pass, chromaSnapshot, input) }
             }
 
             if (masksSnapshot.any { it.scope == MaskScope.ALPHA_CUTOUT }) {
                 val matte = matteTexture(MaskScope.ALPHA_CUTOUT, masksSnapshot, localSnapshot)
                 if (matte != 0) {
-                    step { input, target -> runCutout(input, matte, target) }
+                    step { input, _ -> runCutout(input, matte) }
                 }
             }
             if (isolateMasks.isNotEmpty() && textureOrig != 0) {
                 val matte = matteTexture(MaskScope.ISOLATE_EFFECTS, masksSnapshot, localSnapshot)
                 if (matte != 0) {
-                    step { input, target -> runIsolate(textureOrig, input, matte, target) }
+                    step { input, _ -> runIsolate(textureOrig, input, matte) }
                 }
             }
 
-            // 2. To the view, stretched like a plain TextureView; the caller fixes the aspect.
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
             GLES20.glViewport(0, 0, width, height)
             GLES20.glDisable(GLES20.GL_BLEND)
             GLES20.glClearColor(0f, 0f, 0f, 0f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-            useProgram(blitProgram)
-            bindTexture(curTex, 0, "uTex")
-            GlUtil.drawQuad(blitProgram, GlUtil.FULL_QUAD)
+            GLES20.glUseProgram(blitProg.id)
+            bindTex2D(curTex, 0, blitProg.uTex)
+            drawQuadCached(blitProg.aPos, blitProg.aUv)
 
             egl.swapBuffers(window)
         }
 
-        private fun runGrade(grade: ColorGrade, input: Int, targetFbo: Int) {
-            useProgram(gradeProgram)
-            bindTexture(input, 0, "uTex")
-            GLES20.glUniform3f(location(gradeProgram, "uLift"), grade.lift.r, grade.lift.g, grade.lift.b)
-            GLES20.glUniform3f(location(gradeProgram, "uGamma"), grade.gamma.r, grade.gamma.g, grade.gamma.b)
-            GLES20.glUniform3f(location(gradeProgram, "uGain"), grade.gain.r, grade.gain.g, grade.gain.b)
-            GLES20.glUniform3f(location(gradeProgram, "uOffset"), grade.offset.r, grade.offset.g, grade.offset.b)
-            GLES20.glUniform1f(location(gradeProgram, "uContrast"), grade.contrast)
-            GLES20.glUniform1f(location(gradeProgram, "uPivot"), grade.pivot)
-            GLES20.glUniform1f(location(gradeProgram, "uSat"), (grade.saturation / 50f).coerceIn(0f, 2.5f))
-            GLES20.glUniform1f(location(gradeProgram, "uTemp"), grade.temp / 100f)
-            GLES20.glUniform1f(location(gradeProgram, "uTint"), grade.tint / 100f)
-            GLES20.glUniform1f(location(gradeProgram, "uShadows"), grade.shadows / 100f)
-            GLES20.glUniform1f(location(gradeProgram, "uHighlights"), grade.highlights / 100f)
-            GLES20.glUniform1f(location(gradeProgram, "uColorBoost"), grade.colorBoost / 100f)
-            GlUtil.drawQuad(gradeProgram, GlUtil.FULL_QUAD)
+        private fun runGrade(grade: ColorGrade, input: Int) {
+            GLES20.glUseProgram(gradeProg.id)
+            bindTex2D(input, 0, gradeProg.uTex)
+            GLES20.glUniform3f(gradeProg.uLift, grade.lift.r, grade.lift.g, grade.lift.b)
+            GLES20.glUniform3f(gradeProg.uGamma, grade.gamma.r, grade.gamma.g, grade.gamma.b)
+            GLES20.glUniform3f(gradeProg.uGain, grade.gain.r, grade.gain.g, grade.gain.b)
+            GLES20.glUniform3f(gradeProg.uOffset, grade.offset.r, grade.offset.g, grade.offset.b)
+            GLES20.glUniform1f(gradeProg.uContrast, grade.contrast)
+            GLES20.glUniform1f(gradeProg.uPivot, grade.pivot)
+            GLES20.glUniform1f(gradeProg.uSat, (grade.saturation / 50f).coerceIn(0f, 2.5f))
+            GLES20.glUniform1f(gradeProg.uTemp, grade.temp / 100f)
+            GLES20.glUniform1f(gradeProg.uTint, grade.tint / 100f)
+            GLES20.glUniform1f(gradeProg.uShadows, grade.shadows / 100f)
+            GLES20.glUniform1f(gradeProg.uHighlights, grade.highlights / 100f)
+            GLES20.glUniform1f(gradeProg.uColorBoost, grade.colorBoost / 100f)
+            drawQuadCached(gradeProg.aPos, gradeProg.aUv)
         }
 
-        private fun runFx(pass: FxPass, chromaHex: Long, input: Int, targetFbo: Int) {
-            useProgram(fxProgram)
-            bindTexture(input, 0, "uTex")
-            GLES20.glUniform1i(location(fxProgram, "uFxType"), fxCode(pass.type))
-            GLES20.glUniform3f(location(fxProgram, "uParams"), pass.p1, pass.p2, pass.p3)
+        private fun runFx(pass: FxPass, chromaHex: Long, input: Int) {
+            GLES20.glUseProgram(fxProg.id)
+            bindTex2D(input, 0, fxProg.uTex)
+            GLES20.glUniform1i(fxProg.uFxType, fxCode(pass.type))
+            GLES20.glUniform3f(fxProg.uParams, pass.p1, pass.p2, pass.p3)
             val key = chromaHex.toInt()
             GLES20.glUniform3f(
-                location(fxProgram, "uKeyColor"),
+                fxProg.uKeyColor,
                 ((key ushr 16) and 0xFF) / 255f,
                 ((key ushr 8) and 0xFF) / 255f,
                 (key and 0xFF) / 255f
             )
-            GLES20.glUniform2f(location(fxProgram, "uTexel"), 1f / width, 1f / height)
-            GLES20.glUniform1f(location(fxProgram, "uTimeSec"), (pass.localMs % 60_000L) / 1000f)
-            GlUtil.drawQuad(fxProgram, GlUtil.FULL_QUAD)
+            GLES20.glUniform2f(fxProg.uTexel, 1f / width, 1f / height)
+            GLES20.glUniform1f(fxProg.uTimeSec, (pass.localMs % 60_000L) / 1000f)
+            drawQuadCached(fxProg.aPos, fxProg.aUv)
         }
 
-        private fun runCutout(input: Int, matte: Int, targetFbo: Int) {
-            useProgram(cutoutProgram)
-            bindTexture(input, 0, "uTex")
-            bindTexture(matte, 1, "uMatteTex")
-            GlUtil.drawQuad(cutoutProgram, GlUtil.FULL_QUAD)
+        private fun runCutout(input: Int, matte: Int) {
+            GLES20.glUseProgram(cutoutProg.id)
+            bindTex2D(input, 0, cutoutProg.uTex)
+            bindTex2D(matte, 1, cutoutProg.uMatteTex)
+            drawQuadCached(cutoutProg.aPos, cutoutProg.aUv)
         }
 
-        private fun runIsolate(orig: Int, fx: Int, matte: Int, targetFbo: Int) {
-            useProgram(isolateProgram)
-            bindTexture(orig, 0, "uOrigTex")
-            bindTexture(fx, 1, "uFxTex")
-            bindTexture(matte, 2, "uMatteTex")
-            GlUtil.drawQuad(isolateProgram, GlUtil.FULL_QUAD)
+        private fun runIsolate(orig: Int, fx: Int, matte: Int) {
+            GLES20.glUseProgram(isolateProg.id)
+            bindTex2D(orig, 0, isolateProg.uOrigTex)
+            bindTex2D(fx, 1, isolateProg.uFxTex)
+            bindTex2D(matte, 2, isolateProg.uMatteTex)
+            drawQuadCached(isolateProg.aPos, isolateProg.aUv)
         }
 
-        /** The matte texture for [scope], rebuilt at most every 100 ms. 0 when no mask applies. */
+        /**
+         * The matte texture for [scope], rasterized at <= 320px long edge (linearly sampled on GPU)
+         * and rebuilt at most every 100 ms using a reused direct ByteBuffer.
+         */
         private fun matteTexture(scope: MaskScope, masks: List<ClipMask>, atMs: Long): Int {
             val bucket = (atMs / 100L) * 100L
             val key = masks.filter { it.scope == scope }
-                .joinToString { "${it.id}:${it.enabled}:${it.type}:${it.inverted}:${it.opacity}" }
+                .joinToString { "${it.id}:${it.enabled}:${it.type}:${it.inverted}:${it.opacity}:${it.centerX}:${it.centerY}:${it.width}:${it.height}:${it.rotationDeg}:${it.feather}" }
                 .hashCode()
             val cached = mattes[scope]
             if (cached != null && cached.bucket == bucket && cached.key == key) return cached.texture
 
+            val maxDim = max(width, height).coerceAtLeast(1)
+            val scale = minOf(1f, 320f / maxDim.toFloat())
+            val mw = (width * scale).toInt().coerceAtLeast(2)
+            val mh = (height * scale).toInt().coerceAtLeast(2)
+
             val values = ShapeAndMaskEngine.buildCombinedAlphaMaskAtSize(
-                w = width,
-                h = height,
+                w = mw,
+                h = mh,
                 masks = masks,
                 localMs = atMs,
                 desiredScope = scope
             ) ?: return 0
 
-            val texture = cached?.texture ?: GlUtil.createTexture2D(width, height)
-            GlUtil.uploadMatte(texture, values, width, height)
-            mattes[scope] = Matte(texture, bucket, key)
-            return texture
-        }
+            val byteCount = mw * mh * 4
+            var bb = matteBuf
+            if (bb == null || bb.capacity() < byteCount) {
+                bb = ByteBuffer.allocateDirect(byteCount).order(ByteOrder.nativeOrder())
+                matteBuf = bb
+            }
+            bb.clear()
+            for (i in 0 until mw * mh) {
+                val v = (values[i].coerceIn(0f, 1f) * 255f).toInt().toByte()
+                bb.put(v); bb.put(v); bb.put(v); bb.put(v)
+            }
+            bb.flip()
 
-        private fun ensureOrigTarget() {
-            if (textureOrig != 0) return
-            textureOrig = GlUtil.createTexture2D(width, height)
-            fboOrig = GlUtil.createFbo(textureOrig)
+            val texture = cached?.texture ?: GlUtil.createTexture2D(mw, mh)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture)
+            if (cached != null && cached.w == mw && cached.h == mh) {
+                GLES20.glTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, mw, mh, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, bb)
+            } else {
+                GLES20.glTexImage2D(
+                    GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, mw, mh, 0,
+                    GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, bb
+                )
+            }
+            mattes[scope] = Matte(texture, bucket, key, mw, mh)
+            return texture
         }
 
         private fun fxCode(type: EffectType): Int = when (type) {
@@ -408,31 +605,22 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             else -> 0
         }
 
-        private var activeProgram = 0
-
-        private fun useProgram(program: Int) {
-            GLES20.glUseProgram(program)
-            activeProgram = program
-        }
-
-        private fun location(program: Int, name: String): Int =
-            GLES20.glGetUniformLocation(program, name)
-
-        private fun bindTexture(texture: Int, unit: Int, uniform: String) {
+        private fun bindTex2D(texture: Int, unit: Int, uniformLoc: Int) {
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + unit)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture)
-            GLES20.glUniform1i(location(activeProgram, uniform), unit)
+            GLES20.glUniform1i(uniformLoc, unit)
         }
 
         private fun releaseTargets() {
-            GlUtil.deleteFbo(fboA)
-            GlUtil.deleteFbo(fboB)
-            GlUtil.deleteTexture(textureA)
-            GlUtil.deleteTexture(textureB)
+            if (fboA != 0) GlUtil.deleteFbo(fboA)
+            if (fboB != 0) GlUtil.deleteFbo(fboB)
+            if (textureA != 0) GlUtil.deleteTexture(textureA)
+            if (textureB != 0) GlUtil.deleteTexture(textureB)
             if (fboOrig != 0) GlUtil.deleteFbo(fboOrig)
             if (textureOrig != 0) GlUtil.deleteTexture(textureOrig)
-            fboOrig = 0
-            textureOrig = 0
+            fboA = 0; fboB = 0; textureA = 0; textureB = 0
+            fboOrig = 0; textureOrig = 0
+            hasTextureA = false
             mattes.values.forEach { runCatching { GlUtil.deleteTexture(it.texture) } }
             mattes.clear()
         }
@@ -442,7 +630,7 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             GlUtil.deleteTexture(oes)
             runCatching { playerSurface.release() }
             runCatching { source.release() }
-            listOf(oesProgram, blitProgram, gradeProgram, fxProgram, cutoutProgram, isolateProgram)
+            listOf(oesProg.id, blitProg.id, gradeProg.id, fxProg.id, cutoutProg.id, isolateProg.id)
                 .forEach { runCatching { GLES20.glDeleteProgram(it) } }
             egl.destroySurface(window)
             runCatching { egl.release() }

@@ -109,6 +109,7 @@ fun SettingsScreen(
     onDownloadTranscriptionModel: (String) -> Unit = {},
     onDeleteTranscriptionModel: (String) -> Unit = {},
     onToggleEditFriendlyImport: (Boolean) -> Unit = {},
+    onToggleSeparateAudioOnInsert: (Boolean) -> Unit = {},
     onUpdateDefaultExport: (
         ExportFormat,
         VideoCodecOption,
@@ -575,12 +576,42 @@ fun SettingsScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Also keep a seekable MP4 copy of imported videos",
+                                        text = "Keep video audio on a separate track",
                                         style = MaterialTheme.typography.labelLarge,
                                         color = colors.textPrimary
                                     )
                                     Text(
-                                        text = "Lightweight playback and scrub proxies are always built in the background. This additionally keeps a stream-copied, exactly-seekable copy of each import, which makes some fragmented or content:// sources frame-accurate at rest. The original is never replaced.",
+                                        text = "Off (recommended): video clips keep their embedded audio in one track for lock-tight hardware A/V sync. On: placing a video spawns a separate linked audio track automatically.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                                Switch(
+                                    checked = appSettings.separateAudioOnInsert,
+                                    onCheckedChange = onToggleSeparateAudioOnInsert,
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = colors.canvas,
+                                        checkedTrackColor = colors.audioGreen,
+                                        uncheckedThumbColor = colors.textSecondary,
+                                        uncheckedTrackColor = colors.panel
+                                    ),
+                                    modifier = Modifier.testTag("settings_separate_audio_switch")
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Keep an extra seekable copy on demand",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = colors.textPrimary
+                                    )
+                                    Text(
+                                        text = "Each video builds one fast edit proxy (short GOP, zero B-frames, embedded audio) once. Enable this only if you import broken or fragmented MP4s that need remuxing.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.textSecondary
                                     )

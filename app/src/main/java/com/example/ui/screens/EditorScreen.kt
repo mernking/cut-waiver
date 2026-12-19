@@ -295,10 +295,10 @@ fun EditorScreen(
     onUpdatePreviewRatio: (PreviewQualityRatio) -> Unit = {},
     onClearToast: () -> Unit
 ) {
-    val latestIsPlaying by androidx.compose.runtime.rememberUpdatedState(uiState.isPlaying)
-    LaunchedEffect(Unit) {
-        while (true) {
-            withFrameNanos { frameNanos -> if (latestIsPlaying) onDisplayFrame(frameNanos) }
+    LaunchedEffect(uiState.isPlaying) {
+        if (!uiState.isPlaying) return@LaunchedEffect
+        while (uiState.isPlaying) {
+            withFrameNanos { frameNanos -> onDisplayFrame(frameNanos) }
         }
     }
 
@@ -795,17 +795,11 @@ fun EditorScreen(
         val showImportLoader = (uiState.isImportingMedia && !uiState.showMediaSheet) || uiState.isProcessingAiTask
         if (proxyJob != null && !showImportLoader) {
             val assetName = uiState.project.assets.firstOrNull { it.id == proxyJob.assetId }?.name
-            val kindLabel = when (proxyJob.kind) {
-                com.example.render.proxy.ProxyStore.Kind.SCRUB -> "Scrub proxy"
-                com.example.render.proxy.ProxyStore.Kind.PLAY -> "Playback proxy"
-                com.example.render.proxy.ProxyStore.Kind.SEEKABLE -> "Seekable copy"
-            }
             val retryAttempt = uiState.proxyRetries[proxyJob.assetId to proxyJob.kind]
             val label = buildString {
-                append("Optimizing media")
+                append("Preparing media")
                 if (assetName != null) append(" · $assetName")
-                append(" · $kindLabel")
-                if (retryAttempt != null) append(" · retrying (try ${retryAttempt + 1})")
+                if (retryAttempt != null) append(" · retrying (${retryAttempt + 1})")
             }
             Column(
                 modifier = Modifier
