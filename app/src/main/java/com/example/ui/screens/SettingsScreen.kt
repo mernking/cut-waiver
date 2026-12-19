@@ -167,7 +167,7 @@ fun SettingsScreen(
                     }
                     Column {
                         Text(
-                            text = "Cut Weaver Settings",
+                            text = "Cweaver Settings",
                             style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                             color = colors.textPrimary
                         )
@@ -314,7 +314,7 @@ fun SettingsScreen(
                         }
 
                         // Auto-Save (5s default)
-                        SectionCard(title = "Auto-Save (.cwaiver)", icon = Icons.Rounded.Save, tint = colors.audioGreen) {
+                        SectionCard(title = "Auto-Save (.cweaver)", icon = Icons.Rounded.Save, tint = colors.audioGreen) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -383,7 +383,7 @@ fun SettingsScreen(
                         SectionCard(title = "Storage Folders (SAF)", icon = Icons.Rounded.FolderOpen, tint = colors.clipBlue) {
                             StorageLocationRow(
                                 icon = Icons.Rounded.FolderOpen,
-                                title = "Project Files (.cwaiver)",
+                                title = "Project Files (.cweaver)",
                                 pathLabel = appSettings.customProjectsPathLabel,
                                 hasCustomTree = appSettings.customProjectsTreeUri != null,
                                 onPick = onPickProjectsFolder,
@@ -407,7 +407,7 @@ fun SettingsScreen(
                         // Custom Typography Folder (.ttf / .otf)
                         SectionCard(title = "Custom Font Folder (.ttf / .otf)", icon = Icons.Rounded.FontDownload, tint = colors.accent) {
                             Text(
-                                text = "Select a folder containing .ttf or .otf fonts. Cut Weaver scans it at startup and previews every font live.",
+                                text = "Select a folder containing .ttf or .otf fonts. Cweaver scans it at startup and previews every font live.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary
                             )

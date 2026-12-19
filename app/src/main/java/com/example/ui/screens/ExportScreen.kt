@@ -159,7 +159,7 @@ fun ExportScreen(
                     )
                 }
 
-                // Location Row: default is Movies/Cut Weaver (MediaStore). Tapping opens the
+                // Location Row: default is Movies/Cweaver (MediaStore). Tapping opens the
                 // system folder picker; a chosen tree receives an extra copy at render end.
                 SettingRow(label = "Location") {
                     Row(

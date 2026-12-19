@@ -131,7 +131,7 @@ fun HomeScreen(
                 .testTag("home_screen_root"),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            // Brand Header matching screenshot: Orange filmstrip badge + Cut Weaver + Settings button
+            // Brand Header matching screenshot: Orange filmstrip badge + Cweaver + Settings button
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -143,14 +143,14 @@ fun HomeScreen(
                 ) {
                     Image(
                         painter = painterResource(R.drawable.ic_launcher_logo),
-                        contentDescription = "Cut Weaver logo",
+                        contentDescription = "Cweaver logo",
                         modifier = Modifier
                             .size(44.dp)
                             .clip(RoundedCornerShape(13.dp))
                     )
                     Column {
                         Text(
-                            text = "Cut Weaver",
+                            text = "Cweaver",
                             style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                             color = colors.textPrimary
                         )
@@ -327,7 +327,7 @@ fun HomeScreen(
                     ) {
                         Image(
                             painter = painterResource(R.drawable.ic_launcher_logo),
-                            contentDescription = "Cut Weaver",
+                            contentDescription = "Cweaver",
                             modifier = Modifier.size(48.dp)
                         )
                         Text(
@@ -336,7 +336,7 @@ fun HomeScreen(
                             color = colors.textPrimary
                         )
                         Text(
-                            text = "Start a new Cut Weaver edit or import a .cwaiver project file.",
+                            text = "Start a new Cweaver edit or import a .cweaver project file.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary
                         )

@@ -87,7 +87,7 @@ fun SettingsDialog(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Tune,
-                            contentDescription = "Cut Weaver Settings",
+                            contentDescription = "Cweaver Settings",
                             tint = colors.accent,
                             modifier = Modifier.size(22.dp)
                         )
@@ -182,7 +182,7 @@ fun SettingsDialog(
 
                 StorageLocationRow(
                     icon = Icons.Rounded.FolderOpen,
-                    title = "Project Files (.cwaiver)",
+                    title = "Project Files (.cweaver)",
                     pathLabel = appSettings.customProjectsPathLabel,
                     hasCustomTree = appSettings.customProjectsTreeUri != null,
                     onPick = onPickProjectsFolder,

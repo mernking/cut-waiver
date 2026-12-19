@@ -102,7 +102,7 @@ import kotlin.random.Random
 
 object MediaPipeline {
 
-    const val PROJECT_EXTENSION = "cwaiver"
+    const val PROJECT_EXTENSION = "cweaver"
 
     private val json = Json {
         prettyPrint = true
@@ -463,17 +463,26 @@ object MediaPipeline {
         }.getOrNull()
     }
 
+    /** Filesystem-safe project filename: the project name under the app brand "cweaver". */
+    private fun projectFileName(project: GradenProject): String {
+        val safe = project.name.trim().replace(Regex("[^A-Za-z0-9_-]"), "_").trim('_')
+        val base = if (safe.isBlank()) "cweaver_project" else "cweaver_$safe"
+        return "$base.$PROJECT_EXTENSION"
+    }
+
     fun saveProject(context: Context, project: GradenProject): File {
         val serialized = serializeProjectJson(project)
         val dir = projectsDir(context)
-        val file = File(dir, "${project.id}.$PROJECT_EXTENSION")
+        // Primary file is named after the project under the app brand: cweaver_<name>.cweaver
+        val file = File(dir, projectFileName(project))
         file.writeText(serialized)
-        File(dir, "${project.id}.graden").takeIf { it.exists() }?.delete()
+        // Remove any legacy id-named file for this project so there is exactly one.
+        File(dir, "${project.id}.$PROJECT_EXTENSION").delete()
+        File(dir, "${project.id}.graden").delete()
         val settings = loadSettings(context)
         val customTree = settings.customProjectsTreeUri
         if (!customTree.isNullOrBlank()) {
-            val safeName = project.name.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { project.id }
-            writeTextToTree(context, customTree, "${safeName}.$PROJECT_EXTENSION", "application/json", serialized)
+            writeTextToTree(context, customTree, projectFileName(project), "application/json", serialized)
         }
         return file
     }
@@ -509,8 +518,15 @@ object MediaPipeline {
 
     fun deleteProject(context: Context, projectId: String) {
         val dir = projectsDir(context)
+        // Legacy id-named file (if any).
         File(dir, "$projectId.$PROJECT_EXTENSION").delete()
         File(dir, "$projectId.graden").delete()
+        // Name-based files: find the project with this id and delete its cweaver_<name>.cweaver.
+        dir.listFiles { f -> f.extension == PROJECT_EXTENSION || f.extension == "graden" }
+            ?.forEach { f ->
+                val parsed = deserializeProjectJson(f.readText()) ?: return@forEach
+                if (parsed.id == projectId) f.delete()
+            }
     }
 
     fun detectHardwareEncoderName(isHevc: Boolean): Pair<Boolean, String> {
@@ -1654,7 +1670,7 @@ object MediaPipeline {
                 } else c.waveformPeaks
                 c.copy(uriString = repairedUri, waveformPeaks = peaks)
             }
-            val fixedName = if (first.name == "Graden Studio 8L") "Cut Weaver Studio" else first.name
+            val fixedName = if (first.name == "Graden Studio 8L") "Cweaver Studio" else first.name
             val repaired = if (fixedClips != first.clips || fixedName != first.name) {
                 first.copy(name = fixedName, clips = fixedClips).also { saveProject(context, it) }
             } else first
@@ -1775,7 +1791,7 @@ object MediaPipeline {
 
         val project = GradenProject(
             id = "graden_starter_1",
-            name = "Cut Weaver Studio",
+            name = "Cweaver Studio",
             fps = 30,
             width = 1920,
             height = 1080,
@@ -2718,7 +2734,7 @@ object MediaPipeline {
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.DISPLAY_NAME, file.name)
                 put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/Cut Weaver")
+                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/Cweaver")
                 put(MediaStore.Video.Media.IS_PENDING, 1)
             }
             val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return

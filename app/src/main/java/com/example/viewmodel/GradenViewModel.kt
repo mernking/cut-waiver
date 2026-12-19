@@ -946,7 +946,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateCustomExportsDir(treeUri: Uri?) {
-        val label = if (treeUri != null) MediaPipeline.resolveTreeDisplayName(appContext, treeUri) else "Movies / Cut Weaver"
+        val label = if (treeUri != null) MediaPipeline.resolveTreeDisplayName(appContext, treeUri) else "Movies / Cweaver"
         val nextSettings = _uiState.value.appSettings.copy(
             customExportsTreeUri = treeUri?.toString(),
             customExportsPathLabel = label
@@ -2833,7 +2833,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     savedProjects = all,
                     hasUnsavedChanges = false,
-                    statusToast = "Saved ${_uiState.value.project.name}.cwaiver"
+                    statusToast = "Saved cweaver_${_uiState.value.project.name}.cweaver"
                 )
             }
         }
@@ -2845,7 +2845,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         fps: Int = 30
     ) {
         viewModelScope.launch {
-            val cleanName = name.trim().ifBlank { "Cut Weaver ${aspectPreset.ratioLabel}" }
+            val cleanName = name.trim().ifBlank { "Cweaver ${aspectPreset.ratioLabel}" }
             val fresh = GradenProject(
                 name = cleanName,
                 fps = fps,
@@ -2924,7 +2924,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 val rawImported = MediaPipeline.importProjectFromUri(appContext, uri)
                 if (rawImported == null) {
-                    _uiState.update { it.copy(statusToast = "Could not import project file (.cwaiver)") }
+                    _uiState.update { it.copy(statusToast = "Could not import project file (.cweaver)") }
                     onResult(false)
                     return@launch
                 }

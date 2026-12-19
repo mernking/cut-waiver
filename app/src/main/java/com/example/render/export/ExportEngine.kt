@@ -53,7 +53,7 @@ class ExportEngine(private val context: Context) {
 
         val outDir = File(
             context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir,
-            "Cut Weaver"
+            "Cweaver"
         ).apply { mkdirs() }
         val safeName = project.name.replace(Regex("[^A-Za-z0-9_-]"), "_")
             .ifBlank { "CutWeaver_Export" }
