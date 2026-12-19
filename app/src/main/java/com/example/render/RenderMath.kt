@@ -46,18 +46,11 @@ object RenderMath {
         (timelineMs - clip.startTimeMs).coerceIn(0L, clip.durationMs)
 
     /**
-     * Timeline time -> source position, honouring speed and the clip's trim window.
-     * Same formula as `TimelineEngine.computeSourceFrameMs`.
+     * Timeline time -> source position, honouring constant speed, speed curves, and the clip's
+     * trim window. Single source of truth shared with `TimelineEngine.computeSourceFrameMs`.
      */
-    fun sourceTimeMs(clip: TimelineClip, timelineMs: Long): Long {
-        val speed = clip.speed.coerceAtLeast(0.25f)
-        val local = localMs(clip, timelineMs)
-        val maxSource = (clip.trimStartMs + (clip.durationMs * speed).toLong())
-            .coerceAtMost(clip.sourceDurationMs.coerceAtLeast(1L))
-        val raw = (local * speed).toLong() + clip.trimStartMs
-        return raw.coerceAtLeast(clip.trimStartMs)
-            .coerceAtMost(maxSource.coerceAtLeast(clip.trimStartMs))
-    }
+    fun sourceTimeMs(clip: TimelineClip, timelineMs: Long): Long =
+        TransformMath.computeSourceFrameMs(clip, timelineMs)
 
     /** Keyframed transform plus the zoom-drift effect, clamped exactly as the preview does. */
     fun transformAt(clip: TimelineClip, timelineMs: Long): com.example.model.ClipTransform {

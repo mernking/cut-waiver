@@ -259,7 +259,7 @@ fun EditorScreen(
     onSetTransition: (ClipTransition?, Boolean) -> Unit,
     onToggleKeyframeAtPlayhead: () -> Unit,
     onOpenEasePanel: (String) -> Unit = {},
-    onSetKeyframeEase: (String, com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?) -> Unit = { _, _, _ -> },
+    onSetKeyframeEase: (String, com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?) -> Unit = { _, _, _, _ -> },
     onCloseEasePanel: () -> Unit = {},
     onPrevKeyframe: () -> Unit,
     onNextKeyframe: () -> Unit,
@@ -279,6 +279,7 @@ fun EditorScreen(
     onSplitClip: () -> Unit,
     onRippleDeleteClip: () -> Unit,
     onCycleSpeed: () -> Unit,
+    onUpdateSpeedCurve: (String, Boolean, com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?) -> Unit = { _, _, _, _, _ -> },
     onToggleClipMute: () -> Unit,
     onUnlinkClip: (String) -> Unit,
     onDuplicateClip: () -> Unit,
@@ -468,6 +469,12 @@ fun EditorScreen(
                                     onUpdateEq = onUpdateEq,
                                     onUpdatePitch = onUpdatePitch,
                                     onCycleSpeed = onCycleSpeed,
+                                    onUpdateSpeedCurve = { enabled, ease, pts, bez ->
+                                        onUpdateSpeedCurve(inspectorClip.id, enabled, ease, pts, bez)
+                                    },
+                                    onSetKeyframeEase = { ease, pts, bez ->
+                                        onSetKeyframeEase(inspectorClip.id, ease, pts, bez)
+                                    },
                                     onSetTransition = onSetTransition,
                                     modifier = mod
                                 )

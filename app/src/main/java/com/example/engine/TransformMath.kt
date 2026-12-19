@@ -3,6 +3,7 @@ package com.example.engine
 import com.example.model.ClipEffect
 import com.example.model.ClipKeyframe
 import com.example.model.ClipTransform
+import com.example.model.CubicBezier
 import com.example.model.EffectKeyframe
 import com.example.model.KeyCurvePoint
 import com.example.model.KeyframeEase
@@ -62,7 +63,7 @@ object TransformMath {
             if (localMs in a.timeOffsetMs..b.timeOffsetMs) {
                 val span = (b.timeOffsetMs - a.timeOffsetMs).coerceAtLeast(1L).toFloat()
                 val p = ((localMs - a.timeOffsetMs) / span).coerceIn(0f, 1f)
-                val t = easedProgress(a.ease, a.curvePoints, p)
+                val t = easedProgress(a.ease, a.curvePoints, p, a.bezier)
                 return ClipTransform(
                     offsetX = lerp(a.offsetX, b.offsetX, t),
                     offsetY = lerp(a.offsetY, b.offsetY, t),
@@ -75,17 +76,26 @@ object TransformMath {
         return clip.transform
     }
 
-    /** How far along (0..1) at normalized time [p], for an ease kind or a point curve. */
-    fun easedProgress(ease: KeyframeEase, curvePoints: List<KeyCurvePoint>?, p: Float): Float {
+    /**
+     * Evaluates normalized progress at [p] (0..1) for an ease kind, monotone point curve, or
+     * custom cubic Bézier curve. Overshoot curves may return values slightly outside [0, 1].
+     */
+    fun easedProgress(
+        ease: KeyframeEase,
+        curvePoints: List<KeyCurvePoint>?,
+        p: Float,
+        bezier: CubicBezier? = null
+    ): Float {
         val t = p.coerceIn(0f, 1f)
-        return if (curvePoints != null && curvePoints.size >= 2) {
-            curveAt(curvePoints, t)
-        } else {
-            easeApply(ease, t)
+        return when {
+            ease == KeyframeEase.CUSTOM && bezier != null -> evalCubicBezier(t, bezier)
+            curvePoints != null && curvePoints.size >= 2 -> curveAt(curvePoints, t)
+            bezier != null -> evalCubicBezier(t, bezier)
+            else -> easeApply(ease, t)
         }
     }
 
-    /** Ease kinds, ported from the reference (`Ease.apply` in Motion.kt). */
+    /** Ease kinds, ported from the reference (`Ease.apply` in Motion.kt) plus Custom Bézier. */
     fun easeApply(kind: KeyframeEase, t0: Float): Float {
         val t = t0.coerceIn(0f, 1f)
         return when (kind) {
@@ -100,7 +110,127 @@ object TransformMath {
                 1f + u * u * ((s + 1f) * u + s)
             }
             KeyframeEase.SMOOTH -> (1f - cos(t * PI.toFloat())) / 2f
+            KeyframeEase.CUSTOM -> evalCubicBezier(t, CubicBezier.Ease)
         }
+    }
+
+    /** Default cubic Bézier handles corresponding to a [KeyframeEase] kind. */
+    fun bezierForEase(ease: KeyframeEase): CubicBezier = when (ease) {
+        KeyframeEase.LINEAR -> CubicBezier.Linear
+        KeyframeEase.SMOOTH -> CubicBezier.EaseInOut
+        KeyframeEase.EASE_IN -> CubicBezier.EaseIn
+        KeyframeEase.EASE_OUT -> CubicBezier.EaseOut
+        KeyframeEase.HOLD -> CubicBezier(1f, 0f, 1f, 0f)
+        KeyframeEase.BOUNCE -> CubicBezier.Overshoot
+        KeyframeEase.CUSTOM -> CubicBezier.Ease
+    }
+
+    /**
+     * Exact cubic Bézier timing function `B(x1, y1, x2, y2)` matching CSS/After Effects semantics:
+     * solves `B_x(u) = t` via Newton-Raphson with safeguarded bisection fallback, then returns
+     * `B_y(u)`. Endpoints `(0, 0)` and `(1, 1)` are exact.
+     */
+    fun evalCubicBezier(t0: Float, bezier: CubicBezier): Float =
+        evalCubicBezier(t0, bezier.x1, bezier.y1, bezier.x2, bezier.y2)
+
+    fun evalCubicBezier(t0: Float, x1Raw: Float, y1Raw: Float, x2Raw: Float, y2Raw: Float): Float {
+        val x = t0.coerceIn(0f, 1f)
+        if (x <= 0f) return 0f
+        if (x >= 1f) return 1f
+        val x1 = x1Raw.coerceIn(0f, 1f)
+        val x2 = x2Raw.coerceIn(0f, 1f)
+        val y1 = y1Raw.coerceIn(-0.6f, 1.6f)
+        val y2 = y2Raw.coerceIn(-0.6f, 1.6f)
+
+        // Fast exact diagonal for linear curves
+        if (abs(x1 - y1) < 1e-4f && abs(x2 - y2) < 1e-4f) return x
+
+        val cx = 3f * x1
+        val bx = 3f * (x2 - x1) - cx
+        val ax = 1f - cx - bx
+
+        val cy = 3f * y1
+        val by = 3f * (y2 - y1) - cy
+        val ay = 1f - cy - by
+
+        fun sampleX(u: Float): Float = ((ax * u + bx) * u + cx) * u
+        fun sampleY(u: Float): Float = ((ay * u + by) * u + cy) * u
+        fun sampleDX(u: Float): Float = (3f * ax * u + 2f * bx) * u + cx
+
+        // Newton-Raphson with bisection safeguard guarantees convergence even at flat tangents.
+        var lo = 0f
+        var hi = 1f
+        var u = x
+        for (i in 0 until 8) {
+            val err = sampleX(u) - x
+            if (abs(err) < 1e-5f) return sampleY(u)
+            if (err < 0f) lo = u else hi = u
+            val d = sampleDX(u)
+            if (abs(d) < 1e-6f) break
+            val next = u - err / d
+            if (next <= lo || next >= hi) break
+            u = next
+        }
+        repeat(16) {
+            val mid = (lo + hi) * 0.5f
+            val err = sampleX(mid) - x
+            if (abs(err) < 1e-5f) return sampleY(mid)
+            if (err < 0f) lo = mid else hi = mid
+            u = mid
+        }
+        return sampleY(u)
+    }
+
+    /**
+     * Normalized source progress (0..1) inside [clip] at [timelineMs], honoring its speed curve
+     * when enabled or linear progression otherwise. Clamped to [0, 1] for valid media seeking.
+     */
+    fun evaluateSpeedCurveProgress(clip: TimelineClip, timelineMs: Long): Float {
+        val dur = clip.durationMs.coerceAtLeast(1L).toFloat()
+        val u = ((timelineMs - clip.startTimeMs).toFloat() / dur).coerceIn(0f, 1f)
+        if (!clip.speedCurveEnabled) return u
+        return easedProgress(
+            ease = clip.speedCurveEase,
+            curvePoints = clip.speedCurvePoints,
+            p = u,
+            bezier = clip.speedCurveBezier
+        ).coerceIn(0f, 1f)
+    }
+
+    /**
+     * Instantaneous relative speed multiplier at normalized time [u] (0..1) for display/audio.
+     * Computed by central finite difference around the clip's speed curve.
+     */
+    fun instantaneousSpeedMultiplier(clip: TimelineClip, u0: Float): Float {
+        val baseSpeed = clip.speed.coerceAtLeast(0.25f)
+        if (!clip.speedCurveEnabled) return baseSpeed
+        val eps = 0.01f
+        val u = u0.coerceIn(0f, 1f)
+        val a = (u - eps).coerceIn(0f, 1f)
+        val b = (u + eps).coerceIn(0f, 1f)
+        val span = (b - a).coerceAtLeast(1e-4f)
+        val ya = easedProgress(clip.speedCurveEase, clip.speedCurvePoints, a, clip.speedCurveBezier).coerceIn(0f, 1f)
+        val yb = easedProgress(clip.speedCurveEase, clip.speedCurvePoints, b, clip.speedCurveBezier).coerceIn(0f, 1f)
+        return (baseSpeed * ((yb - ya) / span)).coerceIn(0f, 8f)
+    }
+
+    /**
+     * Single source of truth mapping timeline [timelineMs] to source media timestamp inside
+     * `[clip.trimStartMs .. clip.sourceDurationMs]`, honoring both constant speed and speed curve.
+     */
+    fun computeSourceFrameMs(clip: TimelineClip, timelineMs: Long): Long {
+        val speed = clip.speed.coerceAtLeast(0.25f)
+        val maxSource = (clip.trimStartMs + (clip.durationMs * speed).toLong())
+            .coerceAtMost(clip.sourceDurationMs.coerceAtLeast(1L))
+            .coerceAtLeast(clip.trimStartMs)
+        val spanMs = (maxSource - clip.trimStartMs).coerceAtLeast(0L)
+        if (clip.speedCurveEnabled && spanMs > 0L) {
+            val progress = evaluateSpeedCurveProgress(clip, timelineMs)
+            return (clip.trimStartMs + (progress * spanMs).toLong()).coerceIn(clip.trimStartMs, maxSource)
+        }
+        val localMs = (timelineMs - clip.startTimeMs).coerceIn(0L, clip.durationMs)
+        return ((localMs * speed).toLong() + clip.trimStartMs)
+            .coerceIn(clip.trimStartMs, maxSource)
     }
 
     /**
@@ -273,7 +403,7 @@ object TransformMath {
             if (localMs in a.timeOffsetMs..b.timeOffsetMs) {
                 val span = (b.timeOffsetMs - a.timeOffsetMs).coerceAtLeast(1L).toFloat()
                 val p = ((localMs - a.timeOffsetMs) / span).coerceIn(0f, 1f)
-                val t = easedProgress(a.ease, a.curvePoints, p)
+                val t = easedProgress(a.ease, a.curvePoints, p, a.bezier)
                 val p1 = lerp(a.intensity, b.intensity, t).coerceIn(0f, 1f)
                 val p2 = lerp(a.secondaryParam ?: effect.secondaryParam, b.secondaryParam ?: effect.secondaryParam, t).coerceIn(0f, 1f)
                 val p3 = lerp(a.tertiaryParam ?: effect.tertiaryParam, b.tertiaryParam ?: effect.tertiaryParam, t).coerceIn(0f, 1f)
@@ -375,7 +505,8 @@ object TransformMath {
             rotationDeg = transform.rotationDeg,
             opacity = transform.opacity,
             ease = existing?.ease ?: KeyframeEase.LINEAR,
-            curvePoints = existing?.curvePoints
+            curvePoints = existing?.curvePoints,
+            bezier = existing?.bezier
         )
         val updated = if (existingIdx >= 0) {
             clip.keyframes.toMutableList().apply { set(existingIdx, newKf) }
@@ -418,10 +549,13 @@ object TransformMath {
         clip: TimelineClip,
         startTimeOffsetMs: Long,
         ease: KeyframeEase,
-        curvePoints: List<KeyCurvePoint>?
+        curvePoints: List<KeyCurvePoint>?,
+        bezier: CubicBezier? = null
     ): TimelineClip = clip.copy(
         keyframes = clip.keyframes.map { kf ->
-            if (kf.timeOffsetMs == startTimeOffsetMs) kf.copy(ease = ease, curvePoints = curvePoints) else kf
+            if (kf.timeOffsetMs == startTimeOffsetMs) {
+                kf.copy(ease = ease, curvePoints = curvePoints, bezier = bezier)
+            } else kf
         }
     )
 

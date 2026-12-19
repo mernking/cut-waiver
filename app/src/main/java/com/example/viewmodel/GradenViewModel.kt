@@ -40,6 +40,7 @@ import com.example.model.ClipTransform
 import com.example.model.ColorGrade
 import com.example.model.ColorSubTab
 import com.example.model.CopiedClipEffects
+import com.example.model.CubicBezier
 import com.example.model.CutSilenceSettings
 import com.example.model.EffectType
 import com.example.model.ExportFormat
@@ -314,41 +315,50 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             try {
                 _uiState.update { it.copy(loadingStatusMessage = "Loading studio settings & fonts...") }
-                var loadedSettings = MediaPipeline.loadSettings(appContext)
-                val scannedFonts = withContext(Dispatchers.IO) {
-                    val tree = loadedSettings.customFontsTreeUri
-                    if (!tree.isNullOrBlank()) {
-                        SrtParserAndFontEngine.scanFontFolderTreeUri(appContext, Uri.parse(tree))
-                    } else {
-                        SrtParserAndFontEngine.listInstalledFonts(appContext)
+                val loaded = withContext(Dispatchers.IO) {
+                    var loadedSettings = runCatching { MediaPipeline.loadSettings(appContext) }
+                        .getOrDefault(AppSettings())
+                    val scannedFonts = runCatching {
+                        val tree = loadedSettings.customFontsTreeUri
+                        if (!tree.isNullOrBlank()) {
+                            SrtParserAndFontEngine.scanFontFolderTreeUri(appContext, Uri.parse(tree))
+                        } else {
+                            SrtParserAndFontEngine.listInstalledFonts(appContext)
+                        }
+                    }.getOrDefault(emptyList())
+                    if (scannedFonts.isNotEmpty() && scannedFonts != loadedSettings.uploadedFonts) {
+                        loadedSettings = loadedSettings.copy(uploadedFonts = scannedFonts)
+                        MediaPipeline.saveSettings(appContext, loadedSettings)
                     }
-                }
-                if (scannedFonts.isNotEmpty() && scannedFonts != loadedSettings.uploadedFonts) {
-                    loadedSettings = loadedSettings.copy(uploadedFonts = scannedFonts)
-                    MediaPipeline.saveSettings(appContext, loadedSettings)
+                    loadedSettings
                 }
                 _uiState.update { it.copy(loadingStatusMessage = "Loading workspace projects...") }
-                val starter = MediaPipeline.ensureStarterProject(appContext)
-                val allProjects = MediaPipeline.loadAllProjects(appContext)
-                val rawActiveProj = starter ?: allProjects.firstOrNull() ?: GradenProject(
-                    name = "Untitled",
-                    tracks = listOf(TimelineTrack("V1", "V1", TrackCategory.VIDEO, isAudio = false))
-                )
-                val activeProj = rawActiveProj.copy(
-                    tracks = TimelineEngine.normalizeTrackOrder(rawActiveProj.tracks)
-                )
-                val isHevcDefault = loadedSettings.defaultExportCodec == VideoCodecOption.H265
-                val (hwSupported, hwName) = MediaPipeline.detectHardwareEncoderName(isHevc = isHevcDefault)
-                val onnxStatus = OnnxSpeechAndMaskEngine.getStatus(appContext, loadedSettings.selectedTranscriptionModelId)
-                val initialExportSettings = MediaPipeline.defaultExportSettingsFor(activeProj, loadedSettings)
+                val (activeProj, allProjects, hwInfo, onnxStatus) = withContext(Dispatchers.IO) {
+                    val starter = runCatching { MediaPipeline.ensureStarterProject(appContext) }.getOrNull()
+                    val projects = runCatching { MediaPipeline.loadAllProjects(appContext) }.getOrDefault(emptyList())
+                    val rawActiveProj = starter ?: projects.firstOrNull() ?: GradenProject(
+                        name = "Untitled",
+                        tracks = listOf(TimelineTrack("V1", "V1", TrackCategory.VIDEO, isAudio = false))
+                    )
+                    val normalizedActive = rawActiveProj.copy(
+                        tracks = TimelineEngine.normalizeTrackOrder(rawActiveProj.tracks)
+                    )
+                    val isHevcDefault = loaded.defaultExportCodec == VideoCodecOption.H265
+                    val hw = MediaPipeline.detectHardwareEncoderName(isHevc = isHevcDefault)
+                    val onnx = runCatching {
+                        OnnxSpeechAndMaskEngine.getStatus(appContext, loaded.selectedTranscriptionModelId)
+                    }.getOrDefault(OnnxModelStatus())
+                    Quadruple(normalizedActive, projects, hw, onnx)
+                }
+                val initialExportSettings = MediaPipeline.defaultExportSettingsFor(activeProj, loaded)
                 _uiState.update {
                     it.copy(
                         project = activeProj,
                         savedProjects = allProjects,
                         selectedClipIds = emptySet(),
-                        hwEncoderSupported = hwSupported,
-                        hwEncoderName = hwName,
-                        appSettings = loadedSettings,
+                        hwEncoderSupported = hwInfo.first,
+                        hwEncoderName = hwInfo.second,
+                        appSettings = loaded,
                         exportSettings = initialExportSettings,
                         onnxStatus = onnxStatus,
                         loadingStatusMessage = "Preparing audio waveforms & preview..."
@@ -356,6 +366,13 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 // Keep launch focused on the project list. Media decoding, waveforms, preview
                 // rendering and proxy generation start only after the user opens a project.
+            } catch (t: Throwable) {
+                android.util.Log.e("GradenViewModel", "Startup initialization failed", t)
+                _uiState.update {
+                    it.copy(
+                        statusToast = "Recovered from a startup issue. Ready to edit."
+                    )
+                }
             } finally {
                 _uiState.update {
                     it.copy(
@@ -367,6 +384,8 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
     }
+
+    private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     private fun startAutoSaveLoop() {
         viewModelScope.launch {
@@ -1802,6 +1821,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             sourceWidth = asset.width,
             sourceHeight = asset.height,
             linkedGroupId = linkId,
+            isAnimatedGif = asset.isAnimatedGif || com.example.engine.GifCodec.isGifSource(asset.uriString),
             transform = ClipTransform(),
             thumbnailPaths = listOfNotNull(asset.thumbnailPath),
             waveformPeaks = asset.waveformPeaks
@@ -1854,7 +1874,9 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val currentClips = _uiState.value.project.clips
             val needsThumbs = currentClips.filter {
-                it.thumbnailPaths.size <= 1 && it.type == MediaType.VIDEO && it.uriString.isNotBlank()
+                it.thumbnailPaths.size <= 1 &&
+                    (it.type == MediaType.VIDEO || it.isAnimatedGif) &&
+                    it.uriString.isNotBlank()
             }
             for (clip in needsThumbs) {
                 val strip = MediaPipeline.extractClipFilmstrip(appContext, clip, 4)
@@ -2369,10 +2391,15 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * Applies an ease (kind or preset curve) to the keyframe segment the playhead is currently
-     * in: the segment-start keyframe carries the easing, per the reference model.
+     * Applies an ease (kind, preset curve, or custom cubic Bézier) to the keyframe segment the
+     * playhead is currently in: the segment-start keyframe carries the easing.
      */
-    fun setKeyframeEaseAtPlayhead(clipId: String, ease: KeyframeEase, curvePoints: List<KeyCurvePoint>?) {
+    fun setKeyframeEaseAtPlayhead(
+        clipId: String,
+        ease: KeyframeEase,
+        curvePoints: List<KeyCurvePoint>?,
+        bezier: CubicBezier? = null
+    ) {
         val playhead = _uiState.value.playheadMs
         commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
             proj.copy(clips = proj.clips.map { clip ->
@@ -2380,9 +2407,30 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                 else {
                     val segment = TransformMath.segmentAt(clip, playhead)
                     if (segment != null) {
-                        TransformMath.withSegmentEase(clip, segment.first.timeOffsetMs, ease, curvePoints)
+                        TransformMath.withSegmentEase(clip, segment.first.timeOffsetMs, ease, curvePoints, bezier)
                     } else clip
                 }
+            })
+        }
+    }
+
+    /** Updates clip-level Speed Curve settings (reusing the KeyframeEase catalog & custom Bézier). */
+    fun setClipSpeedCurve(
+        clipId: String,
+        enabled: Boolean,
+        ease: KeyframeEase,
+        curvePoints: List<KeyCurvePoint>?,
+        bezier: CubicBezier?
+    ) {
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.map { clip ->
+                if (clip.id != clipId) clip
+                else clip.copy(
+                    speedCurveEnabled = enabled,
+                    speedCurveEase = ease,
+                    speedCurvePoints = curvePoints,
+                    speedCurveBezier = bezier?.clamped(allowOvershoot = false)
+                )
             })
         }
     }
@@ -3029,6 +3077,23 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+
+    fun updateExportFormat(format: ExportFormat) {
+        _uiState.update { state ->
+            val current = state.exportSettings
+            val nextFps = if (format == ExportFormat.GIF) {
+                current.fps.coerceIn(8, 15)
+            } else if (current.format == ExportFormat.GIF) {
+                state.appSettings.defaultExportFps.coerceIn(24, 60)
+            } else current.fps
+            state.copy(
+                exportSettings = current.copy(
+                    format = format,
+                    fps = nextFps
+                )
+            )
+        }
+    }
 
     fun updateExportCodec(codec: VideoCodecOption) {
         val (hwSupported, hwName) = MediaPipeline.detectHardwareEncoderName(isHevc = codec == VideoCodecOption.H265)

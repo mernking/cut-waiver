@@ -1786,5 +1786,213 @@ class GradenCoreTddTest {
         assertEquals(10_000L, clip.sourceDurationMs)
         // The test validates the conceptual design; actual device testing confirms behavior
     }
+
+    @Test
+    fun `custom cubic bezier evaluates endpoints, curvature, overshoot, and keyframe interpolation accurately`() {
+        // Exact endpoints
+        assertEquals(0f, TransformMath.evalCubicBezier(0f, com.example.model.CubicBezier.Ease), 1e-4f)
+        assertEquals(1f, TransformMath.evalCubicBezier(1f, com.example.model.CubicBezier.Ease), 1e-4f)
+
+        // Linear diagonal stays exact
+        for (i in 0..10) {
+            val t = i / 10f
+            assertEquals(t, TransformMath.evalCubicBezier(t, com.example.model.CubicBezier.Linear), 1e-3f)
+        }
+
+        // Ease-in lags behind linear at midpoint; ease-out leads ahead
+        val easeInMid = TransformMath.evalCubicBezier(0.5f, com.example.model.CubicBezier.EaseIn)
+        val easeOutMid = TransformMath.evalCubicBezier(0.5f, com.example.model.CubicBezier.EaseOut)
+        assertTrue("Ease-in midpoint should be < 0.5 (was $easeInMid)", easeInMid < 0.4f)
+        assertTrue("Ease-out midpoint should be > 0.5 (was $easeOutMid)", easeOutMid > 0.6f)
+
+        // Overshoot curve rises above 1.0 before settling at 1.0
+        val overshootPeak = (0..20).maxOf {
+            TransformMath.evalCubicBezier(it / 20f, com.example.model.CubicBezier.Overshoot)
+        }
+        assertTrue("Overshoot curve should exceed 1.0 (peak=$overshootPeak)", overshootPeak > 1.02f)
+
+        // Extreme flat tangent curve still converges smoothly in [0, 1]
+        val extreme = com.example.model.CubicBezier(0f, 1f, 1f, 0f)
+        val midExtreme = TransformMath.evalCubicBezier(0.5f, extreme)
+        assertEquals(0.5f, midExtreme, 0.05f)
+
+        // Keyframe interpolation uses CUSTOM bezier when set
+        val custom = com.example.model.CubicBezier(0.85f, 0f, 0.15f, 1f)
+        val clip = sampleClip("kf_bezier", "V1", MediaType.VIDEO, startMs = 0L, durationMs = 2000L).copy(
+            keyframes = listOf(
+                ClipKeyframe(
+                    timeOffsetMs = 0L,
+                    offsetX = 0f,
+                    ease = com.example.model.KeyframeEase.CUSTOM,
+                    bezier = custom
+                ),
+                ClipKeyframe(
+                    timeOffsetMs = 1000L,
+                    offsetX = 1f,
+                    ease = com.example.model.KeyframeEase.LINEAR
+                )
+            )
+        )
+        val at250 = TransformMath.evaluateAt(clip, 250L).offsetX
+        val at500 = TransformMath.evaluateAt(clip, 500L).offsetX
+        val at750 = TransformMath.evaluateAt(clip, 750L).offsetX
+        assertTrue("Whip curve should start slow (at250=$at250)", at250 < 0.1f)
+        assertEquals(0.5f, at500, 0.05f)
+        assertTrue("Whip curve should finish near target (at750=$at750)", at750 > 0.9f)
+
+        // Existing ease update helper stores bezier cleanly
+        val updated = TransformMath.withSegmentEase(
+            clip = clip,
+            startTimeOffsetMs = 0L,
+            ease = com.example.model.KeyframeEase.CUSTOM,
+            curvePoints = null,
+            bezier = com.example.model.CubicBezier.Snappy
+        )
+        assertEquals(com.example.model.CubicBezier.Snappy, updated.keyframes.first().bezier)
+        assertTrue(TransformMath.evaluateAt(updated, 250L).offsetX > 0.5f)
+    }
+
+    @Test
+    fun `speed curve remaps source timestamps identically across RenderMath and TimelineEngine`() {
+        val base = sampleClip("spd_curve", "V1", MediaType.VIDEO, startMs = 1000L, durationMs = 4000L).copy(
+            trimStartMs = 500L,
+            sourceDurationMs = 10_000L,
+            speed = 1.0f,
+            speedCurveEnabled = false
+        )
+        // Disabled fallback is exact linear
+        assertEquals(500L, com.example.render.RenderMath.sourceTimeMs(base, 1000L))
+        assertEquals(2500L, com.example.render.RenderMath.sourceTimeMs(base, 3000L))
+        assertEquals(4500L, com.example.render.RenderMath.sourceTimeMs(base, 5000L))
+        assertEquals(
+            com.example.render.RenderMath.sourceTimeMs(base, 2200L),
+            TimelineEngine.computeSourceFrameMs(base, 2200L)
+        )
+
+        // Ease-in ramp: slow start, fast end, exact start/end frame preservation
+        val easeInClip = base.copy(
+            speedCurveEnabled = true,
+            speedCurveEase = com.example.model.KeyframeEase.EASE_IN
+        )
+        assertEquals(500L, com.example.render.RenderMath.sourceTimeMs(easeInClip, 1000L))
+        val easeInMid = com.example.render.RenderMath.sourceTimeMs(easeInClip, 3000L)
+        assertTrue("Ease-in speed curve midpoint should be behind linear 2500ms (was $easeInMid)", easeInMid < 1500L)
+        assertEquals(4500L, com.example.render.RenderMath.sourceTimeMs(easeInClip, 5000L))
+        assertEquals(easeInMid, TimelineEngine.computeSourceFrameMs(easeInClip, 3000L))
+
+        // Custom cubic Bézier ramp (slow-middle bullet-time feel)
+        val slowMidClip = base.copy(
+            speedCurveEnabled = true,
+            speedCurveEase = com.example.model.KeyframeEase.CUSTOM,
+            speedCurveBezier = com.example.model.CubicBezier.SlowMoMid
+        )
+        val fastStartDeriv = TransformMath.instantaneousSpeedMultiplier(slowMidClip, 0.05f)
+        val slowMidDeriv = TransformMath.instantaneousSpeedMultiplier(slowMidClip, 0.5f)
+        assertTrue(
+            "Slow-mid curve should run faster at start ($fastStartDeriv) than middle ($slowMidDeriv)",
+            fastStartDeriv > slowMidDeriv * 2f
+        )
+
+        // Serialization round-trip preserves speed curve and custom Bézier keyframe data
+        val project = GradenProject(
+            id = "p_curve",
+            name = "Curve Project",
+            tracks = listOf(TimelineTrack(id = "V1", label = "V1", category = TrackCategory.VIDEO)),
+            clips = listOf(
+                slowMidClip.copy(
+                    keyframes = listOf(
+                        ClipKeyframe(0L, ease = com.example.model.KeyframeEase.CUSTOM, bezier = com.example.model.CubicBezier.Snappy),
+                        ClipKeyframe(1000L, offsetX = 0.5f)
+                    )
+                )
+            )
+        )
+        val json = com.example.engine.MediaPipeline.serializeProjectJson(project)
+        val restored = com.example.engine.MediaPipeline.deserializeProjectJson(json)
+        assertNotNull(restored)
+        val restoredClip = restored!!.clips.first()
+        assertTrue(restoredClip.speedCurveEnabled)
+        assertEquals(com.example.model.KeyframeEase.CUSTOM, restoredClip.speedCurveEase)
+        assertEquals(com.example.model.CubicBezier.SlowMoMid, restoredClip.speedCurveBezier)
+        assertEquals(com.example.model.CubicBezier.Snappy, restoredClip.keyframes.first().bezier)
+    }
+
+    @Test
+    fun `animated gif encode probe decode round trip preserves frames colors delays and looping`() {
+        assertEquals("gif", com.example.model.ExportFormat.GIF.extension)
+        assertTrue(com.example.engine.GifCodec.isGifSource("file:///tmp/sticker.GIF"))
+        assertTrue(com.example.engine.GifCodec.isGifSource("content://media/42", mimeType = "image/gif"))
+        assertFalse(com.example.engine.GifCodec.isGifSource("file:///tmp/clip.mp4", mimeType = "video/mp4"))
+
+        val w = 16
+        val h = 12
+        val red = 0xFFE53935.toInt()
+        val green = 0xFF43A047.toInt()
+        val blue = 0xFF1E88E5.toInt()
+
+        fun makeFrame(color: Int, stripeColor: Int, delayMs: Long): com.example.engine.GifCodec.GifFrame {
+            val px = IntArray(w * h) { idx ->
+                val x = idx % w
+                if (x < w / 2) color else stripeColor
+            }
+            return com.example.engine.GifCodec.GifFrame(px, w, h, delayMs)
+        }
+
+        val inputFrames = listOf(
+            makeFrame(red, blue, 120L),
+            makeFrame(green, red, 180L),
+            makeFrame(blue, green, 240L)
+        )
+
+        val baos = java.io.ByteArrayOutputStream()
+        val encodedOk = com.example.engine.GifCodec.encodeAnimatedGif(
+            frames = inputFrames,
+            output = baos,
+            loopCount = 0,
+            maxColors = 64
+        )
+        assertTrue("Animated GIF encoding should succeed", encodedOk)
+        val bytes = baos.toByteArray()
+        assertTrue("Encoded GIF should have valid GIF89a header", com.example.engine.GifCodec.hasGifSignature(bytes))
+        val asciiHeader = String(bytes, 0, 6, Charsets.US_ASCII)
+        assertEquals("GIF89a", asciiHeader)
+        assertTrue(
+            "Animated GIF should include NETSCAPE2.0 loop block",
+            String(bytes, Charsets.ISO_8859_1).contains("NETSCAPE2.0")
+        )
+
+        // Probe metadata without full pixel decode
+        val meta = com.example.engine.GifCodec.probe(bytes)
+        assertNotNull(meta)
+        assertEquals(w, meta!!.width)
+        assertEquals(h, meta.height)
+        assertEquals(3, meta.frameCount)
+        assertEquals(540L, meta.totalDurationMs)
+        assertTrue(meta.isAnimated)
+
+        // Full LZW decode round-trip
+        val decoded = com.example.engine.GifCodec.decode(bytes)
+        assertNotNull(decoded)
+        assertEquals(3, decoded!!.frames.size)
+        assertEquals(540L, decoded.totalDurationMs)
+        assertEquals(120L, decoded.frames[0].delayMs)
+        assertEquals(180L, decoded.frames[1].delayMs)
+        assertEquals(240L, decoded.frames[2].delayMs)
+
+        // Verify left/right color accuracy across every decoded frame
+        assertEquals(red, decoded.frames[0].argbPixels[0])
+        assertEquals(blue, decoded.frames[0].argbPixels[w - 1])
+        assertEquals(green, decoded.frames[1].argbPixels[0])
+        assertEquals(red, decoded.frames[1].argbPixels[w - 1])
+        assertEquals(blue, decoded.frames[2].argbPixels[0])
+        assertEquals(green, decoded.frames[2].argbPixels[w - 1])
+
+        // Timestamp -> frame index lookup (both looping and clamped)
+        assertEquals(0, com.example.engine.GifCodec.frameIndexAt(decoded.frames, decoded.totalDurationMs, 0L))
+        assertEquals(1, com.example.engine.GifCodec.frameIndexAt(decoded.frames, decoded.totalDurationMs, 150L))
+        assertEquals(2, com.example.engine.GifCodec.frameIndexAt(decoded.frames, decoded.totalDurationMs, 400L))
+        assertEquals(0, com.example.engine.GifCodec.frameIndexAt(decoded.frames, decoded.totalDurationMs, 550L, loop = true))
+        assertEquals(2, com.example.engine.GifCodec.frameIndexAt(decoded.frames, decoded.totalDurationMs, 999L, loop = false))
+    }
 }
 

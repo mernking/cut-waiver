@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
+import com.example.engine.GifCodec
 import com.example.engine.ShapeAndMaskEngine
 import com.example.engine.SrtParserAndFontEngine
 import com.example.model.ClipMask
@@ -67,6 +68,8 @@ class Compositor(
 
     private val sources = HashMap<String, SourceEntry>()
     private val images = HashMap<String, Bitmap>()
+    private val animatedGifs = HashMap<String, GifCodec.DecodedGif>()
+    private val gifLastFrameIndex = HashMap<String, Int>()
     private val imageTextures = HashMap<String, Int>()
     private val procTargets = HashMap<String, Target>()
     private val overlayCache = HashMap<String, Pair<Long, Bitmap>>()
@@ -118,6 +121,29 @@ class Compositor(
     /** Composites [layers] at [timelineMs] onto the encoder surface bound to the EGL context. */
     fun presentToSurface(layers: List<LayerDraw>, timelineMs: Long) {
         render(layers, timelineMs)
+    }
+
+    /** Reads the current [outW]×[outH] default framebuffer into a top-row-first ARGB pixel array. */
+    fun readOutputArgbPixels(): IntArray {
+        val buf = ByteBuffer.allocateDirect(outW * outH * 4).order(ByteOrder.nativeOrder())
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        GLES20.glReadPixels(0, 0, outW, outH, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+        buf.rewind()
+        val out = IntArray(outW * outH)
+        val row = ByteArray(outW * 4)
+        for (y in 0 until outH) {
+            buf.get(row)
+            val dstRow = (outH - 1 - y) * outW
+            for (x in 0 until outW) {
+                val i = x * 4
+                val r = row[i].toInt() and 0xFF
+                val g = row[i + 1].toInt() and 0xFF
+                val b = row[i + 2].toInt() and 0xFF
+                val a = row[i + 3].toInt() and 0xFF
+                out[dstRow + x] = (a shl 24) or (r shl 16) or (g shl 8) or b
+            }
+        }
+        return out
     }
 
     // ------------------------------------------------------------------ layer pipeline
@@ -357,6 +383,32 @@ class Compositor(
     private fun sourceFor(clipId: String): VideoSource? = sources[clipId]?.source
 
     private fun imageBitmap(layer: LayerDraw): Bitmap? {
+        if (GifCodec.isGifSource(layer.media.uri)) {
+            val decoded = animatedGifs.getOrPut(layer.clipId) {
+                val uri = Uri.parse(layer.media.uri)
+                val bytes = runCatching {
+                    if (uri.scheme == "content") {
+                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    } else {
+                        val file = if (uri.scheme == "file") File(uri.path!!) else File(layer.media.uri)
+                        if (file.exists()) file.readBytes() else null
+                    }
+                }.getOrNull()
+                (bytes?.let { GifCodec.decode(it) } ?: return null)
+            }
+            if (decoded.frames.size > 1) {
+                val idx = GifCodec.frameIndexAt(decoded.frames, decoded.totalDurationMs, layer.sourceTimeMs, loop = true)
+                val prevIdx = gifLastFrameIndex[layer.clipId]
+                val cached = images[layer.clipId]
+                if (cached != null && !cached.isRecycled && prevIdx == idx) return cached
+                val frame = decoded.frames[idx]
+                val bmp = Bitmap.createBitmap(frame.argbPixels, frame.width, frame.height, Bitmap.Config.ARGB_8888)
+                cached?.takeIf { !it.isRecycled }?.let { runCatching { it.recycle() } }
+                images[layer.clipId] = bmp
+                gifLastFrameIndex[layer.clipId] = idx
+                return bmp
+            }
+        }
         images[layer.clipId]?.let { if (!it.isRecycled) return it }
         val bmp = decodeBitmap(layer.media.uri) ?: return null
         images[layer.clipId] = bmp
@@ -686,6 +738,8 @@ class Compositor(
         }
         for (bitmap in images.values) runCatching { bitmap.recycle() }
         images.clear()
+        animatedGifs.clear()
+        gifLastFrameIndex.clear()
         for (id in imageTextures.values) runCatching { GlUtil.deleteTexture(id) }
         imageTextures.clear()
         for ((_, bitmap) in overlayCache.values) runCatching { bitmap.recycle() }

@@ -45,9 +45,9 @@ object GpuPreviewCompositor {
     @Volatile
     private var eglFailed = false
 
-    private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
-    private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
-    private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var eglDisplay: EGLDisplay? = null
+    private var eglContext: EGLContext? = null
+    private var eglSurface: EGLSurface? = null
     private var initialized = false
 
     private var fboWidth = 0
@@ -284,10 +284,18 @@ object GpuPreviewCompositor {
             transitionPrograms.values.filter { it != 0 }.forEach { GLES20.glDeleteProgram(it) }
             transitionPrograms.clear()
 
-            EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
-            if (eglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, eglSurface)
-            if (eglContext != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(eglDisplay, eglContext)
-            if (eglDisplay != EGL14.EGL_NO_DISPLAY) EGL14.eglTerminate(eglDisplay)
+            val disp = eglDisplay
+            val ctx = eglContext
+            val surf = eglSurface
+            if (disp != null && disp != EGL14.EGL_NO_DISPLAY) {
+                EGL14.eglMakeCurrent(disp, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                if (surf != null && surf != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(disp, surf)
+                if (ctx != null && ctx != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(disp, ctx)
+                EGL14.eglTerminate(disp)
+            }
+            eglDisplay = null
+            eglContext = null
+            eglSurface = null
             initialized = false
         }
     }
@@ -302,7 +310,15 @@ object GpuPreviewCompositor {
 
     private fun ensureGl(): Boolean {
         if (initialized) {
-            EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+            val disp = eglDisplay
+            val surf = eglSurface
+            val ctx = eglContext
+            if (disp == null || surf == null || ctx == null) {
+                initialized = false
+                eglFailed = true
+                return false
+            }
+            EGL14.eglMakeCurrent(disp, surf, surf, ctx)
             return true
         }
         return try {

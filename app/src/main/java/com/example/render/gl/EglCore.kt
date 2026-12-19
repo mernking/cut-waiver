@@ -76,8 +76,26 @@ class EglCore {
         return s
     }
 
+    /** Creates an offscreen pbuffer surface for GPU readback (e.g., animated GIF export). */
+    fun createPbufferSurface(width: Int, height: Int): EGLSurface {
+        val s = EGL14.eglCreatePbufferSurface(
+            display,
+            config,
+            intArrayOf(EGL14.EGL_WIDTH, width.coerceAtLeast(1), EGL14.EGL_HEIGHT, height.coerceAtLeast(1), EGL14.EGL_NONE),
+            0
+        )
+        check(s != null && s != EGL14.EGL_NO_SURFACE) { "eglCreatePbufferSurface(${width}x$height) failed" }
+        return s
+    }
+
     fun makeCurrent(surface: EGLSurface) {
         check(EGL14.eglMakeCurrent(display, surface, surface, context)) { "eglMakeCurrent(window) failed" }
+    }
+
+    fun makeNothingCurrent() {
+        if (display != EGL14.EGL_NO_DISPLAY) {
+            EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+        }
     }
 
     fun setPresentationTime(surface: EGLSurface, nsec: Long) {
@@ -87,18 +105,30 @@ class EglCore {
     fun swapBuffers(surface: EGLSurface): Boolean = EGL14.eglSwapBuffers(display, surface)
 
     fun destroySurface(surface: EGLSurface) {
-        if (surface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, surface)
+        if (surface == EGL14.EGL_NO_SURFACE || display == EGL14.EGL_NO_DISPLAY) return
+        // Unbind before destroying so the underlying Surface buffers are returned immediately
+        // instead of lingering in a dequeued state until the next context change.
+        if (EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW) == surface ||
+            EGL14.eglGetCurrentSurface(EGL14.EGL_READ) == surface
+        ) {
+            makeNothingCurrent()
+        }
+        EGL14.eglDestroySurface(display, surface)
     }
 
     fun release() {
-        EGL14.eglReleaseThread()
-        EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
-        if (pbuffer != EGL14.EGL_NO_SURFACE) {
-            EGL14.eglDestroySurface(display, pbuffer)
-            pbuffer = EGL14.EGL_NO_SURFACE
+        if (display != EGL14.EGL_NO_DISPLAY) {
+            makeNothingCurrent()
+            if (pbuffer != EGL14.EGL_NO_SURFACE) {
+                EGL14.eglDestroySurface(display, pbuffer)
+                pbuffer = EGL14.EGL_NO_SURFACE
+            }
+            if (context != EGL14.EGL_NO_CONTEXT) {
+                EGL14.eglDestroyContext(display, context)
+            }
+            EGL14.eglTerminate(display)
         }
-        if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context)
-        if (display != EGL14.EGL_NO_DISPLAY) EGL14.eglTerminate(display)
+        EGL14.eglReleaseThread()
     }
 
     private companion object {

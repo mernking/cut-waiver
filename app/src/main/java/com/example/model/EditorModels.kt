@@ -106,7 +106,8 @@ data class AppSettings(
 @Serializable
 enum class ExportFormat(val label: String, val extension: String) {
     MP4("MP4", "mp4"),
-    MOV("MOV", "mov")
+    MOV("MOV", "mov"),
+    GIF("GIF", "gif")
 }
 
 @Serializable
@@ -3854,7 +3855,8 @@ data class EffectKeyframe(
     val secondaryParam: Float? = null,
     val tertiaryParam: Float? = null,
     val ease: KeyframeEase = KeyframeEase.LINEAR,
-    val curvePoints: List<KeyCurvePoint>? = null
+    val curvePoints: List<KeyCurvePoint>? = null,
+    val bezier: CubicBezier? = null
 )
 
 @Serializable
@@ -3938,7 +3940,52 @@ enum class KeyframeEase(val displayName: String) {
     EASE_IN("Ease In"),
     EASE_OUT("Ease Out"),
     HOLD("Hold"),
-    BOUNCE("Bounce")
+    BOUNCE("Bounce"),
+    CUSTOM("Custom Bézier")
+}
+
+/**
+ * Standard cubic Bézier timing control points P1(x1, y1) and P2(x2, y2),
+ * anchored at P0(0, 0) and P3(1, 1). x values stay in [0, 1] so time stays monotonic;
+ * y values may extend outside [0, 1] for overshoot/anticipation curves.
+ */
+@Serializable
+data class CubicBezier(
+    val x1: Float = 0.25f,
+    val y1: Float = 0.10f,
+    val x2: Float = 0.25f,
+    val y2: Float = 1.00f
+) {
+    fun clamped(allowOvershoot: Boolean = true): CubicBezier {
+        val yMin = if (allowOvershoot) -0.5f else 0f
+        val yMax = if (allowOvershoot) 1.5f else 1f
+        return CubicBezier(
+            x1 = x1.coerceIn(0f, 1f),
+            y1 = y1.coerceIn(yMin, yMax),
+            x2 = x2.coerceIn(0f, 1f),
+            y2 = y2.coerceIn(yMin, yMax)
+        )
+    }
+
+    companion object {
+        val Linear = CubicBezier(0.33f, 0.33f, 0.67f, 0.67f)
+        val Ease = CubicBezier(0.25f, 0.10f, 0.25f, 1.00f)
+        val EaseIn = CubicBezier(0.42f, 0.00f, 1.00f, 1.00f)
+        val EaseOut = CubicBezier(0.00f, 0.00f, 0.58f, 1.00f)
+        val EaseInOut = CubicBezier(0.42f, 0.00f, 0.58f, 1.00f)
+        val Snappy = CubicBezier(0.16f, 1.00f, 0.30f, 1.00f)
+        val Whip = CubicBezier(0.85f, 0.00f, 0.15f, 1.00f)
+        val SlowMoMid = CubicBezier(0.05f, 0.45f, 0.95f, 0.55f)
+        val Overshoot = CubicBezier(0.34f, 1.38f, 0.64f, 1.00f)
+
+        val PRESETS: List<Pair<String, CubicBezier>> = listOf(
+            "Ease" to Ease,
+            "Snappy" to Snappy,
+            "Whip" to Whip,
+            "Slow-Mid" to SlowMoMid,
+            "Overshoot" to Overshoot
+        )
+    }
 }
 
 /**
@@ -3960,7 +4007,9 @@ data class ClipKeyframe(
     /** Ease kind for the segment from this keyframe to the next. */
     val ease: KeyframeEase = KeyframeEase.LINEAR,
     /** Hand-shaped curve for the segment; when set, it wins over [ease]. */
-    val curvePoints: List<KeyCurvePoint>? = null
+    val curvePoints: List<KeyCurvePoint>? = null,
+    /** Custom cubic Bézier handles when [ease] is [KeyframeEase.CUSTOM]. */
+    val bezier: CubicBezier? = null
 ) {
     fun toTransform(): ClipTransform = ClipTransform(
         offsetX = offsetX,
@@ -4015,6 +4064,7 @@ data class MediaAsset(
     val folderId: String? = null,
     val waveformPeaks: List<Float> = emptyList(),
     val fromOtherProject: Boolean = false,
+    val isAnimatedGif: Boolean = false,
     val createdAtMs: Long = System.currentTimeMillis()
 )
 
@@ -4034,6 +4084,11 @@ data class TimelineClip(
     val sourceWidth: Int = 1920,
     val sourceHeight: Int = 1080,
     val speed: Float = 1.0f,
+    val speedCurveEnabled: Boolean = false,
+    val speedCurveEase: KeyframeEase = KeyframeEase.LINEAR,
+    val speedCurvePoints: List<KeyCurvePoint>? = null,
+    val speedCurveBezier: CubicBezier? = null,
+    val isAnimatedGif: Boolean = false,
     val volume: Float = 1.0f,
     val pan: Float = 0f,
     val muted: Boolean = false,

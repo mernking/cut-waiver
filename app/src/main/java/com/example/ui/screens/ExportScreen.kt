@@ -73,6 +73,7 @@ import com.example.viewmodel.EditorUiState
 fun ExportScreen(
     uiState: EditorUiState,
     onClose: () -> Unit,
+    onSelectFormat: (ExportFormat) -> Unit = {},
     onSelectCodec: (VideoCodecOption) -> Unit,
     onSelectResolution: (ResolutionPreset) -> Unit,
     onUpdateCustomResolution: (Int, Int) -> Unit,
@@ -149,13 +150,33 @@ fun ExportScreen(
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Format: MP4 only. MOV would need a real QuickTime muxer; the exporter rejects
-                // it rather than writing MP4 bytes under a .mov name.
+                // Format: MP4 or animated GIF. (MOV requires a real QuickTime muxer.)
                 SettingRow(label = "Format") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(ExportFormat.MP4, ExportFormat.GIF).forEach { fmt ->
+                            SegmentedPill(
+                                label = fmt.label,
+                                selected = settings.format == fmt,
+                                onClick = { onSelectFormat(fmt) },
+                                testTag = "export_format_${fmt.extension}"
+                            )
+                        }
+                    }
+                }
+
+                val isGif = settings.format == ExportFormat.GIF
+                if (isGif) {
                     Text(
-                        text = "MP4",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textPrimary
+                        text = "Animated GIF · Looping video only (no audio). Auto-sized up to 640 px for smooth playback and compact file size.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.accent,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.accentContainer)
+                            .border(0.6.dp, colors.accent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .testTag("export_gif_info_banner")
                     )
                 }
 
@@ -191,54 +212,56 @@ fun ExportScreen(
                     color = colors.textMuted
                 )
 
-                // Codec: H.264 / H.265
-                SettingRow(label = "Codec") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        VideoCodecOption.entries.forEach { codec ->
-                            SegmentedPill(
-                                label = codec.label,
-                                selected = settings.codec == codec,
-                                onClick = { onSelectCodec(codec) },
-                                testTag = "export_codec_${codec.label.lowercase()}"
+                if (!isGif) {
+                    // Codec: H.264 / H.265
+                    SettingRow(label = "Codec") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            VideoCodecOption.entries.forEach { codec ->
+                                SegmentedPill(
+                                    label = codec.label,
+                                    selected = settings.codec == codec,
+                                    onClick = { onSelectCodec(codec) },
+                                    testTag = "export_codec_${codec.label.lowercase()}"
+                                )
+                            }
+                        }
+                    }
+
+                    // Encoder: HW Qualcomm
+                    SettingRow(label = "Encoder") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(colors.audioGreenContainer)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = if (uiState.hwEncoderSupported) "HW" else "SW",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.audioGreen
+                                )
+                            }
+                            Text(
+                                text = uiState.hwEncoderName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textPrimary
                             )
                         }
                     }
-                }
 
-                // Encoder: HW Qualcomm
-                SettingRow(label = "Encoder") {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(colors.audioGreenContainer)
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = if (uiState.hwEncoderSupported) "HW" else "SW",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.audioGreen
-                            )
-                        }
+                    // Bit depth: 8-bit only. 10-bit/HDR encode is deferred; the setting is not
+                    // offered rather than silently ignored.
+                    SettingRow(label = "Bit depth") {
                         Text(
-                            text = uiState.hwEncoderName,
+                            text = "8-bit",
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textPrimary
                         )
                     }
-                }
-
-                // Bit depth: 8-bit only. 10-bit/HDR encode is deferred; the setting is not
-                // offered rather than silently ignored.
-                SettingRow(label = "Bit depth") {
-                    Text(
-                        text = "8-bit",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textPrimary
-                    )
                 }
 
                 val effectiveW = if (settings.resolutionPreset == ResolutionPreset.TIMELINE) uiState.project.width else settings.effectiveWidth
@@ -387,7 +410,8 @@ fun ExportScreen(
                             tint = colors.textMuted,
                             modifier = Modifier.size(14.dp)
                         )
-                        listOf(24, 30, 60).forEach { fpsOpt ->
+                        val fpsChoices = if (isGif) listOf(8, 12, 15) else listOf(24, 30, 60)
+                        fpsChoices.forEach { fpsOpt ->
                             SegmentedPill(
                                 label = "$fpsOpt fps",
                                 selected = settings.fps == fpsOpt,
@@ -398,64 +422,66 @@ fun ExportScreen(
                     }
                 }
 
-                HorizontalDivider(color = colors.borderSubtle)
+                if (!isGif) {
+                    HorizontalDivider(color = colors.borderSubtle)
 
-                Text(
-                    text = "AUDIO MASTERING",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.textMuted
-                )
-
-                SettingRow(label = "Auto-Normalize Audio") {
-                    Switch(
-                        checked = settings.normalizeAudio,
-                        onCheckedChange = { onToggleNormalizeAudio() },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                            checkedTrackColor = colors.audioGreen,
-                            uncheckedTrackColor = colors.card
-                        ),
-                        modifier = Modifier.testTag("export_normalize_audio_switch")
-                    )
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Platform Target (${settings.masterPlatformTarget.subtitle})",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary
+                        text = "AUDIO MASTERING",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textMuted
                     )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        MasterPlatformTarget.entries.forEach { target ->
-                            val selected = settings.masterPlatformTarget == target
-                            Column(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (selected) colors.audioGreenContainer else colors.card)
-                                    .border(
-                                        width = if (selected) 1.2.dp else 0.6.dp,
-                                        color = if (selected) colors.audioGreen else colors.borderSubtle,
-                                        shape = RoundedCornerShape(10.dp)
+
+                    SettingRow(label = "Auto-Normalize Audio") {
+                        Switch(
+                            checked = settings.normalizeAudio,
+                            onCheckedChange = { onToggleNormalizeAudio() },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                checkedTrackColor = colors.audioGreen,
+                                uncheckedTrackColor = colors.card
+                            ),
+                            modifier = Modifier.testTag("export_normalize_audio_switch")
+                        )
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Platform Target (${settings.masterPlatformTarget.subtitle})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            MasterPlatformTarget.entries.forEach { target ->
+                                val selected = settings.masterPlatformTarget == target
+                                Column(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (selected) colors.audioGreenContainer else colors.card)
+                                        .border(
+                                            width = if (selected) 1.2.dp else 0.6.dp,
+                                            color = if (selected) colors.audioGreen else colors.borderSubtle,
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .clickable { onSelectMasterTarget(target) }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                                        .testTag("export_master_target_${target.name.lowercase()}")
+                                ) {
+                                    Text(
+                                        text = target.displayName,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (selected) colors.audioGreen else colors.textPrimary
                                     )
-                                    .clickable { onSelectMasterTarget(target) }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                                    .testTag("export_master_target_${target.name.lowercase()}")
-                            ) {
-                                Text(
-                                    text = target.displayName,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (selected) colors.audioGreen else colors.textPrimary
-                                )
-                                Text(
-                                    text = target.subtitle,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.textMuted
-                                )
+                                    Text(
+                                        text = target.subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textMuted
+                                    )
+                                }
                             }
                         }
                     }
@@ -477,16 +503,33 @@ fun ExportScreen(
                 val barW = if (settings.resolutionPreset == ResolutionPreset.TIMELINE) uiState.project.width else settings.effectiveWidth
                 val barH = if (settings.resolutionPreset == ResolutionPreset.TIMELINE) uiState.project.height else settings.effectiveHeight
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "${settings.codec.label} · ${barW}×${barH} · ${settings.fps} fps",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = colors.textPrimary
-                    )
-                    Text(
-                        text = "${settings.bitrateMbps} Mbps · ≈ ${formatBytesHuman(estBytes)} · ${if (settings.normalizeAudio) settings.masterPlatformTarget.displayName else "Raw Audio"}",
-                        style = TimecodeSmallStyle,
-                        color = colors.textSecondary
-                    )
+                    if (settings.format == ExportFormat.GIF) {
+                        val longest = maxOf(barW, barH).coerceAtLeast(1)
+                        val scale = (640f / longest).coerceAtMost(1f)
+                        val gw = ((barW * scale).toInt().coerceAtLeast(32) and 1.inv())
+                        val gh = ((barH * scale).toInt().coerceAtLeast(32) and 1.inv())
+                        Text(
+                            text = "GIF · ${gw}×${gh} · ${settings.fps} fps",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = "Looping animation · No audio",
+                            style = TimecodeSmallStyle,
+                            color = colors.textSecondary
+                        )
+                    } else {
+                        Text(
+                            text = "${settings.codec.label} · ${barW}×${barH} · ${settings.fps} fps",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = "${settings.bitrateMbps} Mbps · ≈ ${formatBytesHuman(estBytes)} · ${if (settings.normalizeAudio) settings.masterPlatformTarget.displayName else "Raw Audio"}",
+                            style = TimecodeSmallStyle,
+                            color = colors.textSecondary
+                        )
+                    }
                 }
 
                 Button(

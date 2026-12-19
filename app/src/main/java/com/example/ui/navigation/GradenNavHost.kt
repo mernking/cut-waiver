@@ -418,7 +418,7 @@ fun GradenNavHost(
                     uiState.selectedClip?.let { viewModel.toggleKeyframeAtPlayhead(it.id) }
                 },
                 onOpenEasePanel = { clipId -> viewModel.openEasePanel(clipId) },
-                onSetKeyframeEase = { clipId, ease, curve -> viewModel.setKeyframeEaseAtPlayhead(clipId, ease, curve) },
+                onSetKeyframeEase = { clipId, ease, curve, bezier -> viewModel.setKeyframeEaseAtPlayhead(clipId, ease, curve, bezier) },
                 onCloseEasePanel = { viewModel.closeEasePanel() },
                 onPrevKeyframe = {
                     uiState.selectedClip?.let { viewModel.jumpToPrevKeyframe(it.id) }
@@ -446,6 +446,7 @@ fun GradenNavHost(
                 onCycleSpeed = {
                     uiState.selectedClip?.let { viewModel.cycleClipSpeed(it.id) }
                 },
+                onUpdateSpeedCurve = viewModel::setClipSpeedCurve,
                 onToggleClipMute = {
                     uiState.selectedClip?.let { viewModel.toggleClipMute(it.id) }
                 },
@@ -577,6 +578,7 @@ fun GradenNavHost(
             ExportScreen(
                 uiState = uiState,
                 onClose = { navController.popBackStack() },
+                onSelectFormat = viewModel::updateExportFormat,
                 onSelectCodec = viewModel::updateExportCodec,
                 onSelectResolution = viewModel::updateExportResolution,
                 onUpdateCustomResolution = viewModel::updateCustomResolution,

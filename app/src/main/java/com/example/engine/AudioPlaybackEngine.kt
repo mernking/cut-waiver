@@ -339,11 +339,20 @@ class AudioPlaybackEngine {
 
             val state = clipStates.getOrPut(clip.id) { ActiveClipMixerState() }
             val speed = clip.speed.coerceIn(0.25f, 2.5f)
+            val normPos = ((chunkTimelineStartMs - clip.startTimeMs) / clip.durationMs.coerceAtLeast(1L).toDouble())
+                .toFloat().coerceIn(0f, 1f)
+            val effectiveSpeed = if (clip.speedCurveEnabled) {
+                TransformMath.instantaneousSpeedMultiplier(clip, normPos).coerceIn(0.05f, 4.0f)
+            } else speed
             val pitchMult = 2.0.pow((clip.pitchSemitones / 12.0)).toFloat().coerceIn(0.5f, 2.0f)
-            val stepPerMixSample = speed * pitchMult
+            val stepPerMixSample = effectiveSpeed * pitchMult
 
             val clipLocalMsAtStart = (chunkTimelineStartMs - clip.startTimeMs).coerceAtLeast(0.0)
-            val expectedSrcMs = clip.trimStartMs + (chunkTimelineStartMs - clip.startTimeMs) * speed
+            val expectedSrcMs = if (clip.speedCurveEnabled) {
+                TransformMath.computeSourceFrameMs(clip, chunkTimelineStartMs.toLong()).toDouble()
+            } else {
+                clip.trimStartMs + (chunkTimelineStartMs - clip.startTimeMs) * speed
+            }
             val expectedSrcFrame = (expectedSrcMs * MIX_SAMPLE_RATE) / 1000.0
 
             if (state.lastSyncedTimelineMs < 0L || abs(state.srcFrameCursor - expectedSrcFrame) > MIX_SAMPLE_RATE * 0.08) {

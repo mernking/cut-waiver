@@ -159,10 +159,22 @@ private fun TimelineVideoLane(
                     viewHolder[0] = view
                     view.setDrawEnabled(showLiveVideo && isActiveSlot)
                     if (isActiveSlot && player != null) {
+                        val mainHandler = Handler(Looper.getMainLooper())
                         view.onSurfaceReady = { surface ->
-                            if (viewHolder[0] === view) runCatching { player.setVideoSurface(surface) }
+                            mainHandler.post {
+                                if (viewHolder[0] === view) runCatching { player.setVideoSurface(surface) }
+                            }
                         }
-                        view.onSurfaceRelease = { runCatching { player.clearVideoSurface(view.videoSurface) } }
+                        view.onSurfaceRelease = {
+                            val releasedSurface = view.videoSurface
+                            if (Looper.myLooper() == Looper.getMainLooper()) {
+                                runCatching { player.clearVideoSurface(releasedSurface) }
+                            } else {
+                                mainHandler.post {
+                                    runCatching { player.clearVideoSurface(releasedSurface) }
+                                }
+                            }
+                        }
                     }
                 }
             },
@@ -186,11 +198,17 @@ private fun TimelineVideoLane(
                         }
                         view.onSurfaceRelease = {
                             // Captured now: videoSurface is nulled on the render thread as soon as
-                            // release starts, possibly before the main-thread post below runs.
+                            // release starts, possibly before a posted runnable executes.
                             val releasedSurface = view.videoSurface
-                            mainHandler.post {
+                            if (Looper.myLooper() == Looper.getMainLooper()) {
                                 if (viewHolder[0] === view && view.tag === player) {
                                     runCatching { player.clearVideoSurface(releasedSurface) }
+                                }
+                            } else {
+                                mainHandler.post {
+                                    if (viewHolder[0] === view && view.tag === player) {
+                                        runCatching { player.clearVideoSurface(releasedSurface) }
+                                    }
                                 }
                             }
                         }
@@ -217,6 +235,8 @@ private fun TimelineVideoLane(
             onRelease = { view ->
                 viewHolder[0] = null
                 val attached = view.tag as? ExoPlayer
+                view.onSurfaceReady = null
+                view.onSurfaceRelease = null
                 runCatching { attached?.clearVideoSurface(view.videoSurface) }
                 view.tag = null
             },
@@ -706,7 +726,7 @@ fun PreviewViewport(
                                     )
                                 }
                             }
-                        } else if (lanePlayer != null) {
+                        } else if (lanePlayer != null && track.category == com.example.model.TrackCategory.VIDEO) {
                             TimelineVideoLane(
                                 renderProject = snapshot,
                                 transitionLayer = transitionByTrack[track.id],

@@ -530,15 +530,10 @@ object TimelineEngine {
 
     /**
      * Maps timeline playheadMs to exact source media timestamp inside [clip.trimStartMs .. clip.sourceDurationMs],
-     * strictly respecting cut/trim boundaries without repeating trimmed-away frames.
+     * strictly respecting cut/trim boundaries and clip speed curves.
      */
-    fun computeSourceFrameMs(clip: TimelineClip, playheadMs: Long): Long {
-        val clipLocalMs = (playheadMs - clip.startTimeMs).coerceIn(0L, clip.durationMs)
-        val spanMaxSourceMs = (clip.trimStartMs + (clip.durationMs * clip.speed.coerceAtLeast(0.25f)).toLong())
-            .coerceAtMost(clip.sourceDurationMs.coerceAtLeast(1L))
-        return ((clipLocalMs * clip.speed.coerceAtLeast(0.25f)).toLong() + clip.trimStartMs)
-            .coerceIn(clip.trimStartMs, spanMaxSourceMs.coerceAtLeast(clip.trimStartMs))
-    }
+    fun computeSourceFrameMs(clip: TimelineClip, playheadMs: Long): Long =
+        TransformMath.computeSourceFrameMs(clip, playheadMs)
 
     fun rippleDelete(
         tracks: List<TimelineTrack>,

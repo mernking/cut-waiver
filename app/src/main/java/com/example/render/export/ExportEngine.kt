@@ -8,8 +8,10 @@ import android.os.Environment
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import com.example.engine.GifCodec
 import com.example.engine.MediaPipeline
 import com.example.model.AppSettings
+import com.example.model.ExportFormat
 import com.example.model.ExportSettings
 import com.example.model.ExportStatus
 import com.example.model.GradenProject
@@ -41,10 +43,10 @@ class ExportEngine(private val context: Context) {
         onStatus: (ExportStatus) -> Unit
     ): () -> Unit {
         cancelled = false
-        if (settings.format.extension != "mp4") {
+        if (settings.format == ExportFormat.MOV) {
             onStatus(
                 ExportStatus.Failed(
-                    "MOV export is not available yet. Choose MP4 — a .mov container needs a " +
+                    "MOV export is not available yet. Choose MP4 or GIF — a .mov container needs a " +
                         "real QuickTime muxer, not an MP4 file with a different extension."
                 )
             )
@@ -57,7 +59,8 @@ class ExportEngine(private val context: Context) {
         ).apply { mkdirs() }
         val safeName = project.name.replace(Regex("[^A-Za-z0-9_-]"), "_")
             .ifBlank { "CutWeaver_Export" }
-        val outFile = File(outDir, "${safeName}_${System.currentTimeMillis() % 10000}.mp4")
+        val ext = settings.format.extension
+        val outFile = File(outDir, "${safeName}_${System.currentTimeMillis() % 10000}.$ext")
 
         val rawW = if (settings.resolutionPreset == ResolutionPreset.TIMELINE) {
             project.width
@@ -71,18 +74,119 @@ class ExportEngine(private val context: Context) {
         }
         val outW = (rawW.coerceAtLeast(16) and 1.inv()).coerceAtLeast(16)
         val outH = (rawH.coerceAtLeast(16) and 1.inv()).coerceAtLeast(16)
-        val fps = settings.fps.coerceIn(1, 120)
+        val fps = if (settings.format == ExportFormat.GIF) {
+            settings.fps.coerceIn(5, 20)
+        } else {
+            settings.fps.coerceIn(1, 120)
+        }
 
         val thread = HandlerThread("render-export", android.os.Process.THREAD_PRIORITY_DISPLAY)
         thread.start()
         Handler(thread.looper).post {
             try {
-                run(project, settings, appSettings, outFile, outW, outH, fps, onStatus)
+                if (settings.format == ExportFormat.GIF) {
+                    runGifExport(project, appSettings, outFile, outW, outH, fps, onStatus)
+                } else {
+                    run(project, settings, appSettings, outFile, outW, outH, fps, onStatus)
+                }
             } finally {
                 thread.quitSafely()
             }
         }
         return { cancelled = true }
+    }
+
+    private fun runGifExport(
+        project: GradenProject,
+        appSettings: AppSettings,
+        outFile: File,
+        requestedW: Int,
+        requestedH: Int,
+        fps: Int,
+        onStatus: (ExportStatus) -> Unit
+    ) {
+        val maxLongEdge = 640
+        val longest = maxOf(requestedW, requestedH).coerceAtLeast(1)
+        val scale = (maxLongEdge.toFloat() / longest).coerceAtMost(1f)
+        val gifW = ((requestedW * scale).toInt().coerceAtLeast(32) and 1.inv()).coerceAtLeast(32)
+        val gifH = ((requestedH * scale).toInt().coerceAtLeast(32) and 1.inv()).coerceAtLeast(32)
+
+        val snapshot = RenderProject.freeze(
+            project = project,
+            width = project.width,
+            height = project.height,
+            fps = fps
+        )
+        val frameCount = snapshot.frameCount().coerceIn(1L, 300L)
+        val frameDelayMs = (1000L / fps.coerceAtLeast(1)).coerceAtLeast(20L)
+
+        var egl: com.example.render.gl.EglCore? = null
+        var pbuffer: android.opengl.EGLSurface? = null
+        var compositor: Compositor? = null
+
+        try {
+            onStatus(ExportStatus.Rendering(2, "Preparing GIF ${gifW}×${gifH}…"))
+            val core = com.example.render.gl.EglCore()
+            egl = core
+            val pb = core.createPbufferSurface(gifW, gifH)
+            pbuffer = pb
+            core.makeCurrent(pb)
+
+            val comp = Compositor(context, core, project.width, project.height, gifW, gifH)
+            compositor = comp
+
+            val frames = ArrayList<GifCodec.GifFrame>(frameCount.toInt())
+            val startNs = System.nanoTime()
+            for (n in 0 until frameCount) {
+                if (cancelled) return
+                val tMs = snapshot.frameTimeMs(n)
+                comp.render(RenderMath.layers(snapshot, tMs), tMs)
+                val pixels = comp.readOutputArgbPixels()
+                frames += GifCodec.GifFrame(
+                    argbPixels = pixels,
+                    width = gifW,
+                    height = gifH,
+                    delayMs = frameDelayMs
+                )
+                if (n % 4L == 0L || n == frameCount - 1) {
+                    val pct = (5 + (n + 1) * 70L / frameCount).toInt().coerceIn(5, 75)
+                    val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                    val remaining = frameCount - (n + 1)
+                    val etaMs = if (n > 0L && remaining > 0L) {
+                        (elapsedMs * remaining) / (n + 1) + 1_500L
+                    } else null
+                    onStatus(ExportStatus.Rendering(pct, "Capturing frame ${n + 1}/$frameCount", etaMs))
+                }
+            }
+
+            if (cancelled) return
+            onStatus(ExportStatus.Rendering(82, "Encoding animated GIF…"))
+            val ok = outFile.outputStream().buffered().use { out ->
+                GifCodec.encodeAnimatedGif(frames, out, loopCount = 0, maxColors = 256)
+            }
+            if (!ok || !outFile.exists() || outFile.length() <= 0L) {
+                onStatus(ExportStatus.Failed("GIF encoding produced an empty file."))
+                return
+            }
+
+            val displayPath = MediaPipeline.publishExport(context, outFile, appSettings)
+            onStatus(
+                ExportStatus.Completed(
+                    outputPath = displayPath,
+                    fileSizeBytes = outFile.length(),
+                    durationMs = frameCount * frameDelayMs
+                )
+            )
+        } catch (t: Throwable) {
+            if (!cancelled) {
+                onStatus(ExportStatus.Failed(t.message ?: "GIF export failed"))
+            }
+        } finally {
+            runCatching { compositor?.release() }
+            pbuffer?.let { s -> egl?.destroySurface(s) }
+            runCatching { egl?.release() }
+            if (cancelled) outFile.delete()
+        }
     }
 
     private fun run(

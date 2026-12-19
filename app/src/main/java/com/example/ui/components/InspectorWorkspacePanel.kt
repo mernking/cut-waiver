@@ -195,6 +195,8 @@ fun InspectorWorkspacePanel(
     onUpdateEq: (Float, Float, Float) -> Unit,
     onUpdatePitch: (Float) -> Unit,
     onCycleSpeed: () -> Unit,
+    onUpdateSpeedCurve: (Boolean, com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?) -> Unit = { _, _, _, _ -> },
+    onSetKeyframeEase: (com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?) -> Unit = { _, _, _ -> },
     onSetTransition: (ClipTransition?, Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -427,7 +429,8 @@ fun InspectorWorkspacePanel(
                         onUpdatePan = onUpdatePan,
                         onToggleMute = onToggleClipMute,
                         onUpdateFade = onUpdateFade,
-                        onCycleSpeed = onCycleSpeed
+                        onCycleSpeed = onCycleSpeed,
+                        onUpdateSpeedCurve = onUpdateSpeedCurve
                     )
                     AudioInspectorSubTab.EQUALISER -> AudioEqualiserPane(
                         clip = clip,
@@ -436,7 +439,8 @@ fun InspectorWorkspacePanel(
                     AudioInspectorSubTab.PITCH -> AudioPitchPane(
                         clip = clip,
                         onUpdatePitch = onUpdatePitch,
-                        onCycleSpeed = onCycleSpeed
+                        onCycleSpeed = onCycleSpeed,
+                        onUpdateSpeedCurve = onUpdateSpeedCurve
                     )
                     AudioInspectorSubTab.EFFECTS -> {
                         if (selectedEffect != null) {
@@ -518,7 +522,9 @@ fun InspectorWorkspacePanel(
                         onToggleKeyframe = onToggleKeyframeAtPlayhead,
                         onPrevKeyframe = onPrevKeyframe,
                         onNextKeyframe = onNextKeyframe,
-                        onResetTransform = onResetTransform
+                        onResetTransform = onResetTransform,
+                        onCycleSpeed = onCycleSpeed,
+                        onUpdateSpeedCurve = onUpdateSpeedCurve
                     )
                     ActiveInspectorTab.KEYFRAMES -> KeyframeInspectorPane(
                         clip = clip,
@@ -529,7 +535,10 @@ fun InspectorWorkspacePanel(
                         onPrevKeyframe = onPrevKeyframe,
                         onNextKeyframe = onNextKeyframe,
                         onUpdateTransform = onUpdateTransform,
-                        onResetTransform = onResetTransform
+                        onResetTransform = onResetTransform,
+                        onSetKeyframeEase = onSetKeyframeEase,
+                        onCycleSpeed = onCycleSpeed,
+                        onUpdateSpeedCurve = onUpdateSpeedCurve
                     )
                     ActiveInspectorTab.TRANSITION -> GLTransitionInspectorPane(
                         clip = clip,
@@ -1186,7 +1195,8 @@ private fun AudioMixPane(
     onUpdatePan: (Float) -> Unit,
     onToggleMute: () -> Unit,
     onUpdateFade: (Long, Long) -> Unit,
-    onCycleSpeed: () -> Unit
+    onCycleSpeed: () -> Unit,
+    onUpdateSpeedCurve: (Boolean, com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?) -> Unit = { _, _, _, _ -> }
 ) {
     val colors = LocalGradenColors.current
     Column(
@@ -1310,6 +1320,13 @@ private fun AudioMixPane(
             onValueChange = { onUpdateFade(clip.fadeInMs, it.toLong()) },
             accentColor = colors.audioGreen
         )
+
+        SpeedCurveCard(
+            clip = clip,
+            accentColor = colors.audioGreen,
+            onUpdateSpeedCurve = onUpdateSpeedCurve,
+            onCycleSpeed = onCycleSpeed
+        )
     }
 }
 
@@ -1416,7 +1433,8 @@ private fun AudioEqualiserPane(
 private fun AudioPitchPane(
     clip: TimelineClip,
     onUpdatePitch: (Float) -> Unit,
-    onCycleSpeed: () -> Unit
+    onCycleSpeed: () -> Unit,
+    onUpdateSpeedCurve: (Boolean, com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?) -> Unit = { _, _, _, _ -> }
 ) {
     val colors = LocalGradenColors.current
     Column(
@@ -1468,6 +1486,12 @@ private fun AudioPitchPane(
             Text("Playback Speed", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
             Text("${clip.speed}x (Tap to cycle)", style = MaterialTheme.typography.labelMedium, color = colors.audioGreen)
         }
+        SpeedCurveCard(
+            clip = clip,
+            accentColor = colors.audioGreen,
+            onUpdateSpeedCurve = onUpdateSpeedCurve,
+            onCycleSpeed = onCycleSpeed
+        )
     }
 }
 
@@ -1481,7 +1505,9 @@ private fun TransformInspectorPane(
     onToggleKeyframe: () -> Unit,
     onPrevKeyframe: () -> Unit,
     onNextKeyframe: () -> Unit,
-    onResetTransform: () -> Unit
+    onResetTransform: () -> Unit,
+    onCycleSpeed: () -> Unit = {},
+    onUpdateSpeedCurve: (Boolean, com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?) -> Unit = { _, _, _, _ -> }
 ) {
     val colors = LocalGradenColors.current
     val eval = TransformMath.evaluateAt(clip, playheadMs)
@@ -1616,6 +1642,15 @@ private fun TransformInspectorPane(
                 }
             }
         }
+
+        if (clip.type == MediaType.VIDEO || clip.isAnimatedGif) {
+            SpeedCurveCard(
+                clip = clip,
+                accentColor = colors.accent,
+                onUpdateSpeedCurve = onUpdateSpeedCurve,
+                onCycleSpeed = onCycleSpeed
+            )
+        }
     }
 }
 
@@ -1629,7 +1664,10 @@ private fun KeyframeInspectorPane(
     onPrevKeyframe: () -> Unit,
     onNextKeyframe: () -> Unit,
     onUpdateTransform: (ClipTransform) -> Unit,
-    onResetTransform: () -> Unit
+    onResetTransform: () -> Unit,
+    onSetKeyframeEase: (com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?) -> Unit = { _, _, _ -> },
+    onCycleSpeed: () -> Unit = {},
+    onUpdateSpeedCurve: (Boolean, com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?) -> Unit = { _, _, _, _ -> }
 ) {
     val colors = LocalGradenColors.current
     val eval = TransformMath.evaluateAt(clip, playheadMs)
@@ -1749,6 +1787,45 @@ private fun KeyframeInspectorPane(
             onResetValue = { onUpdateTransform(eval.copy(rotationDeg = 0f)) },
             testTagPrefix = "kf_rotation"
         )
+
+        val seg = TransformMath.segmentAt(clip, playheadMs)
+        if (clip.keyframes.size >= 2) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.panel)
+                    .border(0.8.dp, colors.border, RoundedCornerShape(12.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = if (seg != null) "Keyframe Interpolation Curve" else "Move playhead between two keyframes to edit curve",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.textPrimary
+                )
+                CurveCatalogAndBezierEditor(
+                    ease = seg?.first?.ease ?: com.example.model.KeyframeEase.LINEAR,
+                    curvePoints = seg?.first?.curvePoints,
+                    bezier = seg?.first?.bezier,
+                    accentColor = colors.accent,
+                    enabled = seg != null,
+                    allowOvershoot = true,
+                    showPresetStrip = true,
+                    onApply = onSetKeyframeEase,
+                    testTagPrefix = "inspector_ease"
+                )
+            }
+        }
+
+        if (clip.type == MediaType.VIDEO || clip.isAnimatedGif) {
+            SpeedCurveCard(
+                clip = clip,
+                accentColor = colors.accent,
+                onUpdateSpeedCurve = onUpdateSpeedCurve,
+                onCycleSpeed = onCycleSpeed
+            )
+        }
     }
 }
 

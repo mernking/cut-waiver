@@ -367,40 +367,41 @@ object OnnxSpeechAndMaskEngine {
         }.getOrDefault(false)
     }
 
-    fun getStatus(context: Context, activeModelId: String = "whisper_tiny_en"): OnnxModelStatus {
-        val dir = modelsDir(context)
-        val downloadedIds = LinkedHashSet<String>()
-        val sizeMap = LinkedHashMap<String, Float>()
+    fun getStatus(context: Context, activeModelId: String = "whisper_tiny_en"): OnnxModelStatus =
+        runCatching {
+            val dir = modelsDir(context)
+            val downloadedIds = LinkedHashSet<String>()
+            val sizeMap = LinkedHashMap<String, Float>()
 
-        for (spec in WHISPER_MODELS) {
-            val (enc, dec, voc) = resolveModelFiles(context, spec.id)
-            val ok = enc.exists() && enc.length() > 1_000_000L &&
-                dec.exists() && dec.length() > 1_000_000L &&
-                voc.exists() && voc.length() > 10_000L
-            if (ok) {
-                downloadedIds.add(spec.id)
-                sizeMap[spec.id] = (enc.length() + dec.length() + voc.length()) / (1024f * 1024f)
+            for (spec in WHISPER_MODELS) {
+                val (enc, dec, voc) = resolveModelFiles(context, spec.id)
+                val ok = enc.exists() && enc.length() > 1_000_000L &&
+                    dec.exists() && dec.length() > 1_000_000L &&
+                    voc.exists() && voc.length() > 10_000L
+                if (ok) {
+                    downloadedIds.add(spec.id)
+                    sizeMap[spec.id] = (enc.length() + dec.length() + voc.length()) / (1024f * 1024f)
+                }
             }
-        }
 
-        val resolvedActive = if (activeModelId in downloadedIds) activeModelId
-        else downloadedIds.firstOrNull() ?: activeModelId
+            val resolvedActive = if (activeModelId in downloadedIds) activeModelId
+            else downloadedIds.firstOrNull() ?: activeModelId
 
-        val u2 = File(dir, "u2netp.onnx")
-        val u2Ok = u2.exists() && u2.length() > 500_000L
-        val mMb = (u2.length() / (1024f * 1024f))
-        val activeMb = sizeMap[resolvedActive] ?: 0f
+            val u2 = File(dir, "u2netp.onnx")
+            val u2Ok = u2.exists() && u2.length() > 500_000L
+            val mMb = (u2.length() / (1024f * 1024f))
+            val activeMb = sizeMap[resolvedActive] ?: 0f
 
-        return OnnxModelStatus(
-            whisperDownloaded = downloadedIds.isNotEmpty(),
-            whisperSizeMb = activeMb,
-            magicMaskDownloaded = u2Ok,
-            magicMaskSizeMb = if (u2Ok) mMb else 0f,
-            downloadedModelIds = downloadedIds,
-            modelSizesMb = sizeMap,
-            activeTranscriptionModelId = resolvedActive
-        )
-    }
+            OnnxModelStatus(
+                whisperDownloaded = downloadedIds.isNotEmpty(),
+                whisperSizeMb = activeMb,
+                magicMaskDownloaded = u2Ok,
+                magicMaskSizeMb = if (u2Ok) mMb else 0f,
+                downloadedModelIds = downloadedIds,
+                modelSizesMb = sizeMap,
+                activeTranscriptionModelId = resolvedActive
+            )
+        }.getOrDefault(OnnxModelStatus(activeTranscriptionModelId = activeModelId))
 
     private fun createSessionOptions(): OrtSession.SessionOptions =
         OrtSession.SessionOptions().apply {
