@@ -72,7 +72,10 @@ import androidx.compose.ui.unit.dp
 import com.example.engine.OnnxModelBundle
 import com.example.engine.OnnxModelStatus
 import com.example.engine.OnnxSpeechAndMaskEngine
+import androidx.compose.material.icons.rounded.Palette
+import com.example.model.AppAccentColor
 import com.example.model.AppSettings
+import com.example.model.AppThemeMode
 import com.example.model.ExportFormat
 import com.example.model.MasterPlatformTarget
 import com.example.model.PreviewQualityRatio
@@ -119,7 +122,9 @@ fun SettingsScreen(
         Boolean
     ) -> Unit = { _, _, _, _, _, _ -> },
     onDownloadOnnxBundle: (OnnxModelBundle) -> Unit,
-    onDeleteOnnxModels: () -> Unit
+    onDeleteOnnxModels: () -> Unit,
+    onSelectThemeMode: (AppThemeMode) -> Unit = {},
+    onSelectAccentColor: (AppAccentColor) -> Unit = {}
 ) {
     val colors = LocalGradenColors.current
     var selectedTab by rememberSaveable { mutableStateOf(SettingsTab.GENERAL) }
@@ -250,6 +255,97 @@ fun SettingsScreen(
             ) {
                 when (selectedTab) {
                     SettingsTab.GENERAL -> {
+                        // Appearance: Theme Mode & Accent Color
+                        SectionCard(
+                            title = "Appearance",
+                            icon = Icons.Rounded.Palette,
+                            tint = colors.accent
+                        ) {
+                            Text(
+                                text = "Choose a studio theme and highlight accent color.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                AppThemeMode.entries.forEach { mode ->
+                                    val isSelected = appSettings.themeMode == mode
+                                    Box(
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (isSelected) colors.accentContainer else colors.panel)
+                                            .border(
+                                                width = if (isSelected) 1.3.dp else 0.7.dp,
+                                                color = if (isSelected) colors.accent else colors.borderSubtle,
+                                                shape = RoundedCornerShape(12.dp)
+                                            )
+                                            .clickable { onSelectThemeMode(mode) }
+                                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                                            .testTag("settings_theme_${mode.name.lowercase()}"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = mode.label,
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                                            ),
+                                            color = if (isSelected) colors.accent else colors.textPrimary
+                                        )
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                AppAccentColor.entries.forEach { accent ->
+                                    val isSelected = appSettings.accentColor == accent
+                                    val swatch = Color(accent.primaryHex)
+                                    Column(
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (isSelected) colors.accentContainer else Color.Transparent)
+                                            .border(
+                                                width = if (isSelected) 1.2.dp else 0.dp,
+                                                color = if (isSelected) swatch else Color.Transparent,
+                                                shape = RoundedCornerShape(12.dp)
+                                            )
+                                            .clickable { onSelectAccentColor(accent) }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                            .testTag("settings_accent_${accent.name.lowercase()}"),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(26.dp)
+                                                .clip(CircleShape)
+                                                .background(swatch)
+                                                .border(
+                                                    width = if (isSelected) 2.dp else 0.8.dp,
+                                                    color = if (isSelected) colors.textPrimary else colors.borderSubtle,
+                                                    shape = CircleShape
+                                                )
+                                        )
+                                        Text(
+                                            text = accent.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isSelected) colors.textPrimary else colors.textSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         // Default Imported Photo / Image Duration
                         SectionCard(
                             title = "Default Imported Image Duration",

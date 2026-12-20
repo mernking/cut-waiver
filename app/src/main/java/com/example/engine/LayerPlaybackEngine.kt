@@ -377,7 +377,7 @@ class LayerPlaybackEngine(context: Context) {
             !clip.linkedGroupId.isNullOrBlank() &&
             clip.linkedGroupId in linkedAudioGroups
         if (carriedByLinkedAudio) return LaneSoundNow(gain = 0f, pan = 0f, clip = null, localMs = 0L)
-        val linkedVideo = if (linkedAudio) clip.linkedGroupId?.let { linkedVideoByGroup[it] } else null
+        val linkedVideo = if (linkedAudio) linkedVideoByGroup[clip.linkedGroupId] else null
         val linkedTrack = linkedVideo?.trackId?.let { trackById[it] }
         val muted = clip.muted || track.isMuted || linkedTrack?.isMuted == true
         val soloBlocked = soloClipId != null && clip.id != soloClipId
@@ -385,7 +385,8 @@ class LayerPlaybackEngine(context: Context) {
         if (muted || soloBlocked || trackSoloBlocked) return LaneSoundNow(gain = 0f, pan = 0f, clip = null, localMs = 0L)
 
         val localMs = (playheadMs - clip.startTimeMs).coerceIn(0L, clip.durationMs)
-        var gain = clip.volume.coerceIn(0f, 2.5f) * track.volume.coerceIn(0f, 2.5f)
+        val (kfVol, kfPan) = TransformMath.evaluateAudioAt(clip, playheadMs)
+        var gain = kfVol.coerceIn(0f, 2.5f) * track.volume.coerceIn(0f, 2.5f)
         if (linkedTrack != null) gain *= linkedTrack.volume.coerceIn(0f, 2.5f)
         gain *= project.masterVolume.coerceIn(0f, 2.5f)
         if (clip.fadeInMs > 0L && localMs < clip.fadeInMs) gain *= localMs.toFloat() / clip.fadeInMs.toFloat()
@@ -393,7 +394,7 @@ class LayerPlaybackEngine(context: Context) {
             val remain = clip.durationMs - localMs
             if (remain < clip.fadeOutMs) gain *= (remain.toFloat() / clip.fadeOutMs.toFloat()).coerceIn(0f, 1f)
         }
-        val pan = (clip.pan + track.pan + (linkedTrack?.pan ?: 0f)).coerceIn(-1f, 1f)
+        val pan = (kfPan + track.pan + (linkedTrack?.pan ?: 0f)).coerceIn(-1f, 1f)
         return LaneSoundNow(gain = gain, pan = pan, clip = clip, localMs = localMs)
     }
 

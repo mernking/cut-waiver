@@ -77,6 +77,24 @@ data class CustomFontEntry(
 )
 
 @Serializable
+enum class AppThemeMode(val label: String) {
+    OBSIDIAN("Obsidian"),
+    MIDNIGHT("Midnight"),
+    CHARCOAL("Charcoal"),
+    LIGHT("Light")
+}
+
+@Serializable
+enum class AppAccentColor(val label: String, val primaryHex: Long, val pressedHex: Long) {
+    AMBER("Amber", 0xFFFF9100, 0xFFE67E00),
+    CYAN("Cyan", 0xFF22D3EE, 0xFF06B6D4),
+    EMERALD("Emerald", 0xFF34D399, 0xFF10B981),
+    VIOLET("Violet", 0xFFA78BFA, 0xFF8B5CF6),
+    CORAL("Coral", 0xFFFB7185, 0xFFF43F5E),
+    ROSE("Gold", 0xFFFBBF24, 0xFFD97706)
+}
+
+@Serializable
 data class AppSettings(
     val proxyRatio: PreviewQualityRatio = PreviewQualityRatio.RATIO_1_4,
     val previewQualityRatio: PreviewQualityRatio = PreviewQualityRatio.RATIO_1_2,
@@ -86,6 +104,8 @@ data class AppSettings(
     val selectedTranscriptionModelId: String = "whisper_tiny_en",
     val convertMediaToEditFriendly: Boolean = false,
     val separateAudioOnInsert: Boolean = false,
+    val themeMode: AppThemeMode = AppThemeMode.OBSIDIAN,
+    val accentColor: AppAccentColor = AppAccentColor.AMBER,
     val defaultExportFormat: ExportFormat = ExportFormat.MP4,
     val defaultExportCodec: VideoCodecOption = VideoCodecOption.H265,
     val defaultExportBitDepth: BitDepthOption = BitDepthOption.BIT_8,
@@ -4021,6 +4041,15 @@ data class ClipKeyframe(
 }
 
 @Serializable
+data class AudioKeyframe(
+    val timeOffsetMs: Long,
+    val volume: Float = 1.0f,
+    val pan: Float = 0f,
+    val ease: KeyframeEase = KeyframeEase.LINEAR,
+    val bezier: CubicBezier? = null
+)
+
+@Serializable
 data class MediaFolder(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -4118,6 +4147,7 @@ data class TimelineClip(
     val colorGrade: ColorGrade = ColorGrade(),
     val transform: ClipTransform = ClipTransform(),
     val keyframes: List<ClipKeyframe> = emptyList(),
+    val audioKeyframes: List<AudioKeyframe> = emptyList(),
     val effects: List<ClipEffect> = emptyList(),
     val transitionIn: ClipTransition? = null,
     val transitionOut: ClipTransition? = null,

@@ -24,9 +24,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.ui.res.painterResource
+import com.example.R
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -294,11 +295,14 @@ private fun FeaturedStage16x9(
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.MovieCreation,
-                    contentDescription = null,
-                    tint = colors.accent.copy(alpha = 0.7f),
-                    modifier = Modifier.size(44.dp)
+                Image(
+                    painter = painterResource(id = R.drawable.ic_cut_weaver_logo),
+                    contentDescription = project.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .alpha(0.92f)
                 )
             }
         }
@@ -466,11 +470,14 @@ fun RecentProjectCard(
                     }
                 }
             } else {
-                Icon(
-                    imageVector = Icons.Rounded.MovieCreation,
-                    contentDescription = null,
-                    tint = colors.textMuted,
-                    modifier = Modifier.size(28.dp)
+                Image(
+                    painter = painterResource(id = R.drawable.ic_cut_weaver_logo),
+                    contentDescription = project.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .alpha(0.88f)
                 )
             }
 

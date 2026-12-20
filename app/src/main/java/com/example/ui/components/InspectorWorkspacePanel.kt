@@ -73,6 +73,7 @@ import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RangeSlider
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -190,6 +191,9 @@ fun InspectorWorkspacePanel(
     onNextKeyframe: () -> Unit,
     onUpdateVolume: (Float) -> Unit,
     onUpdatePan: (Float) -> Unit = {},
+    onToggleAudioKeyframe: () -> Unit = {},
+    onPrevAudioKeyframe: () -> Unit = {},
+    onNextAudioKeyframe: () -> Unit = {},
     onToggleClipMute: () -> Unit,
     onUpdateFade: (Long, Long) -> Unit,
     onUpdateEq: (Float, Float, Float) -> Unit,
@@ -202,6 +206,7 @@ fun InspectorWorkspacePanel(
 ) {
     val colors = LocalGradenColors.current
     val isAudio = clip.type == MediaType.AUDIO
+    val showAudioWorkspace = isAudio || activeTab == ActiveInspectorTab.AUDIO_MIX
     val selectedEffect = clip.effects.firstOrNull { it.id == selectedEffectId }
 
     Column(
@@ -258,11 +263,11 @@ fun InspectorWorkspacePanel(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                val showAutoInHeader = !isAudio && (
+                val showAutoInHeader = !showAudioWorkspace && (
                     activeTab == ActiveInspectorTab.EFFECTS ||
                         activeTab == ActiveInspectorTab.TRANSFORM ||
                         activeTab == ActiveInspectorTab.KEYFRAMES
-                    ) || (isAudio && audioSubTab == AudioInspectorSubTab.EFFECTS)
+                    ) || (showAudioWorkspace && audioSubTab == AudioInspectorSubTab.EFFECTS)
                 if (showAutoInHeader) {
                     AutoKeyframeToggleButton(
                         enabled = autoKeyframeEnabled,
@@ -300,7 +305,7 @@ fun InspectorWorkspacePanel(
         }
 
         // Sub-mode switcher row
-        if (isAudio) {
+        if (showAudioWorkspace) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -395,8 +400,8 @@ fun InspectorWorkspacePanel(
 
         // Always-available Clip Playhead Scrubber & Range Bar (since timeline is hidden while editing)
         val rangeTargetEffect = selectedEffect
-            ?: if ((!isAudio && activeTab == ActiveInspectorTab.EFFECTS) ||
-                (isAudio && audioSubTab == AudioInspectorSubTab.EFFECTS)
+            ?: if ((!showAudioWorkspace && activeTab == ActiveInspectorTab.EFFECTS) ||
+                (showAudioWorkspace && audioSubTab == AudioInspectorSubTab.EFFECTS)
             ) {
                 clip.effects.firstOrNull { it.enabled } ?: clip.effects.firstOrNull()
             } else null
@@ -405,7 +410,7 @@ fun InspectorWorkspacePanel(
             clip = clip,
             playheadMs = playheadMs,
             isPlaying = isPlaying,
-            accentColor = if (isAudio) colors.audioGreen else colors.accent,
+            accentColor = if (showAudioWorkspace) colors.audioGreen else colors.accent,
             activeRangeEffect = rangeTargetEffect,
             onTogglePlay = if (isAudio) onHearClip else onTogglePlay,
             onSeek = onSeek,
@@ -414,7 +419,7 @@ fun InspectorWorkspacePanel(
 
         // Main Settings Workspace Body
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (isAudio) {
+            if (showAudioWorkspace) {
                 if (activeTab == ActiveInspectorTab.TRANSITION) {
                     GLTransitionInspectorPane(
                         clip = clip,
@@ -425,8 +430,12 @@ fun InspectorWorkspacePanel(
                 } else when (audioSubTab) {
                     AudioInspectorSubTab.MIX -> AudioMixPane(
                         clip = clip,
+                        playheadMs = playheadMs,
                         onUpdateVolume = onUpdateVolume,
                         onUpdatePan = onUpdatePan,
+                        onToggleAudioKeyframe = onToggleAudioKeyframe,
+                        onPrevAudioKeyframe = onPrevAudioKeyframe,
+                        onNextAudioKeyframe = onNextAudioKeyframe,
                         onToggleMute = onToggleClipMute,
                         onUpdateFade = onUpdateFade,
                         onCycleSpeed = onCycleSpeed,
@@ -1191,14 +1200,23 @@ private fun EffectResponseCurveCanvas(
 @Composable
 private fun AudioMixPane(
     clip: TimelineClip,
+    playheadMs: Long,
     onUpdateVolume: (Float) -> Unit,
     onUpdatePan: (Float) -> Unit,
+    onToggleAudioKeyframe: () -> Unit,
+    onPrevAudioKeyframe: () -> Unit,
+    onNextAudioKeyframe: () -> Unit,
     onToggleMute: () -> Unit,
     onUpdateFade: (Long, Long) -> Unit,
     onCycleSpeed: () -> Unit,
     onUpdateSpeedCurve: (Boolean, com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?) -> Unit = { _, _, _, _ -> }
 ) {
     val colors = LocalGradenColors.current
+    val (liveVolume, livePan) = TransformMath.evaluateAudioAt(clip, playheadMs)
+    val hasAudioKfAtPlayhead = TransformMath.hasAudioKeyframeNear(clip, playheadMs)
+    val hasPrevAudioKf = TransformMath.prevAudioKeyframeMs(clip, playheadMs) != null
+    val hasNextAudioKf = TransformMath.nextAudioKeyframeMs(clip, playheadMs) != null
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1212,6 +1230,7 @@ private fun AudioMixPane(
             Row(
                 modifier = Modifier
                     .weight(1f)
+                    .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(10.dp))
                     .background(if (clip.muted) colors.error.copy(alpha = 0.2f) else colors.card)
                     .border(0.6.dp, if (clip.muted) colors.error else colors.border, RoundedCornerShape(10.dp))
@@ -1236,6 +1255,7 @@ private fun AudioMixPane(
             Row(
                 modifier = Modifier
                     .weight(1f)
+                    .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(10.dp))
                     .background(colors.card)
                     .border(0.6.dp, colors.border, RoundedCornerShape(10.dp))
@@ -1258,16 +1278,97 @@ private fun AudioMixPane(
             }
         }
 
+        // Audio Automation Keyframes (< ◆ | +Key | ◆ >)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(colors.panel)
+                .border(0.6.dp, if (clip.audioKeyframes.isNotEmpty()) colors.audioGreen.copy(alpha = 0.6f) else colors.borderSubtle, RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Audio Automation",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = if (clip.audioKeyframes.isEmpty()) "No keyframes yet" else "${clip.audioKeyframes.size} keyframe${if (clip.audioKeyframes.size == 1) "" else "s"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (clip.audioKeyframes.isNotEmpty()) colors.audioGreen else colors.textSecondary
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.card)
+                        .border(0.6.dp, colors.borderSubtle, RoundedCornerShape(8.dp))
+                        .clickable(enabled = hasPrevAudioKf, onClick = onPrevAudioKeyframe)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .testTag("audio_kf_prev"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "◀",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (hasPrevAudioKf) colors.textPrimary else colors.textMuted
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (hasAudioKfAtPlayhead) colors.audioGreen else colors.audioGreenContainer)
+                        .border(0.8.dp, colors.audioGreen, RoundedCornerShape(8.dp))
+                        .clickable(onClick = onToggleAudioKeyframe)
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .testTag("audio_kf_toggle"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (hasAudioKfAtPlayhead) "◆ Remove" else "◇ +Key",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (hasAudioKfAtPlayhead) MaterialTheme.colorScheme.onPrimary else colors.audioGreen
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.card)
+                        .border(0.6.dp, colors.borderSubtle, RoundedCornerShape(8.dp))
+                        .clickable(enabled = hasNextAudioKf, onClick = onNextAudioKeyframe)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .testTag("audio_kf_next"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "▶",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (hasNextAudioKf) colors.textPrimary else colors.textMuted
+                    )
+                }
+            }
+        }
+
         LabeledSliderRow(
             label = "Clip Volume",
-            valueText = "${(clip.volume * 100).toInt()}%",
-            value = clip.volume,
+            valueText = "${(liveVolume * 100).toInt()}%",
+            value = liveVolume,
             valueRange = 0f..2f,
             onValueChange = onUpdateVolume,
             accentColor = colors.audioGreen
         )
 
-        val panPct = (clip.pan * 100).toInt()
+        val panPct = (livePan * 100).toInt()
         val panLabel = when {
             panPct < -3 -> "${-panPct}% L"
             panPct > 3 -> "${panPct}% R"
@@ -1276,7 +1377,7 @@ private fun AudioMixPane(
         LabeledSliderRow(
             label = "Stereo Pan",
             valueText = panLabel,
-            value = clip.pan,
+            value = livePan,
             valueRange = -1f..1f,
             onValueChange = onUpdatePan,
             accentColor = colors.audioGreen

@@ -23,93 +23,131 @@ object ColorMath {
     fun buildColorMatrix(grade: ColorGrade): ColorMatrix {
         if (grade.isNeutral) return ColorMatrix()
 
-        // Channel gain/offset contributions from Wheels + White Balance
-        val tempNorm = grade.temp / 500f      // -1..1 (warm = +R, -B)
-        val tintNorm = grade.tint / 100f      // -1..1 (magenta = +R+B, -G)
+        // Match ShaderLib.COLOR_GRADE_FRAGMENT scaling closely:
+        // uTemp = temp/100f, uTint = tint/100f, gainV = 1 + uGain, lift*(1-c) + offset.
+        val tempNorm = (grade.temp / 100f).coerceIn(-2f, 2f)
+        val tintNorm = (grade.tint / 100f).coerceIn(-2f, 2f)
 
-        val rGain = (1f + grade.gain.r * 0.65f + grade.gamma.r * 0.28f + tempNorm * 0.28f + tintNorm * 0.14f)
-            .coerceIn(0.2f, 2.5f)
-        val gGain = (1f + grade.gain.g * 0.65f + grade.gamma.g * 0.28f - tintNorm * 0.22f)
-            .coerceIn(0.2f, 2.5f)
-        val bGain = (1f + grade.gain.b * 0.65f + grade.gamma.b * 0.28f - tempNorm * 0.28f + tintNorm * 0.14f)
-            .coerceIn(0.2f, 2.5f)
+        val rGain = ((1f + grade.gain.r) - grade.lift.r + grade.gamma.r * 0.4f).coerceIn(0.05f, 3f)
+        val gGain = ((1f + grade.gain.g) - grade.lift.g + grade.gamma.g * 0.4f).coerceIn(0.05f, 3f)
+        val bGain = ((1f + grade.gain.b) - grade.lift.b + grade.gamma.b * 0.4f).coerceIn(0.05f, 3f)
 
-        val shadowShift = grade.shadows / 200f
-        val highlightShift = grade.highlights / 220f
+        val shadowShift = (grade.shadows / 100f) * 0.35f * 0.5f
+        val highlightShift = (grade.highlights / 100f) * 0.35f * 0.5f
+        val lumaBias = (shadowShift + highlightShift) * 255f
 
-        val rBias = (grade.lift.r * 70f + grade.offset.r * 90f + shadowShift * 30f + highlightShift * 18f)
-        val gBias = (grade.lift.g * 70f + grade.offset.g * 90f + shadowShift * 30f + highlightShift * 18f)
-        val bBias = (grade.lift.b * 70f + grade.offset.b * 90f + shadowShift * 30f + highlightShift * 18f)
+        val rBias = (grade.lift.r + grade.offset.r + tempNorm * 0.14f - tintNorm * 0.06f) * 255f + lumaBias
+        val gBias = (grade.lift.g + grade.offset.g + tintNorm * 0.12f) * 255f + lumaBias
+        val bBias = (grade.lift.b + grade.offset.b - tempNorm * 0.14f - tintNorm * 0.06f) * 255f + lumaBias
 
-        // Contrast & Pivot
+        // Contrast around pivot
         val c = grade.contrast.coerceIn(0.1f, 2.5f)
         val pivotOffset = 255f * grade.pivot.coerceIn(0.05f, 0.95f) * (1f - c)
 
         val contrastAndGain = ColorMatrix(
             floatArrayOf(
-                c * rGain, 0f, 0f, 0f, pivotOffset + rBias,
-                0f, c * gGain, 0f, 0f, pivotOffset + gBias,
-                0f, 0f, c * bGain, 0f, pivotOffset + bBias,
+                c * rGain, 0f, 0f, 0f, c * rBias + pivotOffset,
+                0f, c * gGain, 0f, 0f, c * gBias + pivotOffset,
+                0f, 0f, c * bGain, 0f, c * bBias + pivotOffset,
                 0f, 0f, 0f, 1f, 0f
             )
         )
 
         // Saturation + Color Boost
-        val satFactor = ((grade.saturation / 50f) + (grade.colorBoost / 120f)).coerceIn(0f, 2.4f)
+        val satFactor = ((grade.saturation / 50f) + (grade.colorBoost / 100f) * 0.5f).coerceIn(0f, 2.5f)
         val satMatrix = ColorMatrix().apply { setSaturation(satFactor) }
 
         val result = ColorMatrix()
-        result.setConcat(contrastAndGain, satMatrix)
+        result.setConcat(satMatrix, contrastAndGain)
         return result
     }
 
     /**
      * Applies full-precision Lift/Gamma/Gain/Offset/Pivot/Shadows/Highlights/Saturation
-     * to a downscaled preview or export bitmap for accurate scopes and color grading preview.
+     * matching ShaderLib.COLOR_GRADE_FRAGMENT closely for paused previews and scopes.
      */
     fun applyPrecisionGrade(source: Bitmap, grade: ColorGrade): Bitmap {
         if (grade.isNeutral) return source
 
-        val out = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            colorFilter = ColorMatrixColorFilter(buildColorMatrix(grade))
-        }
-        canvas.drawBitmap(source, 0f, 0f, paint)
-
-        // Apply subtle nonlinear Gamma / MidDetail / Shadows curve if non-trivial
-        val hasGammaOrCurve = grade.gamma.y != 0f || grade.shadows != 0f || grade.highlights != 0f
-        if (!hasGammaOrCurve) return out
-
-        val w = out.width
-        val h = out.height
+        val w = source.width
+        val h = source.height
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val pixels = IntArray(w * h)
-        out.getPixels(pixels, 0, w, 0, 0, w, h)
+        source.getPixels(pixels, 0, w, 0, 0, w, h)
 
-        val gammaExp = (1f - grade.gamma.y * 0.45f).coerceIn(0.45f, 1.8f)
-        val shadowLift = (grade.shadows / 250f).coerceIn(-0.4f, 0.4f)
-        val highlightPush = (grade.highlights / 250f).coerceIn(-0.4f, 0.4f)
+        val gainR = (1f + grade.gain.r).coerceAtLeast(0.05f)
+        val gainG = (1f + grade.gain.g).coerceAtLeast(0.05f)
+        val gainB = (1f + grade.gain.b).coerceAtLeast(0.05f)
+        val liftR = grade.lift.r
+        val liftG = grade.lift.g
+        val liftB = grade.lift.b
+        val offR = grade.offset.r
+        val offG = grade.offset.g
+        val offB = grade.offset.b
+        val gExpR = (1f - grade.gamma.r * 0.65f).coerceIn(0.25f, 2.5f)
+        val gExpG = (1f - grade.gamma.g * 0.65f).coerceIn(0.25f, 2.5f)
+        val gExpB = (1f - grade.gamma.b * 0.65f).coerceIn(0.25f, 2.5f)
 
-        val lut = IntArray(256)
-        for (i in 0..255) {
-            var v = i / 255f
-            if (gammaExp != 1f) {
-                v = v.pow(gammaExp)
-            }
-            // Shadow curve (affects darks smoothly)
-            val shadowWeight = (1f - v) * (1f - v)
-            val highlightWeight = v * v
-            v = (v + shadowLift * shadowWeight + highlightPush * highlightWeight).coerceIn(0f, 1f)
-            lut[i] = (v * 255f + 0.5f).toInt().coerceIn(0, 255)
-        }
+        val uTemp = grade.temp / 100f
+        val uTint = grade.tint / 100f
+        val tempR = uTemp * 0.14f - uTint * 0.06f
+        val tempG = uTint * 0.12f
+        val tempB = -uTemp * 0.14f - uTint * 0.06f
+
+        val uContrast = grade.contrast.coerceIn(0.1f, 2.5f)
+        val uPivot = grade.pivot.coerceIn(0.05f, 0.95f)
+        val uShadows = grade.shadows / 100f
+        val uHighlights = grade.highlights / 100f
+        val uSat = grade.saturation / 50f
+        val uColorBoost = grade.colorBoost / 100f
 
         for (idx in pixels.indices) {
             val p = pixels[idx]
             val a = p ushr 24
-            val r = lut[(p ushr 16) and 0xFF]
-            val g = lut[(p ushr 8) and 0xFF]
-            val b = lut[p and 0xFF]
-            pixels[idx] = (a shl 24) or (r shl 16) or (g shl 8) or b
+            var r = ((p ushr 16) and 0xFF) / 255f
+            var g = ((p ushr 8) and 0xFF) / 255f
+            var b = (p and 0xFF) / 255f
+
+            // Lift / Gain / Offset / Gamma
+            r = (r * gainR + liftR * (1f - r) + offR).coerceIn(0f, 1f).pow(gExpR)
+            g = (g * gainG + liftG * (1f - g) + offG).coerceIn(0f, 1f).pow(gExpG)
+            b = (b * gainB + liftB * (1f - b) + offB).coerceIn(0f, 1f).pow(gExpB)
+
+            // Temp & Tint
+            r += tempR
+            g += tempG
+            b += tempB
+
+            // Contrast around pivot
+            r = (r - uPivot) * uContrast + uPivot
+            g = (g - uPivot) * uContrast + uPivot
+            b = (b - uPivot) * uContrast + uPivot
+
+            // Shadows & Highlights recovery
+            var lum = 0.2126f * r + 0.7152f * g + 0.0722f * b
+            val shadW = (1f - lum * 2f).coerceIn(0f, 1f)
+            val hiW = ((lum - 0.5f) * 2f).coerceIn(0f, 1f)
+            val shDelta = (uShadows * shadW + uHighlights * hiW) * 0.35f
+            r += shDelta
+            g += shDelta
+            b += shDelta
+
+            // Saturation + Vibrance ColorBoost
+            lum = 0.2126f * r + 0.7152f * g + 0.0722f * b
+            val maxC = maxOf(r, maxOf(g, b))
+            val minC = minOf(r, minOf(g, b))
+            val satAmt = (uSat + uColorBoost * (1f - kotlin.math.abs(maxC - minC))).coerceIn(0f, 2.5f)
+            val cr = r.coerceIn(0f, 1f)
+            val cg = g.coerceIn(0f, 1f)
+            val cb = b.coerceIn(0f, 1f)
+            r = (lum + (cr - lum) * satAmt).coerceIn(0f, 1f)
+            g = (lum + (cg - lum) * satAmt).coerceIn(0f, 1f)
+            b = (lum + (cb - lum) * satAmt).coerceIn(0f, 1f)
+
+            val ri = (r * 255f + 0.5f).toInt().coerceIn(0, 255)
+            val gi = (g * 255f + 0.5f).toInt().coerceIn(0, 255)
+            val bi = (b * 255f + 0.5f).toInt().coerceIn(0, 255)
+            pixels[idx] = (a shl 24) or (ri shl 16) or (gi shl 8) or bi
         }
         out.setPixels(pixels, 0, w, 0, 0, w, h)
         return out
@@ -124,13 +162,13 @@ object ColorMath {
 
         val effects = mutableListOf<Effect>()
 
-        val tempNorm = grade.temp / 500f
-        val tintNorm = grade.tint / 100f
-        val rScale = (1f + grade.gain.r * 0.6f + grade.gamma.r * 0.25f + tempNorm * 0.28f + tintNorm * 0.14f)
+        val tempNorm = (grade.temp / 100f).coerceIn(-2f, 2f)
+        val tintNorm = (grade.tint / 100f).coerceIn(-2f, 2f)
+        val rScale = (1f + grade.gain.r + grade.gamma.r * 0.4f + tempNorm * 0.28f - tintNorm * 0.12f)
             .coerceIn(0.2f, 2.5f)
-        val gScale = (1f + grade.gain.g * 0.6f + grade.gamma.g * 0.25f - tintNorm * 0.22f)
+        val gScale = (1f + grade.gain.g + grade.gamma.g * 0.4f + tintNorm * 0.24f)
             .coerceIn(0.2f, 2.5f)
-        val bScale = (1f + grade.gain.b * 0.6f + grade.gamma.b * 0.25f - tempNorm * 0.28f + tintNorm * 0.14f)
+        val bScale = (1f + grade.gain.b + grade.gamma.b * 0.4f - tempNorm * 0.28f - tintNorm * 0.12f)
             .coerceIn(0.2f, 2.5f)
 
         effects.add(

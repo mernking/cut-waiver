@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
@@ -26,7 +27,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ClosedCaption
-import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -469,6 +469,7 @@ fun ContextualBottomToolbar(
     onDeleteClick: () -> Unit,
     onTranscribeClipClick: (String) -> Unit = {},
     onOpenAiToolsClick: (String) -> Unit = {},
+    onAudioSyncClick: () -> Unit = {},
     onDeselectClick: () -> Unit
 ) {
     val colors = LocalGradenColors.current
@@ -566,6 +567,30 @@ fun ContextualBottomToolbar(
                 testTag = "toolbar_multi_done"
             )
             ToolbarPill(
+                icon = Icons.Rounded.ContentCut,
+                label = "Split",
+                onClick = onSplitClick,
+                testTag = "toolbar_multi_split"
+            )
+            ToolbarPill(
+                icon = Icons.Rounded.DeleteSweep,
+                label = "Ripple Del",
+                isDanger = true,
+                onClick = onRippleDeleteClick,
+                testTag = "toolbar_multi_ripple_delete"
+            )
+            val canAudioSync = selectedClips.any { it.type == MediaType.AUDIO } &&
+                selectedClips.any { it.type == MediaType.VIDEO || it.type == MediaType.AUDIO }
+            if (canAudioSync) {
+                ToolbarPill(
+                    icon = Icons.Rounded.GraphicEq,
+                    label = "Audio Sync",
+                    highlighted = true,
+                    onClick = onAudioSyncClick,
+                    testTag = "toolbar_multi_audio_sync"
+                )
+            }
+            ToolbarPill(
                 icon = Icons.Rounded.SelectAll,
                 label = "Multi",
                 highlighted = true,
@@ -624,7 +649,7 @@ fun ContextualBottomToolbar(
                         testTag = "toolbar_audio_fx"
                     )
                     ToolbarPill(
-                        icon = Icons.Rounded.CompareArrows,
+                        icon = Icons.AutoMirrored.Rounded.CompareArrows,
                         label = if (primary.transitionIn != null || primary.transitionOut != null) {
                             "Tr: ${(primary.transitionIn ?: primary.transitionOut)?.audioType?.displayName ?: "Fade"}"
                         } else "Transition",
@@ -682,7 +707,7 @@ fun ContextualBottomToolbar(
                         testTag = "toolbar_text_masks"
                     )
                     ToolbarPill(
-                        icon = Icons.Rounded.CompareArrows,
+                        icon = Icons.AutoMirrored.Rounded.CompareArrows,
                         label = "Transition",
                         highlighted = activeInspectorTab == ActiveInspectorTab.TRANSITION,
                         onClick = { onOpenInspectorTab(ActiveInspectorTab.TRANSITION) },
@@ -735,7 +760,7 @@ fun ContextualBottomToolbar(
                         testTag = "toolbar_clip_transform"
                     )
                     ToolbarPill(
-                        icon = Icons.Rounded.CompareArrows,
+                        icon = Icons.AutoMirrored.Rounded.CompareArrows,
                         label = if (primary.transitionIn != null || primary.transitionOut != null) {
                             "FX: ${(primary.transitionIn ?: primary.transitionOut)?.type?.displayName ?: "None"}"
                         } else "Transition",
@@ -758,9 +783,17 @@ fun ContextualBottomToolbar(
                     )
                     ToolbarPill(
                         icon = Icons.Rounded.Speed,
-                        label = "${primary.speed}x",
+                        label = if (primary.speedCurveEnabled) "Curve" else "${primary.speed}x",
+                        highlighted = primary.speedCurveEnabled,
                         onClick = onCycleSpeedClick,
                         testTag = "toolbar_clip_speed"
+                    )
+                    ToolbarPill(
+                        icon = Icons.Rounded.Tune,
+                        label = "Speed Curve",
+                        highlighted = activeInspectorTab == ActiveInspectorTab.KEYFRAMES && primary.speedCurveEnabled,
+                        onClick = { onOpenInspectorTab(ActiveInspectorTab.KEYFRAMES) },
+                        testTag = "toolbar_clip_speed_curve"
                     )
                     if (primary.type == MediaType.VIDEO) {
                         ToolbarPill(
@@ -769,6 +802,15 @@ fun ContextualBottomToolbar(
                             onClick = onToggleClipMuteClick,
                             testTag = "toolbar_clip_mute"
                         )
+                        if (primary.linkedGroupId == null) {
+                            ToolbarPill(
+                                icon = Icons.Rounded.GraphicEq,
+                                label = "Audio FX",
+                                highlighted = activeInspectorTab == ActiveInspectorTab.AUDIO_MIX,
+                                onClick = { onOpenInspectorTab(ActiveInspectorTab.AUDIO_MIX) },
+                                testTag = "toolbar_video_audio_fx"
+                            )
+                        }
                         if (primary.uriString.isNotBlank()) {
                             ToolbarPill(
                                 icon = Icons.Rounded.AutoAwesome,

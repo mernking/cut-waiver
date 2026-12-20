@@ -418,9 +418,9 @@ fun MasteringScreen(
                     val usableWidthPx = (constraints.maxWidth.toFloat() - handlePx).coerceAtLeast(120f)
                     Row(modifier = Modifier.fillMaxSize()) {
                         if (uiState.isLayoutFlipped) {
-                            previewPane(Modifier.weight(landscapeSplitFraction).fillMaxHeight())
-                        } else {
                             mixerPane(Modifier.weight(landscapeSplitFraction).fillMaxHeight())
+                        } else {
+                            previewPane(Modifier.weight(landscapeSplitFraction).fillMaxHeight())
                         }
                         Box(
                             modifier = Modifier
@@ -450,9 +450,9 @@ fun MasteringScreen(
                             )
                         }
                         if (uiState.isLayoutFlipped) {
-                            mixerPane(Modifier.weight(1f - landscapeSplitFraction).fillMaxHeight())
-                        } else {
                             previewPane(Modifier.weight(1f - landscapeSplitFraction).fillMaxHeight())
+                        } else {
+                            mixerPane(Modifier.weight(1f - landscapeSplitFraction).fillMaxHeight())
                         }
                     }
                 } else {

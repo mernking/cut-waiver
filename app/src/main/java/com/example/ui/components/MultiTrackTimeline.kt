@@ -14,6 +14,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,13 +32,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ClosedCaption
-import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.ContentPaste
@@ -199,6 +201,7 @@ fun MultiTrackTimeline(
     onCycleSpeedClick: () -> Unit,
     onToggleClipMuteClick: () -> Unit,
     onUnlinkClick: (String) -> Unit,
+    onExtractAudioClick: (String) -> Unit = {},
     onMatchAudioClipClick: (String) -> Unit = {},
     hasCopiedEffects: Boolean = false,
     copiedEffectsIsAudio: Boolean? = null,
@@ -438,20 +441,29 @@ fun MultiTrackTimeline(
                     }
                 }
 
-                // Tracks Scroll Area
-                Box(
+                // Tracks Scroll Area (fills entire remaining height so left/right scrolling works anywhere)
+                BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .verticalScroll(verticalScroll)
                 ) {
-                    Row(modifier = Modifier.fillMaxWidth()) {
-                        // Sticky Left Track Headers + "+ Track" Chooser
-                        Column(
+                    val viewportMinHeight = maxHeight
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(verticalScroll)
+                    ) {
+                        Row(
                             modifier = Modifier
-                                .width(headerWidth)
-                                .background(colors.canvas)
+                                .fillMaxWidth()
+                                .heightIn(min = viewportMinHeight)
                         ) {
+                            // Sticky Left Track Headers + "+ Track" Chooser
+                            Column(
+                                modifier = Modifier
+                                    .width(headerWidth)
+                                    .background(colors.canvas)
+                            ) {
                             tracks.forEachIndexed { trackIdx, track ->
                                 val canMoveUp = trackIdx > 0 && tracks[trackIdx - 1].isAudio == track.isAudio
                                 val canMoveDown = trackIdx < tracks.lastIndex && tracks[trackIdx + 1].isAudio == track.isAudio
@@ -522,14 +534,15 @@ fun MultiTrackTimeline(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = viewportMinHeight)
                                 .onGloballyPositioned { coords ->
                                     lanesBoundsInRoot = coords.boundsInRoot()
                                 }
                                 .horizontalScroll(horizontalScroll)
                         ) {
-                            Row {
+                            Row(modifier = Modifier.heightIn(min = viewportMinHeight)) {
                                 Spacer(modifier = Modifier.width(halfViewportDp))
-                                Box(modifier = Modifier.width(contentWidthDp)) {
+                                Box(modifier = Modifier.width(contentWidthDp).heightIn(min = viewportMinHeight)) {
                                     Column {
                                         tracks.forEachIndexed { trackIdx, track ->
                                             val allTrackClips = clipsByTrack[track.id].orEmpty()
@@ -621,6 +634,20 @@ fun MultiTrackTimeline(
                                                         onMoveTrackUp = { onMoveClipTrack(clip.id, -1) },
                                                         onMoveTrackDown = { onMoveClipTrack(clip.id, 1) },
                                                         onUnlink = { onUnlinkClick(clip.id) },
+                                                        onExtractAudio = {
+                                                            onDismissContextMenu()
+                                                            onExtractAudioClick(clip.id)
+                                                        },
+                                                        onToggleMute = {
+                                                            onDismissContextMenu()
+                                                            onSelectClip(clip.id, false)
+                                                            onToggleClipMuteClick()
+                                                        },
+                                                        onOpenAudioMix = {
+                                                            onDismissContextMenu()
+                                                            onSelectClip(clip.id, false)
+                                                            onOpenInspectorTab(ActiveInspectorTab.AUDIO_MIX)
+                                                        },
                                                         onMatchAudio = {
                                                             onDismissContextMenu()
                                                             onMatchAudioClipClick(clip.id)
@@ -668,6 +695,7 @@ fun MultiTrackTimeline(
                         }
                     }
                 }
+                }
             }
 
             // FIXED CENTER PLAYHEAD LINE + TOP TIMECODE PILL
@@ -714,36 +742,7 @@ fun MultiTrackTimeline(
             )
         }
 
-        // Clip-Type-Aware Contextual Bottom Toolbar
-        if (!compactMode) {
-            ContextualBottomToolbar(
-                selectedClips = selectedClips,
-                isMultiSelectMode = isMultiSelectMode,
-                activeInspectorTab = activeInspectorTab,
-                onToggleMultiSelect = onToggleMultiSelectMode,
-                onAddMediaClick = onAddMediaClick,
-                onAddTextClick = onAddTextClick,
-                onAddCaptionClick = onAddCaptionClick,
-                onAddShapeClick = onAddShapeClick,
-                onImportAudioClick = onImportAudioClick,
-                onOpenColorClick = onOpenColorClick,
-                onOpenMasteringClick = onOpenMasteringClick,
-                onOpenExportClick = onOpenExportClick,
-                onEditTextClick = onEditTextClick,
-                onSplitClick = onSplitClick,
-                onRippleDeleteClick = onRippleDeleteClick,
-                onOpenInspectorTab = onOpenInspectorTab,
-                onResetTransform = onResetTransform,
-                onCycleSpeedClick = onCycleSpeedClick,
-                onToggleClipMuteClick = onToggleClipMuteClick,
-                onUnlinkClick = onUnlinkClick,
-                onDuplicateClick = onDuplicateClick,
-                onDeleteClick = onDeleteClick,
-                onTranscribeClipClick = onTranscribeClipClick,
-                onOpenAiToolsClick = onOpenAiToolsClick,
-                onDeselectClick = { onSelectClip(null, false) }
-            )
-        }
+        // Contextual toolbar now lives directly below EditorTopBar in EditorScreen (toggled by top bar button).
     }
 }
 
@@ -955,6 +954,9 @@ private fun TimelineClipBlock(
     onMoveTrackUp: () -> Unit,
     onMoveTrackDown: () -> Unit,
     onUnlink: () -> Unit,
+    onExtractAudio: () -> Unit = {},
+    onToggleMute: () -> Unit = {},
+    onOpenAudioMix: () -> Unit = {},
     onMatchAudio: () -> Unit,
     hasCopiedEffects: Boolean = false,
     copiedEffectsIsAudio: Boolean? = null,
@@ -1320,7 +1322,7 @@ private fun TimelineClipBlock(
                                 .padding(horizontal = 3.dp, vertical = 1.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.CompareArrows,
+                                imageVector = Icons.AutoMirrored.Rounded.CompareArrows,
                                 contentDescription = "GL Transition",
                                 tint = MaterialTheme.colorScheme.onPrimary,
                                 modifier = Modifier.size(10.dp)
@@ -1363,7 +1365,7 @@ private fun TimelineClipBlock(
                                     .padding(horizontal = 3.dp, vertical = 1.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.CompareArrows,
+                                    imageVector = Icons.AutoMirrored.Rounded.CompareArrows,
                                     contentDescription = "Out Transition",
                                     tint = MaterialTheme.colorScheme.onPrimary,
                                     modifier = Modifier.size(10.dp)
@@ -1496,6 +1498,33 @@ private fun TimelineClipBlock(
             if (clip.type == MediaType.AUDIO) {
                 DropdownMenuItem(
                     text = { Text("Match to...", color = colors.audioGreen) },
+                    leadingIcon = { Icon(Icons.Rounded.GraphicEq, null, tint = colors.audioGreen) },
+                    onClick = onMatchAudio
+                )
+            } else if (clip.type == MediaType.VIDEO && clip.linkedGroupId == null) {
+                DropdownMenuItem(
+                    text = { Text(if (clip.muted) "Unmute Audio" else "Mute Audio", color = colors.audioGreen) },
+                    leadingIcon = {
+                        Icon(
+                            if (clip.muted) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                            null,
+                            tint = colors.audioGreen
+                        )
+                    },
+                    onClick = onToggleMute
+                )
+                DropdownMenuItem(
+                    text = { Text("Audio FX & Mix", color = colors.audioGreen) },
+                    leadingIcon = { Icon(Icons.Rounded.GraphicEq, null, tint = colors.audioGreen) },
+                    onClick = onOpenAudioMix
+                )
+                DropdownMenuItem(
+                    text = { Text("Extract Audio", color = colors.audioGreen) },
+                    leadingIcon = { Icon(Icons.Rounded.LinkOff, null, tint = colors.audioGreen) },
+                    onClick = onExtractAudio
+                )
+                DropdownMenuItem(
+                    text = { Text("Match Audio to...", color = colors.audioGreen) },
                     leadingIcon = { Icon(Icons.Rounded.GraphicEq, null, tint = colors.audioGreen) },
                     onClick = onMatchAudio
                 )

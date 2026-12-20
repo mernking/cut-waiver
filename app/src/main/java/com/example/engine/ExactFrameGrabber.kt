@@ -23,6 +23,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.ArrayList
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
 
 /**
  * Decodes the exact frame at a given time from a video file, at a given size.
@@ -54,7 +56,8 @@ class ExactFrameGrabber(private val context: Context) {
     private var rbBuf: ByteBuffer? = null
     private lateinit var texture: SurfaceTexture
     private lateinit var surface: Surface
-    private val frameLock = Object()
+    private val frameLock = ReentrantLock()
+    private val frameCondition = frameLock.newCondition()
     private var frameReady = false
     private val texM = FloatArray(16)
     private lateinit var quad: FloatBuffer
@@ -146,9 +149,12 @@ class ExactFrameGrabber(private val context: Context) {
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
         texture = SurfaceTexture(oesTex)
         texture.setOnFrameAvailableListener({
-            synchronized(frameLock) {
+            frameLock.lock()
+            try {
                 frameReady = true
-                frameLock.notifyAll()
+                frameCondition.signalAll()
+            } finally {
+                frameLock.unlock()
             }
         }, stHandler)
         surface = Surface(texture)
@@ -228,12 +234,18 @@ class ExactFrameGrabber(private val context: Context) {
                         dec.releaseOutputBuffer(o, false)
                         continue
                     }
-                    synchronized(frameLock) { frameReady = false }
+                    frameLock.lock()
+                    try { frameReady = false } finally { frameLock.unlock() }
                     dec.releaseOutputBuffer(o, true)
-                    synchronized(frameLock) {
+                    frameLock.lock()
+                    try {
                         val until = System.currentTimeMillis() + 1000
-                        while (!frameReady && System.currentTimeMillis() < until) frameLock.wait(50)
+                        while (!frameReady && System.currentTimeMillis() < until) {
+                            frameCondition.await(50, TimeUnit.MILLISECONDS)
+                        }
                         if (!frameReady) { log("no frame drawn"); return null }
+                    } finally {
+                        frameLock.unlock()
                     }
                     texture.updateTexImage()
                     texture.getTransformMatrix(texM)
@@ -274,7 +286,7 @@ class ExactFrameGrabber(private val context: Context) {
                 try {
                     dec.configure(f, surface, null, 0)
                 } catch (_: Exception) {
-                    runCatching { dec?.release() }
+                    runCatching { dec.release() }
                     dec = MediaCodec.createDecoderByType(mime)
                     val plainFormat = ex.getTrackFormat(track)
                     plainFormat.setInteger(MediaFormat.KEY_PRIORITY, 1)

@@ -19,6 +19,7 @@ import com.example.render.export.ExportEngine
 import com.example.engine.OnnxModelBundle
 import com.example.engine.OnnxModelStatus
 import com.example.engine.OnnxSpeechAndMaskEngine
+import com.example.engine.ProjectArchiveManager
 import com.example.engine.ScopeAnalyzer
 import com.example.engine.ScopeData
 import com.example.engine.ShapeAndMaskEngine
@@ -27,7 +28,9 @@ import com.example.engine.TimelineEngine
 import com.example.engine.TransformMath
 import com.example.engine.formatDurationShort
 import com.example.model.ActiveInspectorTab
+import com.example.model.AppAccentColor
 import com.example.model.AppSettings
+import com.example.model.AppThemeMode
 import com.example.model.AudioInspectorSubTab
 import com.example.model.AudioTransitionType
 import com.example.model.BitDepthOption
@@ -94,7 +97,8 @@ data class PendingMediaDelete(
     val assetIds: Set<String> = emptySet(),
     val usedByClipIds: Set<String> = emptySet(),
     val folderId: String? = null,
-    val folderName: String? = null
+    val folderName: String? = null,
+    val folderIds: Set<String> = emptySet()
 )
 
 data class EditorUiState(
@@ -224,6 +228,8 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     private var playbackJob: Job? = null
     private var lastDisplayFrameMs: Long = 0L
     private var playbackHoldUntilMs: Long = 0L
+    private var seekSettleUntilMs: Long = 0L
+    private var pendingSeekTargetMs: Long? = null
     private var clockRunning: Boolean = false
     private var trimRefreshJob: Job? = null
     private var silenceScanJob: Job? = null
@@ -565,12 +571,25 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             state.playheadMs
         } else {
             // Audio/Primary-Video Master Clock: follow the real hardware player position so
-            // video, audio, and overlays never drift apart. Fall back to dt only inside gaps.
+            // video, audio, and overlays never drift apart. While an async seek is settling
+            // (scrubbing while playing), advance smoothly with dt until hwClock lands nearby.
             val hwClock = layerEngine.masterClockMs(state.project, state.playheadMs)
-            if (hwClock != null) {
-                hwClock.coerceIn(state.playheadMs, total)
+            val settlingSeek = pendingSeekTargetMs != null && now < seekSettleUntilMs
+            if (settlingSeek) {
+                val landed = hwClock != null && kotlin.math.abs(hwClock - state.playheadMs) <= 220L
+                if (landed) {
+                    pendingSeekTargetMs = null
+                    hwClock.coerceIn(state.playheadMs, total)
+                } else {
+                    (state.playheadMs + dt).coerceAtMost(total)
+                }
             } else {
-                (state.playheadMs + dt).coerceAtMost(total)
+                pendingSeekTargetMs = null
+                if (hwClock != null) {
+                    hwClock.coerceIn(state.playheadMs, total)
+                } else {
+                    (state.playheadMs + dt).coerceAtMost(total)
+                }
             }
         }
         if (nextMs != state.playheadMs) _uiState.update { it.copy(playheadMs = nextMs) }
@@ -588,6 +607,8 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     private fun play() {
         playbackJob?.cancel()
         pendingReanchorMs = null
+        pendingSeekTargetMs = null
+        seekSettleUntilMs = 0L
         val total = _uiState.value.project.totalDurationMs.coerceAtLeast(1000L)
         if (_uiState.value.playheadMs >= total) {
             _uiState.update { it.copy(playheadMs = 0L) }
@@ -606,6 +627,8 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     fun pause() {
         playbackJob?.cancel()
         pendingReanchorMs = null
+        pendingSeekTargetMs = null
+        seekSettleUntilMs = 0L
         clockRunning = false
         layerEngine.pauseAll()
         _uiState.update { it.copy(isPlaying = false) }
@@ -639,12 +662,22 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         val maxMs = _uiState.value.project.totalDurationMs.coerceAtLeast(1000L)
         val clamped = ms.coerceIn(0L, maxMs)
         if (clamped == _uiState.value.playheadMs) return
+        val wasPlaying = _uiState.value.isPlaying
         _uiState.update { it.copy(playheadMs = clamped) }
         val st = _uiState.value
         seekEpoch++
         pendingReanchorMs = clamped
-        syncPlayerLayers(exact = true, light = !st.isPlaying)
-        requestRenderFrame(computeScopes = st.scopeMode != ScopeMode.TIMELINE, fastMode = false)
+        if (wasPlaying) {
+            // Keep playback running seamlessly from the new position while ExoPlayer seeks async.
+            lastDisplayFrameMs = SystemClock.elapsedRealtime()
+            pendingSeekTargetMs = clamped
+            seekSettleUntilMs = lastDisplayFrameMs + 650L
+            clockRunning = true
+            syncPlayerLayers(exact = true, light = false, transportPlaying = true)
+        } else {
+            syncPlayerLayers(exact = true, light = true)
+            requestRenderFrame(computeScopes = st.scopeMode != ScopeMode.TIMELINE, fastMode = false)
+        }
     }
 
     fun stepFrames(deltaFrames: Int) {
@@ -957,6 +990,18 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         requestRenderFrame(computeScopes = false, fastMode = false)
     }
 
+    fun updateThemeMode(mode: AppThemeMode) {
+        val nextSettings = _uiState.value.appSettings.copy(themeMode = mode)
+        _uiState.update { it.copy(appSettings = nextSettings, statusToast = "Theme set to ${mode.label}") }
+        MediaPipeline.saveSettings(appContext, nextSettings)
+    }
+
+    fun updateAccentColor(accent: AppAccentColor) {
+        val nextSettings = _uiState.value.appSettings.copy(accentColor = accent)
+        _uiState.update { it.copy(appSettings = nextSettings, statusToast = "Accent set to ${accent.label}") }
+        MediaPipeline.saveSettings(appContext, nextSettings)
+    }
+
     fun updateCustomProjectsDir(treeUri: Uri?) {
         val label = if (treeUri != null) MediaPipeline.resolveTreeDisplayName(appContext, treeUri) else "App Storage (Private)"
         val nextSettings = _uiState.value.appSettings.copy(
@@ -1040,6 +1085,168 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                 appSettings = nextSettings,
                 statusToast = if (enabled) "Video audio will split to a separate track" else "Video clips keep embedded audio for tighter sync"
             )
+        }
+        if (enabled) {
+            val currentProj = _uiState.value.project
+            val (splitProj, splitCount) = splitEmbeddedAudioForProject(currentProj)
+            if (splitCount > 0) {
+                commitProjectMutation(recordUndo = true, pruneEmpty = false) { splitProj }
+                _uiState.update {
+                    it.copy(statusToast = "Split embedded audio on $splitCount video clip${if (splitCount == 1) "" else "s"}")
+                }
+            }
+        }
+    }
+
+    /**
+     * Separates embedded audio from any unseparated video clip in [project] whose asset has audio,
+     * spawning a linked audio clip on an audio track.
+     */
+    internal fun splitEmbeddedAudioForProject(project: GradenProject): Pair<GradenProject, Int> {
+        var tracks = project.tracks
+        var clips = project.clips
+        var count = 0
+        val targets = project.clips.filter { clip ->
+            clip.type == MediaType.VIDEO &&
+                clip.linkedGroupId == null &&
+                clip.uriString.isNotBlank() &&
+                (project.assets.firstOrNull { it.id == clip.assetId }?.hasAudio != false)
+        }
+        for (videoClip in targets) {
+            val asset = project.assets.firstOrNull { it.id == videoClip.assetId }
+            val linkId = UUID.randomUUID().toString()
+            val updatedVideo = videoClip.copy(linkedGroupId = linkId)
+            clips = clips.map { if (it.id == videoClip.id) updatedVideo else it }
+            val rawAudio = TimelineClip(
+                assetId = videoClip.assetId,
+                name = "${videoClip.name.substringBeforeLast('.')} (Audio)",
+                uriString = videoClip.uriString,
+                type = MediaType.AUDIO,
+                trackId = "A1",
+                startTimeMs = videoClip.startTimeMs,
+                durationMs = videoClip.durationMs,
+                sourceDurationMs = videoClip.sourceDurationMs,
+                trimStartMs = videoClip.trimStartMs,
+                speed = videoClip.speed,
+                volume = videoClip.volume,
+                muted = videoClip.muted,
+                fadeInMs = videoClip.fadeInMs,
+                fadeOutMs = videoClip.fadeOutMs,
+                pan = videoClip.pan,
+                eqLowDb = videoClip.eqLowDb,
+                eqMidDb = videoClip.eqMidDb,
+                eqHighDb = videoClip.eqHighDb,
+                linkedGroupId = linkId,
+                waveformPeaks = if (videoClip.waveformPeaks.isNotEmpty()) videoClip.waveformPeaks else asset?.waveformPeaks.orEmpty()
+            )
+            val (nextTracks, nextClips, _) = TimelineEngine.placeAtTimeWithAutoTrack(
+                tracks = tracks,
+                clips = clips,
+                candidate = rawAudio,
+                explicitTrackId = null,
+                preferLowestVisualForLink = true
+            )
+            tracks = nextTracks
+            clips = nextClips
+            count++
+        }
+        if (count == 0) return project to 0
+        return project.copy(
+            tracks = TimelineEngine.normalizeTrackOrder(tracks),
+            clips = clips
+        ) to count
+    }
+
+    fun extractEmbeddedAudioForClip(clipId: String) {
+        val proj = _uiState.value.project
+        val videoClip = proj.clips.firstOrNull { it.id == clipId && it.type == MediaType.VIDEO } ?: return
+        if (videoClip.linkedGroupId != null) {
+            _uiState.update { it.copy(statusToast = "Audio is already separated and linked") }
+            return
+        }
+        val linkId = UUID.randomUUID().toString()
+        val asset = proj.assets.firstOrNull { it.id == videoClip.assetId }
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { p ->
+            val updatedClips = p.clips.map { if (it.id == clipId) it.copy(linkedGroupId = linkId) else it }
+            val rawAudio = TimelineClip(
+                assetId = videoClip.assetId,
+                name = "${videoClip.name.substringBeforeLast('.')} (Audio)",
+                uriString = videoClip.uriString,
+                type = MediaType.AUDIO,
+                trackId = "A1",
+                startTimeMs = videoClip.startTimeMs,
+                durationMs = videoClip.durationMs,
+                sourceDurationMs = videoClip.sourceDurationMs,
+                trimStartMs = videoClip.trimStartMs,
+                speed = videoClip.speed,
+                volume = videoClip.volume,
+                muted = videoClip.muted,
+                fadeInMs = videoClip.fadeInMs,
+                fadeOutMs = videoClip.fadeOutMs,
+                pan = videoClip.pan,
+                eqLowDb = videoClip.eqLowDb,
+                eqMidDb = videoClip.eqMidDb,
+                eqHighDb = videoClip.eqHighDb,
+                linkedGroupId = linkId,
+                waveformPeaks = if (videoClip.waveformPeaks.isNotEmpty()) videoClip.waveformPeaks else asset?.waveformPeaks.orEmpty()
+            )
+            val (nextTracks, nextClips, _) = TimelineEngine.placeAtTimeWithAutoTrack(
+                tracks = p.tracks,
+                clips = updatedClips,
+                candidate = rawAudio,
+                explicitTrackId = null,
+                preferLowestVisualForLink = true
+            )
+            p.copy(tracks = TimelineEngine.normalizeTrackOrder(nextTracks), clips = nextClips)
+        }
+        _uiState.update { it.copy(statusToast = "Extracted audio to linked track") }
+    }
+
+    /** Multi-select Audio Sync: aligns selected audio clip to the selected video/reference clip via waveform matching and links them. */
+    fun syncSelectedClipsAudio() {
+        val selected = _uiState.value.selectedClips
+        if (selected.size < 2) {
+            _uiState.update { it.copy(statusToast = "Select a video clip and an audio clip to sync") }
+            return
+        }
+        val audioClip = selected.firstOrNull { it.type == MediaType.AUDIO } ?: run {
+            _uiState.update { it.copy(statusToast = "Include an audio clip in selection to sync") }
+            return
+        }
+        val refClip = selected.firstOrNull { it.id != audioClip.id && it.type == MediaType.VIDEO }
+            ?: selected.firstOrNull { it.id != audioClip.id && it.type == MediaType.AUDIO }
+            ?: return
+        _uiState.update {
+            it.copy(
+                isProcessingAiTask = true,
+                statusToast = "Syncing ${audioClip.name} to ${refClip.name}..."
+            )
+        }
+        viewModelScope.launch {
+            val match = AudioMatcherEngine.matchAudioClipToReference(appContext, audioClip, refClip)
+            val linkId = refClip.linkedGroupId ?: UUID.randomUUID().toString()
+            val targetIdx = _uiState.value.project.tracks.indexOfFirst { it.id == audioClip.trackId }
+            commitProjectMutation { proj ->
+                val (nextTracks, movedClips) = TimelineEngine.moveClipWithAutoTrack(
+                    tracks = proj.tracks,
+                    clips = proj.clips,
+                    clipId = audioClip.id,
+                    desiredStartMs = match.targetStartMs,
+                    targetTrackSlotIndex = if (targetIdx >= 0) targetIdx else proj.tracks.lastIndex
+                )
+                val linkedClips = movedClips.map { c ->
+                    if (c.id == audioClip.id || c.id == refClip.id) c.copy(linkedGroupId = linkId) else c
+                }
+                proj.copy(tracks = nextTracks, clips = linkedClips)
+            }
+            val pct = (match.confidence * 100f).toInt().coerceIn(0, 100)
+            val sign = if (match.offsetMs >= 0L) "+${match.offsetMs}" else "${match.offsetMs}"
+            _uiState.update {
+                it.copy(
+                    isProcessingAiTask = false,
+                    statusToast = "Synced & linked (${sign}ms · ${pct}% match)"
+                )
+            }
         }
     }
 
@@ -1499,6 +1706,29 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /**
+     * Batch delete files and/or folders from the Media Bin: first ASK with a timeline-usage
+     * warning covering both directly selected files and any files inside selected folders.
+     */
+    fun requestDeleteMediaSelection(assetIds: Set<String>, folderIds: Set<String>) {
+        if (assetIds.isEmpty() && folderIds.isEmpty()) return
+        val proj = _uiState.value.project
+        val validFolders = proj.mediaFolders.filter { it.id in folderIds }.map { it.id }.toSet()
+        val assetsInFolders = proj.assets.filter { it.folderId in validFolders }.map { it.id }.toSet()
+        val allAssetIds = (assetIds.filter { id -> proj.assets.any { it.id == id } }.toSet()) + assetsInFolders
+        if (allAssetIds.isEmpty() && validFolders.isEmpty()) return
+        val usedByClipIds = proj.clips.filter { it.assetId in allAssetIds }.map { it.id }.toSet()
+        _uiState.update {
+            it.copy(
+                pendingMediaDelete = PendingMediaDelete(
+                    assetIds = allAssetIds,
+                    usedByClipIds = usedByClipIds,
+                    folderIds = validFolders
+                )
+            )
+        }
+    }
+
     /** Folder delete: files in the folder (they stay on disk in Root) plus a confirmation. */
     fun requestDeleteMediaFolder(folderId: String) {
         val proj = _uiState.value.project
@@ -1517,12 +1747,12 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /** Performs the delete the user confirmed: removes timeline clips then the assets. */
+    /** Performs the delete the user confirmed: removes timeline clips, assets, and/or folders. */
     fun confirmDeletePendingMedia() {
         val pending = _uiState.value.pendingMediaDelete ?: return
         _uiState.update { it.copy(pendingMediaDelete = null) }
-        if (pending.folderId != null) {
-            // Deleting a folder only clears its membership; the media files remain usable (Root).
+        if (pending.folderId != null && pending.folderIds.isEmpty()) {
+            // Deleting a single folder via chip 'X' clears its membership; media stays usable in Root.
             commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
                 proj.copy(
                     mediaFolders = proj.mediaFolders.filterNot { it.id == pending.folderId },
@@ -1532,35 +1762,48 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(statusToast = "Folder removed (files kept in Root)") }
             return
         }
-        if (pending.assetIds.isEmpty()) return
+        if (pending.assetIds.isEmpty() && pending.folderIds.isEmpty()) return
 
+        val recordUndoForAssets = pending.usedByClipIds.isEmpty()
         // 1) Remove every timeline clip that references a deleted asset, so the timeline does not
         //    point at missing media (and the track/playhead re-lay out).
         if (pending.usedByClipIds.isNotEmpty()) {
             commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
                 proj.copy(clips = proj.clips.filterNot { it.id in pending.usedByClipIds })
             }
-            _uiState.update {
-                it.copy(
-                    statusToast = "Deleted ${pending.assetIds.size} item${if (pending.assetIds.size > 1) "s" else ""} " +
-                        "and ${pending.usedByClipIds.size} timeline clip${if (pending.usedByClipIds.size > 1) "s" else ""}"
-                )
-            }
-        } else {
-            _uiState.update { it.copy(statusToast = "Deleted ${pending.assetIds.size} item${if (pending.assetIds.size > 1) "s" else ""} from Media Bin") }
         }
 
-        // 2) Remove the assets and their proxies/files.
+        // 2) Remove selected folders + assets and cancel their proxies.
         val deletedAssets = _uiState.value.project.assets.filter { it.id in pending.assetIds }
+        if (deletedAssets.isNotEmpty()) {
+            proxyBuilder.cancel(deletedAssets.map { it.id }.toSet())
+            viewModelScope.launch(Dispatchers.IO) {
+                val dir = ProxyStore.dir(appContext.filesDir)
+                deletedAssets.forEach { ProxyStore.deleteFor(dir, it.id, it.durationMs) }
+            }
+        }
+        commitProjectMutation(recordUndo = recordUndoForAssets, pruneEmpty = false) { proj ->
+            proj.copy(
+                mediaFolders = if (pending.folderIds.isNotEmpty()) {
+                    proj.mediaFolders.filterNot { it.id in pending.folderIds }
+                } else proj.mediaFolders,
+                assets = proj.assets.filterNot { it.id in pending.assetIds }
+            )
+        }
+
+        val summaryParts = buildList {
+            if (pending.folderIds.isNotEmpty()) {
+                add("${pending.folderIds.size} folder${if (pending.folderIds.size > 1) "s" else ""}")
+            }
+            if (pending.assetIds.isNotEmpty()) {
+                add("${pending.assetIds.size} item${if (pending.assetIds.size > 1) "s" else ""}")
+            }
+            if (pending.usedByClipIds.isNotEmpty()) {
+                add("${pending.usedByClipIds.size} timeline clip${if (pending.usedByClipIds.size > 1) "s" else ""}")
+            }
+        }
+        _uiState.update { it.copy(statusToast = "Deleted ${summaryParts.joinToString(" and ")}") }
         if (deletedAssets.isEmpty()) return
-        proxyBuilder.cancel(deletedAssets.map { it.id }.toSet())
-        viewModelScope.launch(Dispatchers.IO) {
-            val dir = ProxyStore.dir(appContext.filesDir)
-            deletedAssets.forEach { ProxyStore.deleteFor(dir, it.id, it.durationMs) }
-        }
-        commitProjectMutation(recordUndo = false, pruneEmpty = false) { proj ->
-            proj.copy(assets = proj.assets.filterNot { it.id in pending.assetIds })
-        }
 
         // 3) Delete the on-disk media/thumb/proxy files now unreferenced by any project.
         viewModelScope.launch(Dispatchers.IO) {
@@ -2715,19 +2958,62 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateClipVolume(clipId: String, volume: Float) {
+        val clamped = volume.coerceIn(0f, 2f)
+        val playhead = _uiState.value.playheadMs
         commitProjectMutation(recordUndo = false, fastMode = true, pruneEmpty = false) { proj ->
             proj.copy(clips = proj.clips.map { c ->
-                if (c.id == clipId) c.copy(volume = volume.coerceIn(0f, 2f), muted = volume <= 0.01f) else c
+                if (c.id != clipId) c
+                else {
+                    val (_, curPan) = TransformMath.evaluateAudioAt(c, playhead)
+                    val nextKfs = if (c.audioKeyframes.isNotEmpty()) {
+                        TransformMath.upsertAudioKeyframe(c, playhead, clamped, curPan)
+                    } else c.audioKeyframes
+                    c.copy(
+                        volume = clamped,
+                        muted = clamped <= 0.01f && nextKfs.isEmpty(),
+                        audioKeyframes = nextKfs
+                    )
+                }
             })
         }
     }
 
     fun updateClipPan(clipId: String, pan: Float) {
+        val clamped = pan.coerceIn(-1f, 1f)
+        val playhead = _uiState.value.playheadMs
         commitProjectMutation(recordUndo = false, fastMode = true, pruneEmpty = false) { proj ->
             proj.copy(clips = proj.clips.map { c ->
-                if (c.id == clipId) c.copy(pan = pan.coerceIn(-1f, 1f)) else c
+                if (c.id != clipId) c
+                else {
+                    val (curVol, _) = TransformMath.evaluateAudioAt(c, playhead)
+                    val nextKfs = if (c.audioKeyframes.isNotEmpty()) {
+                        TransformMath.upsertAudioKeyframe(c, playhead, curVol, clamped)
+                    } else c.audioKeyframes
+                    c.copy(pan = clamped, audioKeyframes = nextKfs)
+                }
             })
         }
+    }
+
+    fun toggleAudioKeyframeAtPlayhead(clipId: String) {
+        val playhead = _uiState.value.playheadMs
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.map { c ->
+                if (c.id == clipId) c.copy(audioKeyframes = TransformMath.toggleAudioKeyframe(c, playhead)) else c
+            })
+        }
+    }
+
+    fun jumpToPrevAudioKeyframe(clipId: String) {
+        val clip = _uiState.value.project.clips.firstOrNull { it.id == clipId } ?: return
+        val target = TransformMath.prevAudioKeyframeMs(clip, _uiState.value.playheadMs) ?: return
+        seekTo(target, fastMode = false)
+    }
+
+    fun jumpToNextAudioKeyframe(clipId: String) {
+        val clip = _uiState.value.project.clips.firstOrNull { it.id == clipId } ?: return
+        val target = TransformMath.nextAudioKeyframeMs(clip, _uiState.value.playheadMs) ?: return
+        seekTo(target, fastMode = false)
     }
 
     fun updateClipFade(clipId: String, fadeInMs: Long, fadeOutMs: Long) {
@@ -2934,7 +3220,10 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
 
     fun openProject(projectId: String) {
         val rawTarget = _uiState.value.savedProjects.firstOrNull { it.id == projectId } ?: return
-        val target = rawTarget.copy(tracks = TimelineEngine.normalizeTrackOrder(rawTarget.tracks))
+        val normalized = rawTarget.copy(tracks = TimelineEngine.normalizeTrackOrder(rawTarget.tracks))
+        val target = if (_uiState.value.appSettings.separateAudioOnInsert) {
+            splitEmbeddedAudioForProject(normalized).first
+        } else normalized
         pause()
         undoStack.clear()
         redoStack.clear()
@@ -2946,7 +3235,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                 activeInspectorTab = ActiveInspectorTab.NONE,
                 selectedEffectId = null,
                 showProjectsSheet = false,
-                hasUnsavedChanges = false,
+                hasUnsavedChanges = target != normalized,
                 canUndo = false,
                 canRedo = false,
                 isLoadingProjectMedia = true,
@@ -2966,16 +3255,32 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
 
     fun importProjectUri(uri: Uri, onResult: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
+            val isZip = withContext(Dispatchers.IO) { ProjectArchiveManager.isZipArchiveUri(appContext, uri) }
             _uiState.update {
                 it.copy(
                     isLoadingProjectMedia = true,
-                    loadingStatusMessage = "Importing project package..."
+                    loadingStatusMessage = if (isZip) "Extracting project archive (.zip)..." else "Importing project package..."
                 )
             }
             try {
-                val rawImported = MediaPipeline.importProjectFromUri(appContext, uri)
+                val rawImported = try {
+                    if (isZip) {
+                        ProjectArchiveManager.importArchive(appContext, uri)
+                    } else {
+                        MediaPipeline.importProjectFromUri(appContext, uri)
+                    }
+                } catch (se: SecurityException) {
+                    _uiState.update { it.copy(statusToast = "Blocked unsafe archive: ${se.message ?: "invalid paths"}") }
+                    onResult(false)
+                    return@launch
+                }
                 if (rawImported == null) {
-                    _uiState.update { it.copy(statusToast = "Could not import project file (.cweaver)") }
+                    _uiState.update {
+                        it.copy(
+                            statusToast = if (isZip) "Could not import archive (.zip)"
+                            else "Could not import project file (.cweaver)"
+                        )
+                    }
                     onResult(false)
                     return@launch
                 }
@@ -2991,13 +3296,47 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                         selectedClipIds = emptySet(),
                         activeInspectorTab = ActiveInspectorTab.NONE,
                         loadingStatusMessage = "Preparing waveforms & audio cache...",
-                        statusToast = "Imported ${imported.name}"
+                        statusToast = if (isZip) "Imported archive ${imported.name}" else "Imported ${imported.name}"
                     )
                 }
                 prepareProjectMediaAndPreview(imported)
                 refreshMissingThumbnails()
                 ensureProxyVideosForProject()
                 onResult(true)
+            } finally {
+                _uiState.update { it.copy(isLoadingProjectMedia = false, loadingStatusMessage = null) }
+            }
+        }
+    }
+
+    fun exportProjectArchive() {
+        val currentProject = _uiState.value.project
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isLoadingProjectMedia = true,
+                    loadingStatusMessage = "Packaging project & media into .zip archive..."
+                )
+            }
+            try {
+                val (_, displayPath, counts) = ProjectArchiveManager.exportArchive(
+                    context = appContext,
+                    project = currentProject,
+                    appSettings = _uiState.value.appSettings
+                )
+                val (bundled, skipped) = counts
+                val detail = if (skipped > 0) "$bundled files bundled, $skipped missing" else "$bundled files bundled"
+                _uiState.update {
+                    it.copy(
+                        statusToast = "Saved archive ($detail): $displayPath"
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        statusToast = "Archive export failed: ${e.message ?: "unknown error"}"
+                    )
+                }
             } finally {
                 _uiState.update { it.copy(isLoadingProjectMedia = false, loadingStatusMessage = null) }
             }

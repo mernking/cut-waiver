@@ -222,7 +222,7 @@ private fun TimelineVideoLane(
                         runCatching { player.clearVideoSurface(view.videoSurface) }
                     }
                 }
-                if (isActiveSlot && isPlaying) {
+                if (isActiveSlot && clip != null) {
                     view.setLook(
                         grade = lookLayer?.grade ?: RenderMath.gradeAt(clip, bypassGradeForClipId),
                         fx = lookLayer?.fx ?: RenderMath.fxAt(clip, playheadMs),
@@ -780,8 +780,8 @@ fun PreviewViewport(
                     }
                     // Single-renderer rule: while paused, the exact composite (GLTransitions, AI masks,
                     // full grade/FX) owns the viewport on top while live lanes sit idle & warm at alpha=0.
-                    if (showPausedComposite) {
-                        val imageBitmap = remember(bitmap) { bitmap!!.asImageBitmap() }
+                    if (showPausedComposite && bitmap != null) {
+                        val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
                         Image(
                             bitmap = imageBitmap,
                             contentDescription = "Video composition preview",

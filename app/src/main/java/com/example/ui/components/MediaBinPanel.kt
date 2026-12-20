@@ -110,6 +110,7 @@ fun MediaBinPanel(
     onDeleteAssets: (Set<String>) -> Unit = {},
     onCreateFolder: (String) -> Unit = {},
     onDeleteFolder: (String) -> Unit = {},
+    onDeleteSelection: ((assetIds: Set<String>, folderIds: Set<String>) -> Unit)? = null,
     onMoveAssetsToFolder: (Set<String>, String?) -> Unit = { _, _ -> },
     onClosePanel: (() -> Unit)? = null,
     isImportingMedia: Boolean = false,
@@ -121,16 +122,22 @@ fun MediaBinPanel(
     var activeFolderKey by rememberSaveable { mutableStateOf(FOLDER_ALL) }
     var isSelectionMode by rememberSaveable { mutableStateOf(false) }
     var checkedAssetIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var checkedFolderIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
     var showMoveToFolderDialog by remember { mutableStateOf(false) }
 
-    // Ensure activeFolderKey stays valid if a folder is deleted
+    // Ensure activeFolderKey & checkedFolderIds stay valid if a folder is deleted
     LaunchedEffect(folders) {
+        val folderIds = folders.map { it.id }.toSet()
         if (activeFolderKey != FOLDER_ALL && activeFolderKey != FOLDER_ROOT &&
-            folders.none { it.id == activeFolderKey }
+            activeFolderKey !in folderIds
         ) {
             activeFolderKey = FOLDER_ALL
+        }
+        val prunedFolders = checkedFolderIds.intersect(folderIds)
+        if (prunedFolders != checkedFolderIds) {
+            checkedFolderIds = prunedFolders
         }
     }
 
@@ -140,7 +147,6 @@ fun MediaBinPanel(
         val pruned = checkedAssetIds.intersect(existingIds)
         if (pruned != checkedAssetIds) {
             checkedAssetIds = pruned
-            if (pruned.isEmpty()) isSelectionMode = false
         }
     }
 
@@ -171,11 +177,18 @@ fun MediaBinPanel(
     val toggleCheck: (MediaAsset) -> Unit = { asset ->
         isSelectionMode = true
         checkedAssetIds = if (asset.id in checkedAssetIds) {
-            val next = checkedAssetIds - asset.id
-            if (next.isEmpty()) isSelectionMode = false
-            next
+            checkedAssetIds - asset.id
         } else {
             checkedAssetIds + asset.id
+        }
+    }
+
+    val toggleFolderCheck: (String) -> Unit = { folderId ->
+        isSelectionMode = true
+        checkedFolderIds = if (folderId in checkedFolderIds) {
+            checkedFolderIds - folderId
+        } else {
+            checkedFolderIds + folderId
         }
     }
 
@@ -232,9 +245,42 @@ fun MediaBinPanel(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                // Header Delete / Multi-Select Toggle (shows checkboxes on all files and folders)
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(if (isSelectionMode) colors.error.copy(alpha = 0.2f) else colors.card)
+                        .border(
+                            0.6.dp,
+                            if (isSelectionMode) colors.error else colors.border,
+                            RoundedCornerShape(7.dp)
+                        )
+                        .clickable {
+                            if (isSelectionMode) {
+                                isSelectionMode = false
+                                checkedAssetIds = emptySet()
+                                checkedFolderIds = emptySet()
+                            } else {
+                                isSelectionMode = true
+                            }
+                        }
+                        .testTag("media_bin_select_toggle"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = if (isSelectionMode) "Exit delete selection" else "Select files and folders to delete",
+                        tint = if (isSelectionMode) colors.error else colors.textPrimary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+
                 // Grid / List View Toggle
                 Box(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .size(28.dp)
                         .clip(RoundedCornerShape(7.dp))
                         .background(colors.card)
@@ -319,31 +365,81 @@ fun MediaBinPanel(
             )
             folders.forEach { folder ->
                 val isSel = activeFolderKey == folder.id
+                val isFolderChecked = folder.id in checkedFolderIds
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .background(if (isSel) colors.accentContainer else colors.card)
-                        .border(0.6.dp, if (isSel) colors.accent else colors.borderSubtle, RoundedCornerShape(10.dp))
-                        .clickable { activeFolderKey = folder.id }
+                        .background(
+                            when {
+                                isSelectionMode && isFolderChecked -> colors.error.copy(alpha = 0.22f)
+                                isSel -> colors.accentContainer
+                                else -> colors.card
+                            }
+                        )
+                        .border(
+                            0.7.dp,
+                            when {
+                                isSelectionMode && isFolderChecked -> colors.error
+                                isSel -> colors.accent
+                                else -> colors.borderSubtle
+                            },
+                            RoundedCornerShape(10.dp)
+                        )
+                        .clickable {
+                            if (isSelectionMode) {
+                                toggleFolderCheck(folder.id)
+                            } else {
+                                activeFolderKey = folder.id
+                            }
+                        }
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                         .testTag("media_folder_${folder.id}"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Folder,
-                        contentDescription = folder.name,
-                        tint = if (isSel) colors.accent else colors.textSecondary,
-                        modifier = Modifier.size(12.dp)
-                    )
+                    if (isSelectionMode) {
+                        Box(
+                            modifier = Modifier
+                                .size(13.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(if (isFolderChecked) colors.error else Color.Transparent)
+                                .border(
+                                    1.dp,
+                                    if (isFolderChecked) colors.error else colors.textSecondary,
+                                    RoundedCornerShape(3.dp)
+                                )
+                                .testTag("media_folder_checkbox_${folder.id}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isFolderChecked) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Folder selected",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(10.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Folder,
+                            contentDescription = folder.name,
+                            tint = if (isSel) colors.accent else colors.textSecondary,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
                     Text(
                         text = folder.name,
                         fontSize = 10.sp,
-                        fontWeight = if (isSel) FontWeight.Medium else FontWeight.Normal,
-                        color = if (isSel) colors.accent else colors.textSecondary,
+                        fontWeight = if (isSel || isFolderChecked) FontWeight.Medium else FontWeight.Normal,
+                        color = when {
+                            isSelectionMode && isFolderChecked -> colors.error
+                            isSel -> colors.accent
+                            else -> colors.textSecondary
+                        },
                         maxLines = 1
                     )
-                    if (isSel) {
+                    if (isSel && !isSelectionMode) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Remove folder ${folder.name}",
@@ -389,6 +485,7 @@ fun MediaBinPanel(
         Spacer(modifier = Modifier.height(4.dp))
 
         if (isSelectionMode) {
+            val totalSelectedCount = checkedAssetIds.size + checkedFolderIds.size
             // Multi-select Management Bar (Delete, Move to Folder, Select All, Done)
             Row(
                 modifier = Modifier
@@ -402,16 +499,26 @@ fun MediaBinPanel(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "${checkedAssetIds.size} selected",
+                    text = if (checkedFolderIds.isEmpty()) {
+                        "${checkedAssetIds.size} selected"
+                    } else {
+                        "${checkedAssetIds.size} file${if (checkedAssetIds.size == 1) "" else "s"} · ${checkedFolderIds.size} folder${if (checkedFolderIds.size == 1) "" else "s"}"
+                    },
                     style = MaterialTheme.typography.labelSmall,
-                    color = colors.accent
+                    color = colors.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     val visibleIds = filteredAssets.map { it.id }.toSet()
-                    val allChecked = visibleIds.isNotEmpty() && visibleIds.all { it in checkedAssetIds }
+                    val allFolderIds = folders.map { it.id }.toSet()
+                    val allChecked = (visibleIds.isNotEmpty() || allFolderIds.isNotEmpty()) &&
+                        visibleIds.all { it in checkedAssetIds } &&
+                        allFolderIds.all { it in checkedFolderIds }
                     Text(
                         text = if (allChecked) "None" else "All",
                         style = MaterialTheme.typography.labelSmall,
@@ -420,7 +527,13 @@ fun MediaBinPanel(
                             .clip(RoundedCornerShape(6.dp))
                             .background(colors.panel)
                             .clickable {
-                                checkedAssetIds = if (allChecked) emptySet() else visibleIds
+                                if (allChecked) {
+                                    checkedAssetIds = emptySet()
+                                    checkedFolderIds = emptySet()
+                                } else {
+                                    checkedAssetIds = visibleIds
+                                    checkedFolderIds = allFolderIds
+                                }
                             }
                             .padding(horizontal = 7.dp, vertical = 4.dp)
                             .testTag("media_bin_select_all")
@@ -444,15 +557,24 @@ fun MediaBinPanel(
                             )
                             Text("Move", style = MaterialTheme.typography.labelSmall, color = colors.clipBlue)
                         }
+                    }
+                    if (totalSelectedCount > 0) {
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(colors.error.copy(alpha = 0.16f))
                                 .clickable {
-                                    val toDelete = checkedAssetIds
+                                    val assetsToDelete = checkedAssetIds
+                                    val foldersToDelete = checkedFolderIds
                                     checkedAssetIds = emptySet()
+                                    checkedFolderIds = emptySet()
                                     isSelectionMode = false
-                                    onDeleteAssets(toDelete)
+                                    if (onDeleteSelection != null) {
+                                        onDeleteSelection(assetsToDelete, foldersToDelete)
+                                    } else {
+                                        if (assetsToDelete.isNotEmpty()) onDeleteAssets(assetsToDelete)
+                                        foldersToDelete.forEach(onDeleteFolder)
+                                    }
                                 }
                                 .padding(horizontal = 7.dp, vertical = 4.dp)
                                 .testTag("media_bin_delete_selected"),
@@ -461,7 +583,7 @@ fun MediaBinPanel(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = "Delete selected files",
+                                contentDescription = "Delete selected items",
                                 tint = colors.error,
                                 modifier = Modifier.size(13.dp)
                             )
@@ -477,6 +599,7 @@ fun MediaBinPanel(
                             .background(colors.accentContainer)
                             .clickable {
                                 checkedAssetIds = emptySet()
+                                checkedFolderIds = emptySet()
                                 isSelectionMode = false
                             }
                             .padding(horizontal = 7.dp, vertical = 4.dp)
@@ -485,44 +608,15 @@ fun MediaBinPanel(
                 }
             }
         } else {
-            // Subtle Count + Quick Audio import strip
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "${currentProjectAssets.size} item${if (currentProjectAssets.size == 1) "" else "s"} · Hold to select · Hold+drag to track",
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Normal,
-                    color = colors.textMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable(onClick = onImportAudio)
-                        .padding(horizontal = 5.dp, vertical = 2.dp)
-                        .testTag("media_bin_import_audio")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AudioFile,
-                        contentDescription = "Import audio",
-                        tint = colors.audioGreen,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Spacer(modifier = Modifier.width(3.dp))
-                    Text(
-                        text = "+Audio",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Normal,
-                        color = colors.audioGreen
-                    )
-                }
-            }
+            Text(
+                text = "${currentProjectAssets.size} item${if (currentProjectAssets.size == 1) "" else "s"} · Hold to select · Hold+drag to track",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Normal,
+                color = colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
 
         Spacer(modifier = Modifier.height(5.dp))

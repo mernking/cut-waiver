@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.graphics.Bitmap
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -51,7 +52,7 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Save
-import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -136,6 +137,7 @@ import com.example.ui.components.MediaBinPanel
 import com.example.ui.components.MultiTrackTimeline
 import com.example.ui.components.NewProjectSetupDialog
 import com.example.ui.components.PreviewViewport
+import com.example.ui.components.ContextualBottomToolbar
 import com.example.ui.components.TimelineDropMetrics
 import com.example.ui.components.TransportBar
 import com.example.render.RenderProject
@@ -242,6 +244,7 @@ fun EditorScreen(
     onCopyEffectsClick: (String) -> Unit = {},
     onPasteEffectsClick: (String) -> Unit = {},
     onDeleteMediaAssets: (Set<String>) -> Unit = {},
+    onDeleteMediaSelection: ((Set<String>, Set<String>) -> Unit)? = null,
     onCreateMediaFolder: (String) -> Unit = {},
     onDeleteMediaFolder: (String) -> Unit = {},
     onMoveMediaAssetsToFolder: (Set<String>, String?) -> Unit = { _, _ -> },
@@ -253,6 +256,9 @@ fun EditorScreen(
     onUpdateTransform: (ClipTransform) -> Unit,
     onUpdateVolume: (Float) -> Unit,
     onUpdatePan: (Float) -> Unit = {},
+    onToggleAudioKeyframe: () -> Unit = {},
+    onPrevAudioKeyframe: () -> Unit = {},
+    onNextAudioKeyframe: () -> Unit = {},
     onUpdateFade: (Long, Long) -> Unit,
     onUpdateEq: (Float, Float, Float) -> Unit,
     onUpdatePitch: (Float) -> Unit,
@@ -282,6 +288,8 @@ fun EditorScreen(
     onUpdateSpeedCurve: (String, Boolean, com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?) -> Unit = { _, _, _, _, _ -> },
     onToggleClipMute: () -> Unit,
     onUnlinkClip: (String) -> Unit,
+    onExtractAudioClip: (String) -> Unit = {},
+    onAudioSyncSelectedClips: () -> Unit = {},
     onDuplicateClip: () -> Unit,
     onDeleteClip: () -> Unit,
     onFilterChange: (MediaFilter) -> Unit,
@@ -299,13 +307,6 @@ fun EditorScreen(
     onDismissPendingMediaDelete: () -> Unit = {},
     onConfirmPendingMediaDelete: () -> Unit = {}
 ) {
-    LaunchedEffect(uiState.isPlaying) {
-        if (!uiState.isPlaying) return@LaunchedEffect
-        while (uiState.isPlaying) {
-            withFrameNanos { frameNanos -> onDisplayFrame(frameNanos) }
-        }
-    }
-
     val colors = LocalGradenColors.current
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -339,6 +340,7 @@ fun EditorScreen(
         ) { innerPadding ->
             var portraitSplitFraction by rememberSaveable { mutableFloatStateOf(0.39f) }
             var landscapeSplitFraction by rememberSaveable { mutableFloatStateOf(0.48f) }
+            var showToolsToolbar by rememberSaveable { mutableStateOf(true) }
 
             Column(
                 modifier = Modifier
@@ -355,7 +357,7 @@ fun EditorScreen(
                     hasUnsavedChanges = uiState.hasUnsavedChanges,
                     isSnapEnabled = uiState.isSnapEnabled,
                     isMediaOpen = uiState.showMediaSheet,
-                    isLayoutFlipped = uiState.isLayoutFlipped,
+                    isLayoutFlipped = showToolsToolbar,
                     onExitClick = onExitToHome,
                     onProjectsClick = { onSetShowProjectsSheet(true) },
                     onSnapClick = onToggleSnap,
@@ -363,8 +365,41 @@ fun EditorScreen(
                     onInfoClick = { onSetShowInfoSheet(true) },
                     onSaveClick = onSaveProject,
                     onExportClick = onOpenExport,
-                    onLayoutFlipClick = onToggleLayoutFlip
+                    onLayoutFlipClick = { showToolsToolbar = !showToolsToolbar }
                 )
+
+                AnimatedVisibility(visible = showToolsToolbar) {
+                    ContextualBottomToolbar(
+                        selectedClips = uiState.selectedClips,
+                        isMultiSelectMode = uiState.isMultiSelectMode,
+                        activeInspectorTab = uiState.activeInspectorTab,
+                        onToggleMultiSelect = onToggleMultiSelectMode,
+                        onAddMediaClick = { onSetShowMediaSheet(!uiState.showMediaSheet) },
+                        onAddTextClick = { onOpenTextDialog(false, null) },
+                        onAddCaptionClick = onOpenCaptionChooser,
+                        onAddShapeClick = onAddShape,
+                        onImportAudioClick = onImportAudio,
+                        onOpenColorClick = onOpenColorGrade,
+                        onOpenMasteringClick = onOpenMastering,
+                        onOpenExportClick = onOpenExport,
+                        onEditTextClick = { clip ->
+                            onOpenTextDialog(clip.type == com.example.model.MediaType.CAPTION, clip.id)
+                        },
+                        onSplitClick = onSplitClip,
+                        onRippleDeleteClick = onRippleDeleteClip,
+                        onOpenInspectorTab = onOpenInspectorTab,
+                        onResetTransform = onResetTransform,
+                        onCycleSpeedClick = onCycleSpeed,
+                        onToggleClipMuteClick = onToggleClipMute,
+                        onUnlinkClick = onUnlinkClip,
+                        onDuplicateClick = onDuplicateClip,
+                        onDeleteClick = onDeleteClip,
+                        onTranscribeClipClick = { clipId -> onOpenTranscribeDialog(clipId) },
+                        onOpenAiToolsClick = onOpenAiTools,
+                        onAudioSyncClick = onAudioSyncSelectedClips,
+                        onDeselectClick = { onSelectClip(null, false) }
+                    )
+                }
 
                 if (uiState.isFullscreenPreview) {
                     PreviewViewport(
@@ -464,6 +499,9 @@ fun EditorScreen(
                                     onNextKeyframe = onNextKeyframe,
                                     onUpdateVolume = onUpdateVolume,
                                     onUpdatePan = onUpdatePan,
+                                    onToggleAudioKeyframe = onToggleAudioKeyframe,
+                                    onPrevAudioKeyframe = onPrevAudioKeyframe,
+                                    onNextAudioKeyframe = onNextAudioKeyframe,
                                     onToggleClipMute = onToggleClipMute,
                                     onUpdateFade = onUpdateFade,
                                     onUpdateEq = onUpdateEq,
@@ -535,6 +573,7 @@ fun EditorScreen(
                                     onCycleSpeedClick = onCycleSpeed,
                                     onToggleClipMuteClick = onToggleClipMute,
                                     onUnlinkClick = onUnlinkClip,
+                                    onExtractAudioClick = onExtractAudioClip,
                                     onMatchAudioClipClick = onMatchAudioClipClick,
                                     hasCopiedEffects = uiState.copiedEffects != null,
                                     copiedEffectsIsAudio = uiState.copiedEffects?.isAudioSource,
@@ -575,6 +614,7 @@ fun EditorScreen(
                                     }
                                 },
                                 onDeleteAssets = onDeleteMediaAssets,
+                                onDeleteSelection = onDeleteMediaSelection,
                                 onCreateFolder = onCreateMediaFolder,
                                 onDeleteFolder = onDeleteMediaFolder,
                                 onMoveAssetsToFolder = onMoveMediaAssetsToFolder,
@@ -657,9 +697,9 @@ fun EditorScreen(
                             // Landscape Split: Resizable & supports Layout Flip (Left Timeline <-> Right Preview)
                             Row(modifier = Modifier.fillMaxSize()) {
                                 if (uiState.isLayoutFlipped) {
-                                    previewWithTransport(Modifier.weight(landscapeSplitFraction).fillMaxHeight())
-                                } else {
                                     timelinePane(Modifier.weight(landscapeSplitFraction).fillMaxHeight())
+                                } else {
+                                    previewWithTransport(Modifier.weight(landscapeSplitFraction).fillMaxHeight())
                                 }
 
                                 Box(
@@ -699,9 +739,9 @@ fun EditorScreen(
                                 }
 
                                 if (uiState.isLayoutFlipped) {
-                                    timelinePane(Modifier.weight(1f - landscapeSplitFraction).fillMaxHeight())
-                                } else {
                                     previewWithTransport(Modifier.weight(1f - landscapeSplitFraction).fillMaxHeight())
+                                } else {
+                                    timelinePane(Modifier.weight(1f - landscapeSplitFraction).fillMaxHeight())
                                 }
                             }
                         } else {
@@ -1807,7 +1847,8 @@ fun EditorScreen(
     // the media so the user knows those clips will be removed from the timeline too.
     val pendingDelete = uiState.pendingMediaDelete
     if (pendingDelete != null) {
-        val isFolder = pendingDelete.folderId != null
+        val isBatchFolders = pendingDelete.folderIds.isNotEmpty()
+        val isSingleFolder = pendingDelete.folderId != null && !isBatchFolders
         val clipCount = pendingDelete.usedByClipIds.size
         AlertDialog(
             onDismissRequest = onDismissPendingMediaDelete,
@@ -1818,12 +1859,16 @@ fun EditorScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
-                        imageVector = if (isFolder) Icons.Rounded.Folder else Icons.Rounded.DeleteOutline,
+                        imageVector = if (isSingleFolder || isBatchFolders) Icons.Rounded.Folder else Icons.Rounded.DeleteOutline,
                         contentDescription = null,
                         tint = colors.error
                     )
                     Text(
-                        text = if (isFolder) "Delete folder?" else "Delete media?",
+                        text = when {
+                            isBatchFolders -> "Delete selected?"
+                            isSingleFolder -> "Delete folder?"
+                            else -> "Delete media?"
+                        },
                         color = colors.textPrimary
                     )
                 }
@@ -1831,10 +1876,18 @@ fun EditorScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = if (isFolder) {
-                            "Remove the folder \"${pendingDelete.folderName ?: ""}\"? Files stay in Root and stay usable."
-                        } else {
-                            "Delete ${pendingDelete.assetIds.size} item${if (pendingDelete.assetIds.size > 1) "s" else ""} from the Media Bin?"
+                        text = when {
+                            isBatchFolders -> {
+                                val fCount = pendingDelete.folderIds.size
+                                val aCount = pendingDelete.assetIds.size
+                                "Delete $fCount folder${if (fCount > 1) "s" else ""} and $aCount file${if (aCount == 1) "" else "s"} (including media inside selected folders)?"
+                            }
+                            isSingleFolder -> {
+                                "Remove the folder \"${pendingDelete.folderName ?: ""}\"? Files stay in Root and stay usable."
+                            }
+                            else -> {
+                                "Delete ${pendingDelete.assetIds.size} item${if (pendingDelete.assetIds.size > 1) "s" else ""} from the Media Bin?"
+                            }
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary
@@ -1869,7 +1922,7 @@ fun EditorScreen(
                     colors = ButtonDefaults.buttonColors(containerColor = colors.error),
                     modifier = Modifier.testTag("confirm_delete_media_button")
                 ) {
-                    Text(if (isFolder) "Delete Folder" else "Delete")
+                    Text(if (isSingleFolder) "Delete Folder" else "Delete")
                 }
             },
             dismissButton = {
@@ -2140,7 +2193,7 @@ private fun EditorTopBar(
                     )
                 }
 
-                // Always-available Layout Flip button (swaps Timeline <-> Preview sides)
+                // Toolbar visibility toggle (shows/hides the scrollable contextual toolbar below the top bar)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -2157,14 +2210,14 @@ private fun EditorTopBar(
                         .testTag("topbar_layout_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.SwapHoriz,
-                        contentDescription = "Flip Workspace Layout",
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = if (isLayoutFlipped) "Hide tools bar" else "Show tools bar",
                         tint = if (isLayoutFlipped) colors.accent else colors.textPrimary,
                         modifier = Modifier.size(14.dp)
                     )
                     Spacer(modifier = Modifier.width(3.dp))
                     Text(
-                        text = if (isCompactWidth) "Flip" else "Layout",
+                        text = "Tools",
                         style = MaterialTheme.typography.labelSmall,
                         color = if (isLayoutFlipped) colors.accent else colors.textPrimary
                     )

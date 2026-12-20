@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Close
@@ -58,6 +59,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.engine.ScopeData
@@ -197,18 +199,32 @@ fun ColorScreen(
                             modifier = Modifier.size(18.dp)
                         )
                     }
-                    IconButton(
-                        onClick = onToggleBypass,
+                    Row(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .size(36.dp)
-                            .testTag("color_bypass_button")
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (uiState.bypassGrade) colors.accentContainer else colors.card)
+                            .border(
+                                width = if (uiState.bypassGrade) 1.dp else 0.7.dp,
+                                color = if (uiState.bypassGrade) colors.accent else colors.borderSubtle,
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            .clickable(onClick = onToggleBypass)
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                            .testTag("color_bypass_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(
-                            imageVector = if (uiState.bypassGrade) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                            contentDescription = "Toggle Before/After Bypass",
+                            imageVector = if (uiState.bypassGrade) Icons.Rounded.VisibilityOff else Icons.AutoMirrored.Rounded.CompareArrows,
+                            contentDescription = "Compare Before and After",
                             tint = if (uiState.bypassGrade) colors.accent else colors.textPrimary,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = if (uiState.bypassGrade) "Before" else "Compare",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = if (uiState.bypassGrade) colors.accent else colors.textPrimary
                         )
                     }
                     IconButton(

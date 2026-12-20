@@ -2812,6 +2812,7 @@ object MediaPipeline {
             abs(clip.eqMidDb) > 0.1f ||
             abs(clip.eqHighDb) > 0.1f ||
             clip.effects.any { it.enabled && it.type.isAudioEffect } ||
+            clip.audioKeyframes.isNotEmpty() ||
             (clip.transitionIn != null && clip.transitionIn.audioType != AudioTransitionType.NONE) ||
             (clip.transitionOut != null && clip.transitionOut.audioType != AudioTransitionType.NONE)
 
@@ -2887,7 +2888,7 @@ object MediaPipeline {
         return BitmapFactory.decodeFile(path, decodeOpts)
     }
 
-    private fun queryDisplayName(context: Context, uri: Uri): String? {
+    internal fun queryDisplayName(context: Context, uri: Uri): String? {
         return runCatching {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) cursor.getString(0) else null

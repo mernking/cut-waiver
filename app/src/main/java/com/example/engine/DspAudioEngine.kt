@@ -411,11 +411,16 @@ object DspAudioEngine {
                 it.enabled && it.type.isAudioEffect && midClipLocalMs in it.rangeStartMs..it.rangeEndMs
             }
 
+            val hasAudioKeyframes = clip.audioKeyframes.isNotEmpty()
+            var cachedKfVol = clip.volume
             val twoPiOverSr = (2.0 * PI) / sr
             val clipDurMs = clip.durationMs.coerceAtLeast(1L).toFloat()
 
             for (f in 0 until frameCount) {
                 val frameLocalMs = clipLocalStartMs + (f * 1000L) / sr
+                if (hasAudioKeyframes && (f and 63) == 0) {
+                    cachedKfVol = TransformMath.evaluateAudioAt(clip, clip.startTimeMs + frameLocalMs).first
+                }
                 var l = samples[f * 2]
                 var r = samples[f * 2 + 1]
 
@@ -434,7 +439,7 @@ object DspAudioEngine {
                 }
 
                 // 3. Clip Gain, Fades & Audio Transitions (In + Out)
-                var env = clip.volume.coerceIn(0f, 2f)
+                var env = (if (hasAudioKeyframes) cachedKfVol else clip.volume).coerceIn(0f, 2f)
                 val localF = frameLocalMs.toFloat().coerceAtLeast(0f)
                 val remainF = (clipDurMs - localF).coerceAtLeast(0f)
 

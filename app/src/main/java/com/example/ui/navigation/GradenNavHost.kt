@@ -3,6 +3,7 @@ package com.example.ui.navigation
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -15,10 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Theaters
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
@@ -26,15 +24,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.R
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hasRoute
@@ -50,6 +50,7 @@ import com.example.ui.screens.ExportScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.MasteringScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.theme.GradenTheme
 import com.example.ui.theme.LocalGradenColors
 import com.example.viewmodel.GradenViewModel
 import kotlinx.serialization.Serializable
@@ -93,6 +94,14 @@ fun GradenNavHost(
     LaunchedEffect(currentBackStackEntry) {
         val inColor = currentBackStackEntry?.destination?.hasRoute<ColorRoute>() == true
         viewModel.setColorWorkspaceActive(inColor)
+    }
+
+    // Drive playback across Editor, Color Grading, and Sound Mixer screens from one frame clock.
+    LaunchedEffect(uiState.isPlaying) {
+        if (!uiState.isPlaying) return@LaunchedEffect
+        while (uiState.isPlaying) {
+            withFrameNanos { frameNanos -> viewModel.onDisplayFrame(frameNanos) }
+        }
     }
 
     val isWideLayout = widthSizeClass != WindowWidthSizeClass.Compact
@@ -183,6 +192,10 @@ fun GradenNavHost(
         }
     }
 
+    GradenTheme(
+        themeMode = uiState.appSettings.themeMode,
+        accentColor = uiState.appSettings.accentColor
+    ) {
     Box(modifier = Modifier.fillMaxSize()) {
         NavHost(
             navController = navController,
@@ -368,6 +381,7 @@ fun GradenNavHost(
                 onCopyEffectsClick = viewModel::copyClipEffects,
                 onPasteEffectsClick = viewModel::pasteClipEffects,
                 onDeleteMediaAssets = viewModel::requestDeleteMediaAssets,
+                onDeleteMediaSelection = viewModel::requestDeleteMediaSelection,
                 onDismissPendingMediaDelete = viewModel::dismissPendingMediaDelete,
                 onConfirmPendingMediaDelete = viewModel::confirmDeletePendingMedia,
                 onCreateMediaFolder = viewModel::createMediaFolder,
@@ -401,6 +415,15 @@ fun GradenNavHost(
                 },
                 onUpdatePan = { pan ->
                     uiState.selectedClip?.let { viewModel.updateClipPan(it.id, pan) }
+                },
+                onToggleAudioKeyframe = {
+                    uiState.selectedClip?.let { viewModel.toggleAudioKeyframeAtPlayhead(it.id) }
+                },
+                onPrevAudioKeyframe = {
+                    uiState.selectedClip?.let { viewModel.jumpToPrevAudioKeyframe(it.id) }
+                },
+                onNextAudioKeyframe = {
+                    uiState.selectedClip?.let { viewModel.jumpToNextAudioKeyframe(it.id) }
                 },
                 onUpdateFade = { fadeIn, fadeOut ->
                     uiState.selectedClip?.let { viewModel.updateClipFade(it.id, fadeIn, fadeOut) }
@@ -451,6 +474,8 @@ fun GradenNavHost(
                     uiState.selectedClip?.let { viewModel.toggleClipMute(it.id) }
                 },
                 onUnlinkClip = viewModel::unlinkClip,
+                onExtractAudioClip = viewModel::extractEmbeddedAudioForClip,
+                onAudioSyncSelectedClips = viewModel::syncSelectedClipsAudio,
                 onDuplicateClip = viewModel::duplicateSelectedClip,
                 onDeleteClip = viewModel::deleteSelectedClip,
                 onFilterChange = viewModel::setMediaFilter,
@@ -503,7 +528,9 @@ fun GradenNavHost(
                     )
                 },
                 onDownloadOnnxBundle = viewModel::downloadOnnxBundle,
-                onDeleteOnnxModels = viewModel::deleteOnnxModels
+                onDeleteOnnxModels = viewModel::deleteOnnxModels,
+                onSelectThemeMode = viewModel::updateThemeMode,
+                onSelectAccentColor = viewModel::updateAccentColor
             )
         }
 
@@ -588,6 +615,7 @@ fun GradenNavHost(
                 onPickExportsFolder = { exportsFolderLauncher.launch(null) },
                 onResetExportsFolder = { viewModel.updateCustomExportsDir(null) },
                 onRenderClick = viewModel::startExport,
+                onExportArchive = viewModel::exportProjectArchive,
                 onCancelExport = viewModel::cancelExport,
                 onDismissExportStatus = viewModel::dismissExportStatus
             )
@@ -613,20 +641,14 @@ fun GradenNavHost(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Box(
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_cut_weaver_logo),
+                        contentDescription = "Cweaver",
+                        contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(54.dp)
+                            .size(56.dp)
                             .clip(RoundedCornerShape(15.dp))
-                            .background(Brush.linearGradient(listOf(colors.accent, colors.accentPressed))),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Theaters,
-                            contentDescription = "Cweaver",
-                            tint = Color.Black,
-                            modifier = Modifier.size(30.dp)
-                        )
-                    }
+                    )
                     Text(
                         text = "Cweaver",
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
@@ -646,5 +668,6 @@ fun GradenNavHost(
                 }
             }
         }
+    }
     }
 }

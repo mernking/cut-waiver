@@ -1,5 +1,6 @@
 package com.example.engine
 
+import com.example.model.AudioKeyframe
 import com.example.model.ClipEffect
 import com.example.model.ClipKeyframe
 import com.example.model.ClipTransform
@@ -74,6 +75,79 @@ object TransformMath {
             }
         }
         return clip.transform
+    }
+
+    /**
+     * Evaluates animated audio `(volume, pan)` at [timelineMs], honoring [AudioKeyframe] easing
+     * and custom Bézier curves when present, or falling back to static `clip.volume` / `clip.pan`.
+     */
+    fun evaluateAudioAt(clip: TimelineClip, timelineMs: Long): Pair<Float, Float> {
+        val kfs = clip.audioKeyframes.sortedBy { it.timeOffsetMs }
+        if (kfs.isEmpty()) return clip.volume to clip.pan
+        val localMs = (timelineMs - clip.startTimeMs).coerceIn(0L, clip.durationMs)
+        if (kfs.size == 1 || localMs <= kfs.first().timeOffsetMs) {
+            return kfs.first().volume.coerceIn(0f, 2f) to kfs.first().pan.coerceIn(-1f, 1f)
+        }
+        if (localMs >= kfs.last().timeOffsetMs) {
+            return kfs.last().volume.coerceIn(0f, 2f) to kfs.last().pan.coerceIn(-1f, 1f)
+        }
+        for (i in 0 until kfs.size - 1) {
+            val a = kfs[i]
+            val b = kfs[i + 1]
+            if (localMs in a.timeOffsetMs..b.timeOffsetMs) {
+                val span = (b.timeOffsetMs - a.timeOffsetMs).coerceAtLeast(1L).toFloat()
+                val p = ((localMs - a.timeOffsetMs) / span).coerceIn(0f, 1f)
+                val t = easedProgress(a.ease, null, p, a.bezier)
+                return lerp(a.volume, b.volume, t).coerceIn(0f, 2f) to
+                    lerp(a.pan, b.pan, t).coerceIn(-1f, 1f)
+            }
+        }
+        return clip.volume to clip.pan
+    }
+
+    fun hasAudioKeyframeNear(clip: TimelineClip, timelineMs: Long): Boolean {
+        val localMs = (timelineMs - clip.startTimeMs).coerceIn(0L, clip.durationMs)
+        return clip.audioKeyframes.any { abs(it.timeOffsetMs - localMs) <= KEYFRAME_SNAP_MS }
+    }
+
+    fun toggleAudioKeyframe(clip: TimelineClip, timelineMs: Long): List<AudioKeyframe> {
+        val localMs = (timelineMs - clip.startTimeMs).coerceIn(0L, clip.durationMs)
+        val existingIdx = clip.audioKeyframes.indexOfFirst { abs(it.timeOffsetMs - localMs) <= KEYFRAME_SNAP_MS }
+        if (existingIdx >= 0) {
+            return clip.audioKeyframes.filterIndexed { idx, _ -> idx != existingIdx }
+        }
+        val (vol, pan) = evaluateAudioAt(clip, timelineMs)
+        return (clip.audioKeyframes + AudioKeyframe(
+            timeOffsetMs = localMs,
+            volume = vol,
+            pan = pan
+        )).sortedBy { it.timeOffsetMs }
+    }
+
+    fun upsertAudioKeyframe(clip: TimelineClip, timelineMs: Long, volume: Float, pan: Float): List<AudioKeyframe> {
+        if (clip.audioKeyframes.isEmpty()) return emptyList()
+        val localMs = (timelineMs - clip.startTimeMs).coerceIn(0L, clip.durationMs)
+        val existingIdx = clip.audioKeyframes.indexOfFirst { abs(it.timeOffsetMs - localMs) <= KEYFRAME_SNAP_MS }
+        val next = clip.audioKeyframes.toMutableList()
+        if (existingIdx >= 0) {
+            val prev = next[existingIdx]
+            next[existingIdx] = prev.copy(volume = volume.coerceIn(0f, 2f), pan = pan.coerceIn(-1f, 1f))
+        } else {
+            next.add(AudioKeyframe(timeOffsetMs = localMs, volume = volume.coerceIn(0f, 2f), pan = pan.coerceIn(-1f, 1f)))
+        }
+        return next.sortedBy { it.timeOffsetMs }
+    }
+
+    fun prevAudioKeyframeMs(clip: TimelineClip, timelineMs: Long): Long? {
+        val localMs = (timelineMs - clip.startTimeMs).coerceIn(0L, clip.durationMs)
+        val target = clip.audioKeyframes.map { it.timeOffsetMs }.filter { it < localMs - KEYFRAME_SNAP_MS }.maxOrNull()
+        return target?.let { clip.startTimeMs + it }
+    }
+
+    fun nextAudioKeyframeMs(clip: TimelineClip, timelineMs: Long): Long? {
+        val localMs = (timelineMs - clip.startTimeMs).coerceIn(0L, clip.durationMs)
+        val target = clip.audioKeyframes.map { it.timeOffsetMs }.filter { it > localMs + KEYFRAME_SNAP_MS }.minOrNull()
+        return target?.let { clip.startTimeMs + it }
     }
 
     /**

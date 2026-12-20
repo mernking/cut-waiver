@@ -93,13 +93,22 @@ class DspChainAudioProcessor(
             anyDialogueActive = anyDialogueActive
         )
 
-        val combinedPan = (clip.pan + trackPan).coerceIn(-1f, 1f)
-        val panAngle = (combinedPan + 1f) * (PI * 0.25)
-        val gainL = trackVolume.coerceIn(0f, 2.5f) * masterGain.coerceIn(0f, 4f) * cos(panAngle).toFloat() * 1.4142135f
-        val gainR = trackVolume.coerceIn(0f, 2.5f) * masterGain.coerceIn(0f, 4f) * sin(panAngle).toFloat() * 1.4142135f
+        val hasAudioKfs = clip.audioKeyframes.isNotEmpty()
+        val baseGain = trackVolume.coerceIn(0f, 2.5f) * masterGain.coerceIn(0f, 4f) * 1.4142135f
+        val staticCombinedPan = (clip.pan + trackPan).coerceIn(-1f, 1f)
+        val staticPanAngle = (staticCombinedPan + 1f) * (PI * 0.25)
+        var gainL = baseGain * cos(staticPanAngle).toFloat()
+        var gainR = baseGain * sin(staticPanAngle).toFloat()
 
         val out = replaceOutputBuffer(frameCount * frameBytes).order(ByteOrder.LITTLE_ENDIAN)
         for (f in 0 until frameCount) {
+            if (hasAudioKfs && (f and 63) == 0) {
+                val frameLocalMs = clipLocalStartMs + (f * 1000L) / sampleRate
+                val kfPan = TransformMath.evaluateAudioAt(clip, clip.startTimeMs + frameLocalMs).second
+                val panAngle = ((kfPan + trackPan).coerceIn(-1f, 1f) + 1f) * (PI * 0.25)
+                gainL = baseGain * cos(panAngle).toFloat()
+                gainR = baseGain * sin(panAngle).toFloat()
+            }
             val l = softLimit(LoudnessNormalizer.applyCeiling(workStereo[f * 2] * gainL, ceilingLinear))
             val r = softLimit(LoudnessNormalizer.applyCeiling(workStereo[f * 2 + 1] * gainR, ceilingLinear))
             when (channels) {

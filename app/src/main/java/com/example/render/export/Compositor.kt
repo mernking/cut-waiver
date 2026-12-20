@@ -163,11 +163,9 @@ class Compositor(
             centerX = canvasW * (0.5f + transform.offsetX),
             centerY = canvasH * (0.5f + transform.offsetY),
             rotationDeg = transform.rotationDeg + processed.rotationDeg,
-            // No V flip here: the preview never flips and the OES->proc latch uses the same
-            // FULL_QUAD no-flip as preview, so applying flipV only in export inverted the
-            // canvas (upside-down export vs preview). The OES orientation is fully handled
-            // by the texMatrix in drawOes and by the latch, matching the preview path.
-            flipV = true
+            // Bitmap textures have v=0 at the image top; OES/FBO textures have v=0 at the
+            // image bottom. Pass flipV=true for video layers so ndcY=+1 (top) samples v=1 (top).
+            flipV = layer.media.mediaType == MediaType.VIDEO
         )
         val target = canvasA
         clearTarget(target)
@@ -700,32 +698,58 @@ class Compositor(
         centerY: Float,
         rotationDeg: Float,
         flipV: Boolean = false
-    ): FloatArray {
-        val rad = Math.toRadians(rotationDeg.toDouble())
-        val c = cos(rad).toFloat()
-        val s = sin(rad).toFloat()
-        val out = FloatArray(16)
-        val corners = arrayOf(
-            floatArrayOf(0f, 0f), floatArrayOf(1f, 0f),
-            floatArrayOf(0f, 1f), floatArrayOf(1f, 1f)
-        )
-        for (index in 0 until 4) {
-            val u = corners[index][0]
-            // Bitmap textures have v=0 at the image top; OES/FBO textures have v=0 at the
-            // image bottom. flipV normalizes OES-sourced draws so video is not upside down.
-            val v = if (flipV) 1f - corners[index][1] else corners[index][1]
-            val x = (u - 0.5f) * halfW * 2f
-            val y = (v - 0.5f) * halfH * 2f
-            val rx = x * c - y * s
-            val ry = x * s + y * c
-            val sx = centerX + rx
-            val sy = centerY + ry
-            out[index * 4] = 2f * sx / canvasW - 1f
-            out[index * 4 + 1] = 1f - 2f * sy / canvasH
-            out[index * 4 + 2] = u
-            out[index * 4 + 3] = v
+    ): FloatArray = computeQuadVertices(
+        halfW = halfW,
+        halfH = halfH,
+        centerX = centerX,
+        centerY = centerY,
+        rotationDeg = rotationDeg,
+        canvasW = canvasW,
+        canvasH = canvasH,
+        flipV = flipV
+    )
+
+    companion object {
+        /**
+         * Builds a 4-vertex triangle-strip quad `(ndcX, ndcY, u, v)`.
+         * Screen corner Y always derives from unflipped [cy] so [flipV] only inverts texture V
+         * (keeping bitmaps upright with `flipV = false` and OES/FBO video upright with `flipV = true`).
+         */
+        internal fun computeQuadVertices(
+            halfW: Float,
+            halfH: Float,
+            centerX: Float,
+            centerY: Float,
+            rotationDeg: Float,
+            canvasW: Int,
+            canvasH: Int,
+            flipV: Boolean = false
+        ): FloatArray {
+            val rad = Math.toRadians(rotationDeg.toDouble())
+            val c = cos(rad).toFloat()
+            val s = sin(rad).toFloat()
+            val out = FloatArray(16)
+            val corners = arrayOf(
+                floatArrayOf(0f, 0f), floatArrayOf(1f, 0f),
+                floatArrayOf(0f, 1f), floatArrayOf(1f, 1f)
+            )
+            for (index in 0 until 4) {
+                val u = corners[index][0]
+                val cy = corners[index][1]
+                val v = if (flipV) 1f - cy else cy
+                val x = (u - 0.5f) * halfW * 2f
+                val y = (cy - 0.5f) * halfH * 2f
+                val rx = x * c - y * s
+                val ry = x * s + y * c
+                val sx = centerX + rx
+                val sy = centerY + ry
+                out[index * 4] = 2f * sx / canvasW - 1f
+                out[index * 4 + 1] = 1f - 2f * sy / canvasH
+                out[index * 4 + 2] = u
+                out[index * 4 + 3] = v
+            }
+            return out
         }
-        return out
     }
 
     fun release() {

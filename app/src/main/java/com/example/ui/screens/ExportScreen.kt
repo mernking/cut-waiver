@@ -28,7 +28,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -83,6 +85,7 @@ fun ExportScreen(
     onPickExportsFolder: () -> Unit = {},
     onResetExportsFolder: () -> Unit = {},
     onRenderClick: () -> Unit,
+    onExportArchive: () -> Unit = {},
     onCancelExport: () -> Unit,
     onDismissExportStatus: () -> Unit
 ) {
@@ -484,6 +487,57 @@ fun ExportScreen(
                                 }
                             }
                         }
+                    }
+                }
+
+                HorizontalDivider(color = colors.borderSubtle)
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(colors.panel)
+                        .border(0.7.dp, colors.borderSubtle, RoundedCornerShape(14.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FolderZip,
+                            contentDescription = "Portable Project Archive",
+                            tint = colors.accent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "Portable Project Archive (.zip)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.textPrimary
+                        )
+                    }
+                    Text(
+                        text = "Bundles this project file and all referenced media into one .zip package you can move between devices or back up.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                    OutlinedButton(
+                        onClick = onExportArchive,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .height(48.dp)
+                            .testTag("export_archive_zip_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FolderZip,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Export Archive (.zip)")
                     }
                 }
 
