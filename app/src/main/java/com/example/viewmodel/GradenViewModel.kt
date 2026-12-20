@@ -3164,13 +3164,13 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
 
     fun saveProjectNow() {
         viewModelScope.launch(Dispatchers.IO) {
-            MediaPipeline.saveProject(appContext, _uiState.value.project)
+            val saved = MediaPipeline.saveProject(appContext, _uiState.value.project)
             val all = MediaPipeline.loadAllProjects(appContext)
             _uiState.update {
                 it.copy(
                     savedProjects = all,
                     hasUnsavedChanges = false,
-                    statusToast = "Saved cweaver_${_uiState.value.project.name}.cweaver"
+                    statusToast = "Saved ${saved.name}"
                 )
             }
         }
@@ -3259,7 +3259,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 it.copy(
                     isLoadingProjectMedia = true,
-                    loadingStatusMessage = if (isZip) "Extracting project archive (.zip)..." else "Importing project package..."
+                    loadingStatusMessage = if (isZip) "Extracting CW Archive (.cwarchive)..." else "Importing project package..."
                 )
             }
             try {
@@ -3277,7 +3277,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                 if (rawImported == null) {
                     _uiState.update {
                         it.copy(
-                            statusToast = if (isZip) "Could not import archive (.zip)"
+                            statusToast = if (isZip) "Could not import archive (.cwarchive / .zip)"
                             else "Could not import project file (.cweaver)"
                         )
                     }
@@ -3315,7 +3315,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 it.copy(
                     isLoadingProjectMedia = true,
-                    loadingStatusMessage = "Packaging project & media into .zip archive..."
+                    loadingStatusMessage = "Packaging project & media into .cwarchive…"
                 )
             }
             try {
@@ -3328,13 +3328,13 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                 val detail = if (skipped > 0) "$bundled files bundled, $skipped missing" else "$bundled files bundled"
                 _uiState.update {
                     it.copy(
-                        statusToast = "Saved archive ($detail): $displayPath"
+                        statusToast = "Saved CW Archive ($detail): $displayPath"
                     )
                 }
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
-                        statusToast = "Archive export failed: ${e.message ?: "unknown error"}"
+                        statusToast = "CW Archive export failed: ${e.message ?: "unknown error"}"
                     )
                 }
             } finally {
@@ -4076,6 +4076,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             project = state.project,
             settings = state.exportSettings,
             appSettings = state.appSettings,
+            playheadMs = state.playheadMs,
             onStatus = { status ->
                 _uiState.update { it.copy(exportStatus = status) }
                 if (status is ExportStatus.Completed || status is ExportStatus.Failed) {

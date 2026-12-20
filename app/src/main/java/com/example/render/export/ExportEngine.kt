@@ -1,7 +1,9 @@
 package com.example.render.export
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.media.MediaCodec
+import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.os.Environment
@@ -10,6 +12,7 @@ import android.os.HandlerThread
 import android.os.Looper
 import com.example.engine.GifCodec
 import com.example.engine.MediaPipeline
+import com.example.engine.ProjectArchiveManager
 import com.example.model.AppSettings
 import com.example.model.ExportFormat
 import com.example.model.ExportSettings
@@ -19,8 +22,11 @@ import com.example.model.ResolutionPreset
 import com.example.model.VideoCodecOption
 import com.example.render.RenderMath
 import com.example.render.RenderProject
+import kotlinx.coroutines.runBlocking
 import java.io.File
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 /**
  * Renders an export frame by frame: audio through the existing Media3 DSP pipeline, picture
@@ -40,14 +46,14 @@ class ExportEngine(private val context: Context) {
         project: GradenProject,
         settings: ExportSettings,
         appSettings: AppSettings = MediaPipeline.loadSettings(context),
+        playheadMs: Long = 0L,
         onStatus: (ExportStatus) -> Unit
     ): () -> Unit {
         cancelled = false
         if (settings.format == ExportFormat.MOV) {
             onStatus(
                 ExportStatus.Failed(
-                    "MOV export is not available yet. Choose MP4 or GIF — a .mov container needs a " +
-                        "real QuickTime muxer, not an MP4 file with a different extension."
+                    "MOV export is not available yet. Choose MP4, GIF, M4A, WAV, PNG, or CW Archive."
                 )
             )
             return {}
@@ -58,7 +64,7 @@ class ExportEngine(private val context: Context) {
             "Cweaver"
         ).apply { mkdirs() }
         val safeName = project.name.replace(Regex("[^A-Za-z0-9_-]"), "_")
-            .ifBlank { "CutWeaver_Export" }
+            .ifBlank { "Cweaver_Export" }
         val ext = settings.format.extension
         val outFile = File(outDir, "${safeName}_${System.currentTimeMillis() % 10000}.$ext")
 
@@ -84,16 +90,283 @@ class ExportEngine(private val context: Context) {
         thread.start()
         Handler(thread.looper).post {
             try {
-                if (settings.format == ExportFormat.GIF) {
-                    runGifExport(project, appSettings, outFile, outW, outH, fps, onStatus)
-                } else {
-                    run(project, settings, appSettings, outFile, outW, outH, fps, onStatus)
+                when (settings.format) {
+                    ExportFormat.GIF -> runGifExport(project, appSettings, outFile, outW, outH, fps, onStatus)
+                    ExportFormat.M4A -> runAudioOnlyExport(project, settings, appSettings, outFile, asWav = false, onStatus = onStatus)
+                    ExportFormat.WAV -> runAudioOnlyExport(project, settings, appSettings, outFile, asWav = true, onStatus = onStatus)
+                    ExportFormat.PNG -> runPngFrameExport(project, appSettings, outFile, outW, outH, playheadMs, onStatus)
+                    ExportFormat.CW_ARCHIVE -> runCwArchiveExport(project, appSettings, onStatus)
+                    ExportFormat.MP4, ExportFormat.MOV -> run(project, settings, appSettings, outFile, outW, outH, fps, onStatus)
                 }
             } finally {
                 thread.quitSafely()
             }
         }
         return { cancelled = true }
+    }
+
+    private fun runCwArchiveExport(
+        project: GradenProject,
+        appSettings: AppSettings,
+        onStatus: (ExportStatus) -> Unit
+    ) {
+        try {
+            onStatus(ExportStatus.Rendering(15, "Packaging project & media into .cwarchive…"))
+            val (archiveFile, displayPath, _) = runBlocking {
+                ProjectArchiveManager.exportArchive(context, project, appSettings)
+            }
+            if (cancelled) {
+                archiveFile.delete()
+                return
+            }
+            onStatus(
+                ExportStatus.Completed(
+                    outputPath = displayPath,
+                    fileSizeBytes = archiveFile.length(),
+                    durationMs = project.totalDurationMs
+                )
+            )
+        } catch (t: Throwable) {
+            if (!cancelled) {
+                onStatus(ExportStatus.Failed(t.message ?: "CW Archive export failed"))
+            }
+        }
+    }
+
+    private fun runPngFrameExport(
+        project: GradenProject,
+        appSettings: AppSettings,
+        outFile: File,
+        outW: Int,
+        outH: Int,
+        playheadMs: Long,
+        onStatus: (ExportStatus) -> Unit
+    ) {
+        var egl: com.example.render.gl.EglCore? = null
+        var pbuffer: android.opengl.EGLSurface? = null
+        var compositor: Compositor? = null
+        try {
+            onStatus(ExportStatus.Rendering(15, "Rendering frame ${outW}×${outH}…"))
+            val snapshot = RenderProject.freeze(project, project.width, project.height, project.fps)
+            val tMs = playheadMs.coerceIn(0L, project.totalDurationMs.coerceAtLeast(0L))
+            val core = com.example.render.gl.EglCore()
+            egl = core
+            val pb = core.createPbufferSurface(outW, outH)
+            pbuffer = pb
+            core.makeCurrent(pb)
+            val comp = Compositor(context, core, project.width, project.height, outW, outH)
+            compositor = comp
+            comp.render(RenderMath.layers(snapshot, tMs), tMs)
+            val pixels = comp.readOutputArgbPixels()
+            if (cancelled) return
+
+            onStatus(ExportStatus.Rendering(75, "Saving PNG image…"))
+            val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+            try {
+                bmp.setPixels(pixels, 0, outW, 0, 0, outW, outH)
+                outFile.outputStream().buffered().use { out ->
+                    if (!bmp.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                        onStatus(ExportStatus.Failed("Could not encode PNG image."))
+                        return
+                    }
+                }
+            } finally {
+                bmp.recycle()
+            }
+            if (!outFile.exists() || outFile.length() <= 0L) {
+                onStatus(ExportStatus.Failed("PNG export produced an empty file."))
+                return
+            }
+            val displayPath = MediaPipeline.publishExport(context, outFile, appSettings)
+            onStatus(
+                ExportStatus.Completed(
+                    outputPath = displayPath,
+                    fileSizeBytes = outFile.length(),
+                    durationMs = 0L
+                )
+            )
+        } catch (t: Throwable) {
+            if (!cancelled) {
+                onStatus(ExportStatus.Failed(t.message ?: "PNG export failed"))
+            }
+        } finally {
+            runCatching { compositor?.release() }
+            pbuffer?.let { s -> egl?.destroySurface(s) }
+            runCatching { egl?.release() }
+            if (cancelled) outFile.delete()
+        }
+    }
+
+    private fun runAudioOnlyExport(
+        project: GradenProject,
+        settings: ExportSettings,
+        appSettings: AppSettings,
+        outFile: File,
+        asWav: Boolean,
+        onStatus: (ExportStatus) -> Unit
+    ) {
+        val tempM4a = if (asWav) File(context.cacheDir, "export_wav_src_${System.currentTimeMillis()}.m4a") else outFile
+        try {
+            onStatus(ExportStatus.Rendering(5, "Preparing audio mix…"))
+            val composition = MediaPipeline.buildAudioComposition(context, project, settings)
+            if (composition == null) {
+                onStatus(ExportStatus.Failed("This project has no audio tracks or video audio to export."))
+                return
+            }
+            val ok = ExportAudio.render(context, composition, tempM4a, { progress ->
+                val scaled = if (asWav) (5 + progress * 60 / 100) else (5 + progress * 90 / 100)
+                onStatus(ExportStatus.Rendering(scaled.coerceIn(5, 95), "Mixing audio…"))
+            }, { cancelled })
+            if (cancelled) return
+            if (!ok || !tempM4a.exists() || tempM4a.length() <= 0L) {
+                onStatus(ExportStatus.Failed("Audio render failed."))
+                return
+            }
+            if (asWav) {
+                onStatus(ExportStatus.Rendering(72, "Writing lossless WAV…"))
+                val decodedOk = decodeAudioFileToWav(tempM4a, outFile)
+                if (cancelled) return
+                if (!decodedOk || !outFile.exists() || outFile.length() <= 44L) {
+                    onStatus(ExportStatus.Failed("Could not convert mixed audio to WAV."))
+                    return
+                }
+            }
+            val displayPath = MediaPipeline.publishExport(context, outFile, appSettings)
+            onStatus(
+                ExportStatus.Completed(
+                    outputPath = displayPath,
+                    fileSizeBytes = outFile.length(),
+                    durationMs = project.totalDurationMs
+                )
+            )
+        } catch (t: Throwable) {
+            if (!cancelled) {
+                onStatus(ExportStatus.Failed(t.message ?: "Audio export failed"))
+            }
+        } finally {
+            if (asWav) runCatching { tempM4a.delete() }
+            if (cancelled) outFile.delete()
+        }
+    }
+
+    private fun decodeAudioFileToWav(inputFile: File, outputFile: File): Boolean {
+        val extractor = MediaExtractor()
+        var codec: MediaCodec? = null
+        return try {
+            extractor.setDataSource(inputFile.absolutePath)
+            var trackIndex = -1
+            var format: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val f = extractor.getTrackFormat(i)
+                val mime = f.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("audio/")) {
+                    trackIndex = i
+                    format = f
+                    break
+                }
+            }
+            if (trackIndex < 0 || format == null) return false
+            extractor.selectTrack(trackIndex)
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: return false
+            var sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+            var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
+
+            val dec = MediaCodec.createDecoderByType(mime)
+            codec = dec
+            dec.configure(format, null, null, 0)
+            dec.start()
+
+            RandomAccessFile(outputFile, "rw").use { raf ->
+                raf.setLength(0L)
+                raf.write(ByteArray(44)) // Placeholder for RIFF/WAVE header
+                var totalPcmBytes = 0L
+                val info = MediaCodec.BufferInfo()
+                var sawInputEos = false
+                var sawOutputEos = false
+                while (!sawOutputEos && !cancelled) {
+                    if (!sawInputEos) {
+                        val inIdx = dec.dequeueInputBuffer(10_000L)
+                        if (inIdx >= 0) {
+                            val buf = dec.getInputBuffer(inIdx)!!
+                            val sampleSize = extractor.readSampleData(buf, 0)
+                            if (sampleSize < 0) {
+                                dec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                sawInputEos = true
+                            } else {
+                                dec.queueInputBuffer(inIdx, 0, sampleSize, extractor.sampleTime, 0)
+                                extractor.advance()
+                            }
+                        }
+                    }
+                    val outIdx = dec.dequeueOutputBuffer(info, 10_000L)
+                    when {
+                        outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            val outFmt = dec.outputFormat
+                            if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                                sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+                            }
+                            if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                                channels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
+                            }
+                        }
+                        outIdx >= 0 -> {
+                            val outBuf = dec.getOutputBuffer(outIdx)
+                            if (outBuf != null && info.size > 0) {
+                                val chunk = ByteArray(info.size)
+                                outBuf.position(info.offset)
+                                outBuf.limit(info.offset + info.size)
+                                outBuf.get(chunk)
+                                raf.write(chunk)
+                                totalPcmBytes += chunk.size
+                            }
+                            dec.releaseOutputBuffer(outIdx, false)
+                            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                                sawOutputEos = true
+                            }
+                        }
+                    }
+                }
+                if (cancelled) return false
+                raf.seek(0L)
+                raf.write(buildWavHeader(totalPcmBytes, sampleRate, channels, 16))
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        } finally {
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
+            runCatching { extractor.release() }
+        }
+    }
+
+    companion object {
+        internal fun buildWavHeader(
+            pcmDataBytes: Long,
+            sampleRate: Int,
+            channels: Int,
+            bitsPerSample: Int = 16
+        ): ByteArray {
+            val byteRate = sampleRate * channels * (bitsPerSample / 8)
+            val blockAlign = (channels * (bitsPerSample / 8)).toShort()
+            val riffSize = (36L + pcmDataBytes).coerceAtMost(UInt.MAX_VALUE.toLong()).toInt()
+            val dataSize = pcmDataBytes.coerceAtMost(UInt.MAX_VALUE.toLong()).toInt()
+            val buf = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+            buf.put("RIFF".toByteArray(Charsets.US_ASCII))
+            buf.putInt(riffSize)
+            buf.put("WAVE".toByteArray(Charsets.US_ASCII))
+            buf.put("fmt ".toByteArray(Charsets.US_ASCII))
+            buf.putInt(16) // PCM chunk size
+            buf.putShort(1) // PCM format = 1
+            buf.putShort(channels.toShort())
+            buf.putInt(sampleRate)
+            buf.putInt(byteRate)
+            buf.putShort(blockAlign)
+            buf.putShort(bitsPerSample.toShort())
+            buf.put("data".toByteArray(Charsets.US_ASCII))
+            buf.putInt(dataSize)
+            return buf.array()
+        }
     }
 
     private fun runGifExport(

@@ -127,7 +127,11 @@ data class AppSettings(
 enum class ExportFormat(val label: String, val extension: String) {
     MP4("MP4", "mp4"),
     MOV("MOV", "mov"),
-    GIF("GIF", "gif")
+    GIF("GIF", "gif"),
+    M4A("M4A", "m4a"),
+    WAV("WAV", "wav"),
+    PNG("PNG", "png"),
+    CW_ARCHIVE("CW Archive", "cwarchive")
 }
 
 @Serializable

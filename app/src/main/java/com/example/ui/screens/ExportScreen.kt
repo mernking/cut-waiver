@@ -153,10 +153,27 @@ fun ExportScreen(
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Format: MP4 or animated GIF. (MOV requires a real QuickTime muxer.)
-                SettingRow(label = "Format") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(ExportFormat.MP4, ExportFormat.GIF).forEach { fmt ->
+                // Supported real export formats (MOV remains in enum only for legacy settings deserialization).
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Format",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            ExportFormat.MP4,
+                            ExportFormat.GIF,
+                            ExportFormat.M4A,
+                            ExportFormat.WAV,
+                            ExportFormat.PNG,
+                            ExportFormat.CW_ARCHIVE
+                        ).forEach { fmt ->
                             SegmentedPill(
                                 label = fmt.label,
                                 selected = settings.format == fmt,
@@ -168,9 +185,21 @@ fun ExportScreen(
                 }
 
                 val isGif = settings.format == ExportFormat.GIF
-                if (isGif) {
+                val isAudioOnly = settings.format == ExportFormat.M4A || settings.format == ExportFormat.WAV
+                val isPng = settings.format == ExportFormat.PNG
+                val isArchive = settings.format == ExportFormat.CW_ARCHIVE
+
+                val bannerText = when (settings.format) {
+                    ExportFormat.GIF -> "Animated GIF · Looping video only (no audio). Auto-sized up to 640 px for smooth playback and compact file size."
+                    ExportFormat.M4A -> "M4A Audio Mix · Exports all audio tracks, video sound, EQ, effects, and keyframes as compact AAC audio."
+                    ExportFormat.WAV -> "WAV Lossless Audio · Exports uncompressed 16-bit PCM stereo audio ideal for mastering or external DAWs."
+                    ExportFormat.PNG -> "PNG Still Frame · Exports the exact graded frame at the current playhead (${formatTimecode(uiState.playheadMs, uiState.project.fps)})."
+                    ExportFormat.CW_ARCHIVE -> "CW Archive (.cwarchive) · Packages this full project and ${uiState.project.assets.size} media files into one editable bundle you can share with anyone."
+                    else -> null
+                }
+                if (bannerText != null) {
                     Text(
-                        text = "Animated GIF · Looping video only (no audio). Auto-sized up to 640 px for smooth playback and compact file size.",
+                        text = bannerText,
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.accent,
                         modifier = Modifier
@@ -179,7 +208,7 @@ fun ExportScreen(
                             .background(colors.accentContainer)
                             .border(0.6.dp, colors.accent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
                             .padding(horizontal = 12.dp, vertical = 8.dp)
-                            .testTag("export_gif_info_banner")
+                            .testTag("export_format_info_banner")
                     )
                 }
 
@@ -207,15 +236,17 @@ fun ExportScreen(
                     }
                 }
 
-                HorizontalDivider(color = colors.borderSubtle)
+                if (!isAudioOnly && !isArchive) {
+                    HorizontalDivider(color = colors.borderSubtle)
 
-                Text(
-                    text = "VIDEO",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.textMuted
-                )
+                    Text(
+                        text = if (isPng) "IMAGE" else "VIDEO",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textMuted
+                    )
+                }
 
-                if (!isGif) {
+                if (!isGif && !isAudioOnly && !isPng && !isArchive) {
                     // Codec: H.264 / H.265
                     SettingRow(label = "Codec") {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -270,6 +301,7 @@ fun ExportScreen(
                 val effectiveW = if (settings.resolutionPreset == ResolutionPreset.TIMELINE) uiState.project.width else settings.effectiveWidth
                 val effectiveH = if (settings.resolutionPreset == ResolutionPreset.TIMELINE) uiState.project.height else settings.effectiveHeight
 
+                if (!isAudioOnly && !isArchive) {
                 // Resolution Header + Grid
                 SettingRow(label = "Resolution") {
                     Row(
@@ -401,31 +433,35 @@ fun ExportScreen(
                     )
                 }
 
-                // Frame rate Row
-                SettingRow(label = "Frame rate") {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Lock,
-                            contentDescription = null,
-                            tint = colors.textMuted,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        val fpsChoices = if (isGif) listOf(8, 12, 15) else listOf(24, 30, 60)
-                        fpsChoices.forEach { fpsOpt ->
-                            SegmentedPill(
-                                label = "$fpsOpt fps",
-                                selected = settings.fps == fpsOpt,
-                                onClick = { onSelectFps(fpsOpt) },
-                                testTag = "export_fps_$fpsOpt"
+                } // end resolution presets if (!isAudioOnly && !isArchive)
+
+                if (!isAudioOnly && !isPng && !isArchive) {
+                    // Frame rate Row
+                    SettingRow(label = "Frame rate") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(14.dp)
                             )
+                            val fpsChoices = if (isGif) listOf(8, 12, 15) else listOf(24, 30, 60)
+                            fpsChoices.forEach { fpsOpt ->
+                                SegmentedPill(
+                                    label = "$fpsOpt fps",
+                                    selected = settings.fps == fpsOpt,
+                                    onClick = { onSelectFps(fpsOpt) },
+                                    testTag = "export_fps_$fpsOpt"
+                                )
+                            }
                         }
                     }
                 }
 
-                if (!isGif) {
+                if (!isGif && !isPng && !isArchive) {
                     HorizontalDivider(color = colors.borderSubtle)
 
                     Text(
@@ -512,13 +548,13 @@ fun ExportScreen(
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
-                            text = "Portable Project Archive (.zip)",
+                            text = "Portable CW Archive (.cwarchive)",
                             style = MaterialTheme.typography.titleSmall,
                             color = colors.textPrimary
                         )
                     }
                     Text(
-                        text = "Bundles this project file and all referenced media into one .zip package you can move between devices or back up.",
+                        text = "Bundles this project file and all referenced media into one editable .cwarchive package so anyone can open and edit it.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary
                     )
@@ -529,7 +565,7 @@ fun ExportScreen(
                             .fillMaxWidth()
                             .minimumInteractiveComponentSize()
                             .height(48.dp)
-                            .testTag("export_archive_zip_button")
+                            .testTag("export_archive_cw_button")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.FolderZip,
@@ -537,14 +573,14 @@ fun ExportScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Export Archive (.zip)")
+                        Text("Export CW Archive (.cwarchive)")
                     }
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
             }
 
-            // Bottom Sticky Render Bar matching Graden Screen 4
+            // Bottom Sticky Render Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -557,33 +593,80 @@ fun ExportScreen(
                 val barW = if (settings.resolutionPreset == ResolutionPreset.TIMELINE) uiState.project.width else settings.effectiveWidth
                 val barH = if (settings.resolutionPreset == ResolutionPreset.TIMELINE) uiState.project.height else settings.effectiveHeight
                 Column(modifier = Modifier.weight(1f)) {
-                    if (settings.format == ExportFormat.GIF) {
-                        val longest = maxOf(barW, barH).coerceAtLeast(1)
-                        val scale = (640f / longest).coerceAtMost(1f)
-                        val gw = ((barW * scale).toInt().coerceAtLeast(32) and 1.inv())
-                        val gh = ((barH * scale).toInt().coerceAtLeast(32) and 1.inv())
-                        Text(
-                            text = "GIF · ${gw}×${gh} · ${settings.fps} fps",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = colors.textPrimary
-                        )
-                        Text(
-                            text = "Looping animation · No audio",
-                            style = TimecodeSmallStyle,
-                            color = colors.textSecondary
-                        )
-                    } else {
-                        Text(
-                            text = "${settings.codec.label} · ${barW}×${barH} · ${settings.fps} fps",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = colors.textPrimary
-                        )
-                        Text(
-                            text = "${settings.bitrateMbps} Mbps · ≈ ${formatBytesHuman(estBytes)} · ${if (settings.normalizeAudio) settings.masterPlatformTarget.displayName else "Raw Audio"}",
-                            style = TimecodeSmallStyle,
-                            color = colors.textSecondary
-                        )
+                    when (settings.format) {
+                        ExportFormat.GIF -> {
+                            val longest = maxOf(barW, barH).coerceAtLeast(1)
+                            val scale = (640f / longest).coerceAtMost(1f)
+                            val gw = ((barW * scale).toInt().coerceAtLeast(32) and 1.inv())
+                            val gh = ((barH * scale).toInt().coerceAtLeast(32) and 1.inv())
+                            Text(
+                                text = "GIF · ${gw}×${gh} · ${settings.fps} fps",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "Looping animation · No audio",
+                                style = TimecodeSmallStyle,
+                                color = colors.textSecondary
+                            )
+                        }
+                        ExportFormat.M4A, ExportFormat.WAV -> {
+                            Text(
+                                text = "${settings.format.label} Audio · ${formatTimecode(uiState.project.totalDurationMs, uiState.project.fps)}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = if (settings.format == ExportFormat.WAV) "Lossless 16-bit PCM stereo"
+                                else "AAC mix · ${if (settings.normalizeAudio) settings.masterPlatformTarget.displayName else "Raw Audio"}",
+                                style = TimecodeSmallStyle,
+                                color = colors.textSecondary
+                            )
+                        }
+                        ExportFormat.PNG -> {
+                            Text(
+                                text = "PNG Frame · ${barW}×${barH}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "Playhead ${formatTimecode(uiState.playheadMs, uiState.project.fps)}",
+                                style = TimecodeSmallStyle,
+                                color = colors.textSecondary
+                            )
+                        }
+                        ExportFormat.CW_ARCHIVE -> {
+                            Text(
+                                text = "CW Archive (.cwarchive)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "${uiState.project.assets.size} media files + editable timeline",
+                                style = TimecodeSmallStyle,
+                                color = colors.textSecondary
+                            )
+                        }
+                        else -> {
+                            Text(
+                                text = "${settings.codec.label} · ${barW}×${barH} · ${settings.fps} fps",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "${settings.bitrateMbps} Mbps · ≈ ${formatBytesHuman(estBytes)} · ${if (settings.normalizeAudio) settings.masterPlatformTarget.displayName else "Raw Audio"}",
+                                style = TimecodeSmallStyle,
+                                color = colors.textSecondary
+                            )
+                        }
                     }
+                }
+
+                val actionLabel = when (settings.format) {
+                    ExportFormat.CW_ARCHIVE -> "Export Archive"
+                    ExportFormat.PNG -> "Save Frame"
+                    ExportFormat.M4A, ExportFormat.WAV -> "Export Audio"
+                    else -> "Render"
                 }
 
                 Button(
@@ -599,7 +682,7 @@ fun ExportScreen(
                         .testTag("export_render_button")
                 ) {
                     Text(
-                        text = "Render",
+                        text = actionLabel,
                         style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.padding(horizontal = 12.dp)
                     )
@@ -614,7 +697,7 @@ fun ExportScreen(
             AlertDialog(
                 onDismissRequest = {},
                 containerColor = colors.panel,
-                title = { Text("Rendering Video", color = colors.textPrimary) },
+                title = { Text("Exporting ${settings.format.label}", color = colors.textPrimary) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(status.stageLabel, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)

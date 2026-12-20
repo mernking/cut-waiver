@@ -28,6 +28,7 @@ import java.util.zip.ZipOutputStream
  * `project.cweaver` alongside referenced media under `assets/`.
  */
 object ProjectArchiveManager {
+    const val ARCHIVE_EXTENSION = "cwarchive"
     const val ARCHIVE_MANIFEST_NAME = "project.cweaver"
     const val ARCHIVE_ASSETS_DIR = "assets/"
     private const val MAX_ENTRY_COUNT = 2000
@@ -35,13 +36,15 @@ object ProjectArchiveManager {
     private const val COPY_BUFFER_SIZE = 16 * 1024
 
     /**
-     * Checks whether a URI looks like a `.zip` archive by extension, MIME type, or magic bytes.
+     * Checks whether a URI looks like a `.cwarchive` or `.zip` archive by extension, MIME type, or magic bytes.
      */
     fun isZipArchiveUri(context: Context, uri: Uri): Boolean {
         val name = MediaPipeline.queryDisplayName(context, uri)
             ?: uri.lastPathSegment
             ?: ""
-        if (name.endsWith(".zip", ignoreCase = true)) return true
+        if (name.endsWith(".$ARCHIVE_EXTENSION", ignoreCase = true) ||
+            name.endsWith(".zip", ignoreCase = true)
+        ) return true
         val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
         if (mime.equals("application/zip", ignoreCase = true) ||
             mime.equals("application/x-zip-compressed", ignoreCase = true)
@@ -248,7 +251,7 @@ object ProjectArchiveManager {
     }
 
     /**
-     * Exports [project] and its referenced media to a portable `.zip` file on disk and publishes
+     * Exports [project] and its referenced media to a portable `.cwarchive` file on disk and publishes
      * a copy to Downloads/Cweaver (and custom SAF exports tree when configured).
      */
     suspend fun exportArchive(
@@ -260,7 +263,7 @@ object ProjectArchiveManager {
             .ifBlank { "cweaver_project" }
         val exportDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "CweaverArchives")
             .apply { mkdirs() }
-        val archiveFile = File(exportDir, "${safeName}_archive.zip")
+        val archiveFile = File(exportDir, "$safeName.$ARCHIVE_EXTENSION")
 
         val counts = FileOutputStream(archiveFile).use { fos ->
             exportArchiveToStream(

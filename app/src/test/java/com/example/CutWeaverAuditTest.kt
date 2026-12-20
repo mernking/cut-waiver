@@ -247,4 +247,74 @@ class CutWeaverAuditTest {
             tempRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun `saveProject updates same project in place cleans up duplicates and separates distinct projects`() {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val dir = File(ctx.filesDir, "graden_projects").apply { deleteRecursively(); mkdirs() }
+        try {
+            val projV1 = GradenProject(id = "proj_same_1", name = "Project 1", updatedAtMs = 100L)
+            val file1 = com.example.engine.MediaPipeline.saveProject(ctx, projV1)
+            assertEquals("cweaver_Project_1.cweaver", file1.name)
+
+            // Simulate a legacy `(1)` duplicate file on disk for the same project ID
+            File(dir, "cweaver_Project_1 (1).cweaver").writeText(
+                com.example.engine.MediaPipeline.serializeProjectJson(projV1.copy(updatedAtMs = 50L))
+            )
+
+            // Re-saving the same project ID must update the canonical file and remove duplicates
+            val projV2 = projV1.copy(fps = 60, updatedAtMs = 200L)
+            val file2 = com.example.engine.MediaPipeline.saveProject(ctx, projV2)
+            assertEquals(file1.absolutePath, file2.absolutePath)
+            val remainingAfterResave = dir.listFiles { f -> f.extension == "cweaver" }.orEmpty()
+            assertEquals(1, remainingAfterResave.size)
+            assertEquals(60, com.example.engine.MediaPipeline.loadAllProjects(ctx).single { it.id == "proj_same_1" }.fps)
+
+            // A DIFFERENT project with the exact same name must NOT overwrite Project 1
+            val distinct = GradenProject(id = "abcdef12-3456-7890-abcd-ef1234567890", name = "Project 1", updatedAtMs = 300L)
+            val distinctFile = com.example.engine.MediaPipeline.saveProject(ctx, distinct)
+            assertTrue(distinctFile.absolutePath != file1.absolutePath)
+            assertTrue(distinctFile.name.contains("abcdef"))
+
+            val loaded = com.example.engine.MediaPipeline.loadAllProjects(ctx)
+            assertEquals(2, loaded.size)
+            assertEquals(60, loaded.first { it.id == "proj_same_1" }.fps)
+
+            // Renaming removes old filename for the renamed project only
+            val renamed = projV2.copy(name = "Renamed Hero", updatedAtMs = 400L)
+            val renamedFile = com.example.engine.MediaPipeline.saveProject(ctx, renamed)
+            assertEquals("cweaver_Renamed_Hero.cweaver", renamedFile.name)
+            assertFalse(file1.exists())
+            assertTrue(distinctFile.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `export formats include cw archive audio and png with valid riff wave header`() {
+        assertEquals("cwarchive", com.example.model.ExportFormat.CW_ARCHIVE.extension)
+        assertEquals("cwarchive", ProjectArchiveManager.ARCHIVE_EXTENSION)
+        assertEquals("m4a", com.example.model.ExportFormat.M4A.extension)
+        assertEquals("wav", com.example.model.ExportFormat.WAV.extension)
+        assertEquals("png", com.example.model.ExportFormat.PNG.extension)
+
+        val header = com.example.render.export.ExportEngine.buildWavHeader(
+            pcmDataBytes = 192000L,
+            sampleRate = 48000,
+            channels = 2,
+            bitsPerSample = 16
+        )
+        assertEquals(44, header.size)
+        assertEquals("RIFF", String(header, 0, 4, Charsets.US_ASCII))
+        assertEquals("WAVE", String(header, 8, 4, Charsets.US_ASCII))
+        assertEquals("fmt ", String(header, 12, 4, Charsets.US_ASCII))
+        assertEquals("data", String(header, 36, 4, Charsets.US_ASCII))
+        val bb = java.nio.ByteBuffer.wrap(header).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        assertEquals(36 + 192000, bb.getInt(4))
+        assertEquals(2.toShort(), bb.getShort(22))
+        assertEquals(48000, bb.getInt(24))
+        assertEquals(192000, bb.getInt(28))
+        assertEquals(192000, bb.getInt(40))
+    }
 }

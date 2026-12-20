@@ -426,22 +426,140 @@ object MediaPipeline {
         return queryDisplayName(context, treeUri) ?: "Selected Folder"
     }
 
-    private fun writeTextToTree(
+    private fun safUriMapFile(context: Context): File =
+        File(context.filesDir, "project_saf_uris.json")
+
+    private fun loadSafUriMap(context: Context): MutableMap<String, String> {
+        val file = safUriMapFile(context)
+        if (!file.exists()) return LinkedHashMap()
+        return runCatching {
+            json.decodeFromString<Map<String, String>>(file.readText()).toMutableMap()
+        }.getOrDefault(LinkedHashMap())
+    }
+
+    private fun saveSafUriMap(context: Context, map: Map<String, String>) {
+        runCatching {
+            safUriMapFile(context).writeText(json.encodeToString(map))
+        }
+    }
+
+    private fun upsertTextInTree(
         context: Context,
         treeUriStr: String,
         fileName: String,
         mimeType: String,
-        content: String
+        content: String,
+        projectId: String
     ): Uri? {
         return runCatching {
+            val resolver = context.contentResolver
             val treeUri = Uri.parse(treeUriStr)
             val parentDocId = DocumentsContract.getTreeDocumentId(treeUri)
             val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
-            val docUri = DocumentsContract.createDocument(context.contentResolver, parentUri, mimeType, fileName)
-                ?: return null
-            context.contentResolver.openOutputStream(docUri, "wt")?.use { out ->
+            val safMap = loadSafUriMap(context)
+            val basePrefix = fileName.substringBeforeLast('.')
+
+            // 1. Try previously saved SAF document URI for this exact project ID.
+            val cachedUri = safMap[projectId]?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            if (cachedUri != null) {
+                val overwritten = runCatching {
+                    resolver.openOutputStream(cachedUri, "wt")?.use { out ->
+                        out.write(content.toByteArray(Charsets.UTF_8))
+                    } != null
+                }.getOrDefault(false)
+                if (overwritten) {
+                    val curName = queryDisplayName(context, cachedUri)
+                    if (curName != null && curName != fileName) {
+                        val renamed = runCatching {
+                            DocumentsContract.renameDocument(resolver, cachedUri, fileName)
+                        }.getOrNull()
+                        if (renamed != null) {
+                            safMap[projectId] = renamed.toString()
+                            saveSafUriMap(context, safMap)
+                            return@runCatching renamed
+                        }
+                    }
+                    return@runCatching cachedUri
+                }
+            }
+
+            // 2. Scan existing documents in the tree to update in place and clean up `(1)` duplicates.
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+            val matchingDocs = mutableListOf<Pair<Uri, String>>()
+            val exactNameMatch = mutableListOf<Uri>()
+            val projection = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME
+            )
+            runCatching {
+                resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val docId = cursor.getString(0) ?: continue
+                        val displayName = cursor.getString(1) ?: continue
+                        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                        if (displayName == fileName) {
+                            exactNameMatch.add(docUri)
+                        }
+                        val looksLikeProject = displayName.endsWith(".$PROJECT_EXTENSION", ignoreCase = true) ||
+                            displayName.endsWith(".graden", ignoreCase = true)
+                        if (looksLikeProject) {
+                            val belongsToProject = displayName == fileName ||
+                                displayName.startsWith(basePrefix, ignoreCase = true) ||
+                                displayName.startsWith(projectId, ignoreCase = true)
+                            if (belongsToProject) {
+                                val parsedId = runCatching {
+                                    resolver.openInputStream(docUri)?.bufferedReader()?.use { r ->
+                                        deserializeProjectJson(r.readText())?.id
+                                    }
+                                }.getOrNull()
+                                if (parsedId == projectId) {
+                                    matchingDocs.add(docUri to displayName)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val existingTarget = matchingDocs.firstOrNull { it.second == fileName }?.first
+                ?: matchingDocs.firstOrNull()?.first
+                ?: exactNameMatch.firstOrNull()
+
+            if (existingTarget != null) {
+                val ok = runCatching {
+                    resolver.openOutputStream(existingTarget, "wt")?.use { out ->
+                        out.write(content.toByteArray(Charsets.UTF_8))
+                    } != null
+                }.getOrDefault(false)
+                if (ok) {
+                    var finalUri = existingTarget
+                    val curName = queryDisplayName(context, existingTarget)
+                    if (curName != null && curName != fileName) {
+                        val renamed = runCatching {
+                            DocumentsContract.renameDocument(resolver, existingTarget, fileName)
+                        }.getOrNull()
+                        if (renamed != null) finalUri = renamed
+                    }
+                    // Delete any stale duplicate files belonging to this exact same project ID.
+                    matchingDocs.forEach { (dupUri, _) ->
+                        if (dupUri != existingTarget && dupUri != finalUri) {
+                            runCatching { DocumentsContract.deleteDocument(resolver, dupUri) }
+                        }
+                    }
+                    safMap[projectId] = finalUri.toString()
+                    saveSafUriMap(context, safMap)
+                    return@runCatching finalUri
+                }
+            }
+
+            // 3. No existing document found for this project yet — create it once and remember its URI.
+            val docUri = DocumentsContract.createDocument(resolver, parentUri, mimeType, fileName)
+                ?: return@runCatching null
+            resolver.openOutputStream(docUri, "wt")?.use { out ->
                 out.write(content.toByteArray(Charsets.UTF_8))
             }
+            safMap[projectId] = docUri.toString()
+            saveSafUriMap(context, safMap)
             docUri
         }.getOrNull()
     }
@@ -467,27 +585,71 @@ object MediaPipeline {
     }
 
     /** Filesystem-safe project filename: the project name under the app brand "cweaver". */
-    private fun projectFileName(project: GradenProject): String {
+    internal fun projectFileName(project: GradenProject): String {
         val safe = project.name.trim().replace(Regex("[^A-Za-z0-9_-]"), "_").trim('_')
         val base = if (safe.isBlank()) "cweaver_project" else "cweaver_$safe"
         return "$base.$PROJECT_EXTENSION"
     }
 
+    /**
+     * Resolves a stable, collision-free file in [dir] for [project]:
+     * - Always returns the same file when re-saving the same `project.id`.
+     * - Appends a short deterministic ID suffix only if a *different* project already owns the base name.
+     */
+    internal fun resolveProjectFile(dir: File, project: GradenProject): File {
+        val baseName = projectFileName(project)
+        val candidate = File(dir, baseName)
+        if (!candidate.exists()) return candidate
+        val existingId = runCatching { deserializeProjectJson(candidate.readText())?.id }.getOrNull()
+        if (existingId == null || existingId == project.id) return candidate
+        val stem = baseName.substringBeforeLast('.')
+        val shortId = project.id.replace("-", "").take(6).ifBlank { "id" }
+        return File(dir, "${stem}_$shortId.$PROJECT_EXTENSION")
+    }
+
     fun saveProject(context: Context, project: GradenProject): File {
         val serialized = serializeProjectJson(project)
         val dir = projectsDir(context)
-        // Primary file is named after the project under the app brand: cweaver_<name>.cweaver
-        val file = File(dir, projectFileName(project))
-        file.writeText(serialized)
-        // Remove any legacy id-named file for this project so there is exactly one.
-        File(dir, "${project.id}.$PROJECT_EXTENSION").delete()
-        File(dir, "${project.id}.graden").delete()
+        val targetFile = resolveProjectFile(dir, project)
+        val tempFile = File(dir, ".${targetFile.name}.tmp")
+        val written = runCatching {
+            tempFile.writeText(serialized)
+            if (targetFile.exists()) targetFile.delete()
+            if (!tempFile.renameTo(targetFile)) {
+                targetFile.writeText(serialized)
+                tempFile.delete()
+            }
+            true
+        }.getOrDefault(false)
+        if (!written) {
+            runCatching { tempFile.delete() }
+            targetFile.writeText(serialized)
+        }
+        // Remove any other stale files for this exact project ID (legacy id-named, old renamed, or `(1)` copies).
+        dir.listFiles { f -> f.extension == PROJECT_EXTENSION || f.extension == "graden" }
+            ?.forEach { existing ->
+                if (existing.absolutePath == targetFile.absolutePath) return@forEach
+                val parsedId = runCatching { deserializeProjectJson(existing.readText())?.id }.getOrNull()
+                if (parsedId == project.id ||
+                    existing.name == "${project.id}.$PROJECT_EXTENSION" ||
+                    existing.name == "${project.id}.graden"
+                ) {
+                    existing.delete()
+                }
+            }
         val settings = loadSettings(context)
         val customTree = settings.customProjectsTreeUri
         if (!customTree.isNullOrBlank()) {
-            writeTextToTree(context, customTree, projectFileName(project), "application/json", serialized)
+            upsertTextInTree(
+                context = context,
+                treeUriStr = customTree,
+                fileName = targetFile.name,
+                mimeType = "application/json",
+                content = serialized,
+                projectId = project.id
+            )
         }
-        return file
+        return targetFile
     }
 
     fun loadAllProjects(context: Context): List<GradenProject> {
@@ -499,7 +661,8 @@ object MediaPipeline {
         for (file in files) {
             val raw = runCatching { file.readText() }.getOrNull() ?: continue
             val parsed = deserializeProjectJson(raw) ?: continue
-            if (!dedup.containsKey(parsed.id)) {
+            val existing = dedup[parsed.id]
+            if (existing == null || parsed.updatedAtMs > existing.updatedAtMs) {
                 dedup[parsed.id] = parsed
             }
         }
@@ -525,12 +688,18 @@ object MediaPipeline {
         // Legacy id-named file (if any).
         File(dir, "$projectId.$PROJECT_EXTENSION").delete()
         File(dir, "$projectId.graden").delete()
-        // Name-based files: find the project with this id and delete its cweaver_<name>.cweaver.
+        // Name-based files: find the project with this id and delete all matching files.
         dir.listFiles { f -> f.extension == PROJECT_EXTENSION || f.extension == "graden" }
             ?.forEach { f ->
-                val parsed = deserializeProjectJson(f.readText()) ?: return@forEach
+                val parsed = runCatching { deserializeProjectJson(f.readText()) }.getOrNull() ?: return@forEach
                 if (parsed.id == projectId) f.delete()
             }
+        val safMap = loadSafUriMap(context)
+        val cached = safMap.remove(projectId)
+        if (cached != null) {
+            runCatching { DocumentsContract.deleteDocument(context.contentResolver, Uri.parse(cached)) }
+            saveSafUriMap(context, safMap)
+        }
     }
 
     fun detectHardwareEncoderName(isHevc: Boolean): Pair<Boolean, String> {
@@ -2830,28 +2999,51 @@ object MediaPipeline {
         }
     }
 
+    private fun mimeTypeForExport(file: File): String = when (file.extension.lowercase()) {
+        "mp4" -> "video/mp4"
+        "gif" -> "image/gif"
+        "png" -> "image/png"
+        "jpg", "jpeg" -> "image/jpeg"
+        "m4a" -> "audio/mp4"
+        "wav" -> "audio/wav"
+        "cwarchive", "zip" -> "application/zip"
+        else -> "application/octet-stream"
+    }
+
     private fun publishToMediaStore(context: Context, file: File) {
         if (!file.exists() || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val ext = file.extension.lowercase()
+        val mime = mimeTypeForExport(file)
         runCatching {
-            val values = ContentValues().apply {
-                put(MediaStore.Video.Media.DISPLAY_NAME, file.name)
-                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/Cweaver")
-                put(MediaStore.Video.Media.IS_PENDING, 1)
+            val (collection, relPath) = when (ext) {
+                "gif", "png", "jpg", "jpeg" ->
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI to "${Environment.DIRECTORY_PICTURES}/Cweaver"
+                "m4a", "wav" ->
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI to "${Environment.DIRECTORY_MUSIC}/Cweaver"
+                "cwarchive", "zip" ->
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI to "${Environment.DIRECTORY_DOWNLOADS}/Cweaver"
+                else ->
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI to "${Environment.DIRECTORY_MOVIES}/Cweaver"
             }
-            val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = context.contentResolver.insert(collection, values) ?: return
             context.contentResolver.openOutputStream(uri)?.use { out ->
                 file.inputStream().use { it.copyTo(out) }
             }
             values.clear()
-            values.put(MediaStore.Video.Media.IS_PENDING, 0)
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
             context.contentResolver.update(uri, values, null, null)
         }
     }
 
     /**
      * Publishes a finished export and returns the path the UI should show: the SAF copy when the
-     * user set a custom export folder, the app's movie file otherwise.
+     * user set a custom export folder, the app's output file otherwise.
      */
     fun publishExport(
         context: Context,
@@ -2861,7 +3053,7 @@ object MediaPipeline {
         publishToMediaStore(context, file)
         val tree = appSettings.customExportsTreeUri
         if (!tree.isNullOrBlank()) {
-            val copied = copyFileToTree(context, tree, file, "video/mp4")
+            val copied = copyFileToTree(context, tree, file, mimeTypeForExport(file))
             if (copied != null) {
                 return "${appSettings.customExportsPathLabel}/${file.name}"
             }

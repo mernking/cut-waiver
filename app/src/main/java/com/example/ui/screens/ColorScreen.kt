@@ -599,42 +599,37 @@ fun ColorScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .verticalScroll(rememberScrollState()),
+                                    .verticalScroll(rememberScrollState())
+                                    .testTag("color_primaries_list"),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    PrimaryAdjustmentCard("Temp", grade.temp, -500f, 500f, 0f, 0, { v ->
-                                        activeClip?.let { onUpdateGrade(it.id, grade.copy(temp = v), false) }
-                                    }, Modifier.weight(1f))
-                                    PrimaryAdjustmentCard("Tint", grade.tint, -100f, 100f, 0f, 1, { v ->
-                                        activeClip?.let { onUpdateGrade(it.id, grade.copy(tint = v), false) }
-                                    }, Modifier.weight(1f))
-                                    PrimaryAdjustmentCard("Contrast", grade.contrast, 0.2f, 2.0f, 1.0f, 3, { v ->
-                                        activeClip?.let { onUpdateGrade(it.id, grade.copy(contrast = v), false) }
-                                    }, Modifier.weight(1f))
-                                }
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    PrimaryAdjustmentCard("Pivot", grade.pivot, 0.05f, 0.95f, 0.435f, 3, { v ->
-                                        activeClip?.let { onUpdateGrade(it.id, grade.copy(pivot = v), false) }
-                                    }, Modifier.weight(1f))
-                                    PrimaryAdjustmentCard("Mid/Detail", grade.midDetail, -100f, 100f, 0f, 1, { v ->
-                                        activeClip?.let { onUpdateGrade(it.id, grade.copy(midDetail = v), false) }
-                                    }, Modifier.weight(1f))
-                                    PrimaryAdjustmentCard("Color Boost", grade.colorBoost, -100f, 100f, 0f, 1, { v ->
-                                        activeClip?.let { onUpdateGrade(it.id, grade.copy(colorBoost = v), false) }
-                                    }, Modifier.weight(1f))
-                                }
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    PrimaryAdjustmentCard("Shadows", grade.shadows, -100f, 100f, 0f, 1, { v ->
-                                        activeClip?.let { onUpdateGrade(it.id, grade.copy(shadows = v), false) }
-                                    }, Modifier.weight(1f))
-                                    PrimaryAdjustmentCard("Highlights", grade.highlights, -100f, 100f, 0f, 1, { v ->
-                                        activeClip?.let { onUpdateGrade(it.id, grade.copy(highlights = v), false) }
-                                    }, Modifier.weight(1f))
-                                    PrimaryAdjustmentCard("Saturation", grade.saturation, 0f, 100f, 50f, 1, { v ->
-                                        activeClip?.let { onUpdateGrade(it.id, grade.copy(saturation = v), false) }
-                                    }, Modifier.weight(1f))
-                                }
+                                PrimaryAdjustmentCard("Temp", grade.temp, -500f, 500f, 0f, 0, { v ->
+                                    activeClip?.let { onUpdateGrade(it.id, grade.copy(temp = v), false) }
+                                }, Modifier.fillMaxWidth())
+                                PrimaryAdjustmentCard("Tint", grade.tint, -100f, 100f, 0f, 1, { v ->
+                                    activeClip?.let { onUpdateGrade(it.id, grade.copy(tint = v), false) }
+                                }, Modifier.fillMaxWidth())
+                                PrimaryAdjustmentCard("Contrast", grade.contrast, 0.2f, 2.0f, 1.0f, 3, { v ->
+                                    activeClip?.let { onUpdateGrade(it.id, grade.copy(contrast = v), false) }
+                                }, Modifier.fillMaxWidth())
+                                PrimaryAdjustmentCard("Pivot", grade.pivot, 0.05f, 0.95f, 0.435f, 3, { v ->
+                                    activeClip?.let { onUpdateGrade(it.id, grade.copy(pivot = v), false) }
+                                }, Modifier.fillMaxWidth())
+                                PrimaryAdjustmentCard("Mid/Detail", grade.midDetail, -100f, 100f, 0f, 1, { v ->
+                                    activeClip?.let { onUpdateGrade(it.id, grade.copy(midDetail = v), false) }
+                                }, Modifier.fillMaxWidth())
+                                PrimaryAdjustmentCard("Color Boost", grade.colorBoost, -100f, 100f, 0f, 1, { v ->
+                                    activeClip?.let { onUpdateGrade(it.id, grade.copy(colorBoost = v), false) }
+                                }, Modifier.fillMaxWidth())
+                                PrimaryAdjustmentCard("Shadows", grade.shadows, -100f, 100f, 0f, 1, { v ->
+                                    activeClip?.let { onUpdateGrade(it.id, grade.copy(shadows = v), false) }
+                                }, Modifier.fillMaxWidth())
+                                PrimaryAdjustmentCard("Highlights", grade.highlights, -100f, 100f, 0f, 1, { v ->
+                                    activeClip?.let { onUpdateGrade(it.id, grade.copy(highlights = v), false) }
+                                }, Modifier.fillMaxWidth())
+                                PrimaryAdjustmentCard("Saturation", grade.saturation, 0f, 100f, 50f, 1, { v ->
+                                    activeClip?.let { onUpdateGrade(it.id, grade.copy(saturation = v), false) }
+                                }, Modifier.fillMaxWidth())
                             }
                         }
                     }

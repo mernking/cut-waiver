@@ -305,69 +305,127 @@ fun PrimaryAdjustmentCard(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalGradenColors.current
-    var cardWidth by remember { mutableStateOf(1f) }
-    val normalized = ((value - minValue) / (maxValue - minValue)).coerceIn(0f, 1f)
+    var trackWidth by remember { mutableStateOf(1f) }
+    val span = (maxValue - minValue).coerceAtLeast(1e-4f)
+    val normalized = ((value - minValue) / span).coerceIn(0f, 1f)
+    val defaultNorm = ((defaultValue - minValue) / span).coerceIn(0f, 1f)
+    val isModified = kotlin.math.abs(value - defaultValue) > span * 0.002f
+    val valueText = if (decimals == 0) String.format(Locale.US, "%.0f", value)
+    else String.format(Locale.US, "%.${decimals}f", value)
 
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
             .background(colors.card)
-            .border(0.6.dp, colors.borderSubtle, RoundedCornerShape(10.dp))
-            .onSizeChanged { cardWidth = it.width.toFloat().coerceAtLeast(1f) }
-            .pointerInput(label) {
-                detectDragGestures { change, _ ->
-                    change.consume()
-                    val frac = (change.position.x / cardWidth).coerceIn(0f, 1f)
-                    onValueChange(minValue + frac * (maxValue - minValue))
-                }
-            }
-            .pointerInput(label) {
+            .border(
+                width = if (isModified) 0.9.dp else 0.6.dp,
+                color = if (isModified) colors.accent.copy(alpha = 0.55f) else colors.borderSubtle,
+                shape = RoundedCornerShape(12.dp)
+            )
+            .pointerInput(label, minValue, maxValue, defaultValue) {
                 detectTapGestures(
                     onDoubleTap = { onValueChange(defaultValue) }
                 )
             }
-            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
             .testTag("primary_card_${label.lowercase().replace("/", "_")}")
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = colors.textSecondary,
-            maxLines = 1
-        )
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(
-            text = if (decimals == 0) String.format(Locale.US, "%.0f", value)
-            else String.format(Locale.US, "%.${decimals}f", value),
-            style = PrimaryReadoutStyle,
-            color = colors.textPrimary
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (isModified) colors.textPrimary else colors.textSecondary,
+                maxLines = 1
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = valueText,
+                    style = PrimaryReadoutStyle,
+                    color = if (isModified) colors.accent else colors.textPrimary
+                )
+                if (isModified) {
+                    IconButton(
+                        onClick = { onValueChange(defaultValue) },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("primary_reset_${label.lowercase().replace("/", "_")}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Reset $label",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
         Spacer(modifier = Modifier.height(6.dp))
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(8.dp)
+                .height(28.dp)
+                .onSizeChanged { trackWidth = it.width.toFloat().coerceAtLeast(1f) }
+                .pointerInput(label, minValue, maxValue) {
+                    detectTapGestures(
+                        onTap = { offset ->
+                            val frac = (offset.x / trackWidth).coerceIn(0f, 1f)
+                            onValueChange(minValue + frac * span)
+                        },
+                        onDoubleTap = { onValueChange(defaultValue) }
+                    )
+                }
+                .pointerInput(label, minValue, maxValue) {
+                    detectDragGestures { change, _ ->
+                        change.consume()
+                        val frac = (change.position.x / trackWidth).coerceIn(0f, 1f)
+                        onValueChange(minValue + frac * span)
+                    }
+                }
         ) {
             val cy = size.height / 2f
+            val trackStroke = 4.dp.toPx()
             drawLine(
                 color = colors.border,
                 start = Offset(0f, cy),
                 end = Offset(size.width, cy),
-                strokeWidth = 2.dp.toPx()
+                strokeWidth = trackStroke,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round
             )
-            val defaultNorm = ((defaultValue - minValue) / (maxValue - minValue)).coerceIn(0f, 1f)
+            // Subtle default/zero marker tick
+            val defX = defaultNorm * size.width
+            drawLine(
+                color = colors.textMuted,
+                start = Offset(defX, cy - 6.dp.toPx()),
+                end = Offset(defX, cy + 6.dp.toPx()),
+                strokeWidth = 1.5.dp.toPx()
+            )
             val startX = minOf(defaultNorm, normalized) * size.width
             val endX = maxOf(defaultNorm, normalized) * size.width
             drawLine(
                 color = colors.accent,
                 start = Offset(startX, cy),
                 end = Offset(endX, cy),
-                strokeWidth = 2.5.dp.toPx()
+                strokeWidth = trackStroke,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round
             )
             val thumbX = normalized * size.width
             drawCircle(
+                color = colors.canvas,
+                radius = 9.dp.toPx(),
+                center = Offset(thumbX, cy)
+            )
+            drawCircle(
                 color = colors.accent,
-                radius = 3.5.dp.toPx(),
+                radius = 7.dp.toPx(),
                 center = Offset(thumbX, cy)
             )
         }
