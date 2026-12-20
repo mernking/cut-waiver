@@ -53,7 +53,7 @@ class StartupSmokeTest {
     fun `home screen handles corrupt project files and mixed aspect cards`() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val projDir = File(ctx.filesDir, "graden_projects").apply { mkdirs() }
-        val corruptFile = File(projDir, "corrupt_startup.cwaiver")
+        val corruptFile = File(projDir, "corrupt_startup.cweaver")
         val thumbFile = File(ctx.cacheDir, "startup_thumb.png")
         try {
             corruptFile.writeText("{not-valid-json!!!")

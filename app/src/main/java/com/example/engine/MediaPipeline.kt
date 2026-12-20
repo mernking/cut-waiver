@@ -108,6 +108,8 @@ object MediaPipeline {
         prettyPrint = true
         ignoreUnknownKeys = true
         encodeDefaults = true
+        isLenient = true
+        coerceInputValues = true
     }
 
     /**
@@ -494,7 +496,8 @@ object MediaPipeline {
             ?: return emptyList()
         val dedup = LinkedHashMap<String, GradenProject>()
         for (file in files) {
-            val parsed = deserializeProjectJson(file.readText()) ?: continue
+            val raw = runCatching { file.readText() }.getOrNull() ?: continue
+            val parsed = deserializeProjectJson(raw) ?: continue
             if (!dedup.containsKey(parsed.id)) {
                 dedup[parsed.id] = parsed
             }
@@ -1686,7 +1689,9 @@ object MediaPipeline {
             generateStarterAmbientWav(starterAudioFile, durationMs = 5000L)
         }
         val starterAudioUri = Uri.fromFile(starterAudioFile).toString()
-        val starterWavePeaks = AudioWaveformExtractor.extractPeaks(starterAudioUri, 5000L)
+        val starterWavePeaks = runCatching {
+            AudioWaveformExtractor.extractPeaks(starterAudioUri, 5000L)
+        }.getOrDefault(emptyList())
         runCatching { starterMarker.writeText("1") }
         saveSettings(context, settings.copy(hasInitializedStarter = true))
 
@@ -1804,11 +1809,11 @@ object MediaPipeline {
         )
 
         val updatedClips = project.clips.map { clip ->
-            val thumbs = extractClipFilmstrip(context, clip, 4)
+            val thumbs = runCatching { extractClipFilmstrip(context, clip, 4) }.getOrDefault(emptyList())
             clip.copy(thumbnailPaths = thumbs.ifEmpty { clip.thumbnailPaths })
         }
         val finalized = project.copy(clips = updatedClips)
-        saveProject(context, finalized)
+        runCatching { saveProject(context, finalized) }
         finalized
     }
 

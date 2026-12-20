@@ -116,12 +116,14 @@ class ProxyBuilder(
         // Proxies made with earlier settings carry another revision in their name; they are no
         // longer used, so reclaim the space. Keep `.failed` sentinels for the current revision
         // so failed assets are not retried on every app launch.
-        dir.listFiles()?.forEach { f ->
-            val keep = "_r${ProxyStore.REVISION}_s" in f.name ||
-                "_e${ProxyStore.PLAY_REVISION}_p" in f.name ||
-                "_seek." in f.name ||
-                f.name.endsWith(".tmp")
-            if (!keep) f.delete()
+        runCatching {
+            dir.listFiles()?.forEach { f ->
+                val keep = "_r${ProxyStore.REVISION}_s" in f.name ||
+                    "_e${ProxyStore.PLAY_REVISION}_p" in f.name ||
+                    "_seek." in f.name ||
+                    f.name.endsWith(".tmp")
+                if (!keep) f.delete()
+            }
         }
     }
 

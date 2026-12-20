@@ -149,16 +149,22 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
         val h = Handler(t.looper)
         handler = h
         h.post {
+            var egl: EglCore? = null
+            var window: android.opengl.EGLSurface? = null
             runCatching {
-                val egl = EglCore()
-                val window = egl.createWindowSurface(inputSurface)
-                egl.makeCurrent(window)
-                val r = LaneRenderer(egl, window, safeW, safeH)
+                val core = EglCore()
+                egl = core
+                val win = core.createWindowSurface(inputSurface)
+                window = win
+                core.makeCurrent(win)
+                val r = LaneRenderer(core, win, safeW, safeH)
                 renderer = r
                 videoSurface = r.playerSurface
                 onSurfaceReady?.invoke(r.playerSurface)
                 if (drawEnabled) r.draw()
             }.onFailure {
+                window?.let { win -> runCatching { egl?.destroySurface(win) } }
+                runCatching { egl?.release() }
                 runCatching { inputSurface.release() }
                 windowInputSurface = null
                 t.quitSafely()

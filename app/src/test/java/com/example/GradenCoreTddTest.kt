@@ -1077,7 +1077,7 @@ class GradenCoreTddTest {
         val settings = com.example.model.AppSettings()
         assertTrue(settings.autoSaveEnabled)
         assertEquals(5, settings.autoSaveIntervalSec)
-        assertEquals("cwaiver", com.example.engine.MediaPipeline.PROJECT_EXTENSION)
+        assertEquals("cweaver", com.example.engine.MediaPipeline.PROJECT_EXTENSION)
         assertTrue(com.example.engine.OnnxSpeechAndMaskEngine.WHISPER_ENCODER_URLS.all { it.startsWith("https://") })
         assertTrue(com.example.engine.OnnxSpeechAndMaskEngine.WHISPER_DECODER_URLS.all { it.startsWith("https://") })
         assertTrue(com.example.engine.OnnxSpeechAndMaskEngine.U2NETP_URLS.none { it.contains("danielgatis/rembg") })
