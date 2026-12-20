@@ -212,6 +212,8 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
 
     private val undoStack = ArrayDeque<GradenProject>()
     private val redoStack = ArrayDeque<GradenProject>()
+    private var lastUndoCoalesceKey: String? = null
+    private var lastUndoCoalesceTimeMs: Long = 0L
     private val audioEngine = AudioPlaybackEngine()
     private val layerEngine = LayerPlaybackEngine(application)
     val laneActiveByTrack: Map<String, Int> get() = layerEngine.activeByTrack
@@ -405,7 +407,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                 val latest = _uiState.value
                 if (latest.appSettings.autoSaveEnabled &&
                     latest.hasUnsavedChanges &&
-                    latest.savedProjects.any { it.id == latest.project.id }
+                    (latest.project.clips.isNotEmpty() || latest.savedProjects.any { it.id == latest.project.id })
                 ) {
                     withContext(Dispatchers.IO) {
                         MediaPipeline.saveProject(appContext, latest.project)
@@ -471,6 +473,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         recordUndo: Boolean = true,
         fastMode: Boolean = false,
         pruneEmpty: Boolean = true,
+        coalesceKey: String? = null,
         mutate: (GradenProject) -> GradenProject
     ) {
         val current = _uiState.value.project
@@ -482,10 +485,25 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         }
         val next = mutated.copy(tracks = prunedTracks, updatedAtMs = System.currentTimeMillis())
         if (next == current) return
-        if (recordUndo) {
+        val nowMs = System.currentTimeMillis()
+        val shouldPushUndo = when {
+            recordUndo -> true
+            coalesceKey != null -> {
+                coalesceKey != lastUndoCoalesceKey || (nowMs - lastUndoCoalesceTimeMs) > 800L
+            }
+            else -> false
+        }
+        if (shouldPushUndo) {
             undoStack.addLast(current)
             if (undoStack.size > 40) undoStack.removeFirst()
             redoStack.clear()
+        }
+        if (coalesceKey != null) {
+            lastUndoCoalesceKey = coalesceKey
+            lastUndoCoalesceTimeMs = nowMs
+        } else if (recordUndo) {
+            lastUndoCoalesceKey = null
+            lastUndoCoalesceTimeMs = 0L
         }
         _uiState.update { state ->
             val validIds = state.selectedClipIds.filter { id -> next.clips.any { it.id == id } }.toSet()
@@ -507,6 +525,8 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
 
     fun undo() {
         if (undoStack.isEmpty()) return
+        lastUndoCoalesceKey = null
+        lastUndoCoalesceTimeMs = 0L
         val current = _uiState.value.project
         val previous = undoStack.removeLast()
         redoStack.addLast(current)
@@ -525,6 +545,8 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
 
     fun redo() {
         if (redoStack.isEmpty()) return
+        lastUndoCoalesceKey = null
+        lastUndoCoalesceTimeMs = 0L
         val current = _uiState.value.project
         val restored = redoStack.removeLast()
         undoStack.addLast(current)
@@ -997,8 +1019,23 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateAccentColor(accent: AppAccentColor) {
-        val nextSettings = _uiState.value.appSettings.copy(accentColor = accent)
+        val nextSettings = _uiState.value.appSettings.copy(accentColor = accent, customAccentHex = null)
         _uiState.update { it.copy(appSettings = nextSettings, statusToast = "Accent set to ${accent.label}") }
+        MediaPipeline.saveSettings(appContext, nextSettings)
+    }
+
+    fun updateCustomAccentColor(hex: Long?) {
+        val cleanHex = hex?.let { it or 0xFF000000L }
+        val nextSettings = _uiState.value.appSettings.copy(customAccentHex = cleanHex)
+        val label = if (cleanHex != null) String.format("#%06X", (cleanHex.toInt() and 0xFFFFFF)) else nextSettings.accentColor.label
+        _uiState.update { it.copy(appSettings = nextSettings, statusToast = "Accent set to $label") }
+        MediaPipeline.saveSettings(appContext, nextSettings)
+    }
+
+    fun updateCaptionWordsPerClip(words: Int) {
+        val clamped = words.coerceIn(1, 12)
+        val nextSettings = _uiState.value.appSettings.copy(captionWordsPerClip = clamped)
+        _uiState.update { it.copy(appSettings = nextSettings) }
         MediaPipeline.saveSettings(appContext, nextSettings)
     }
 
@@ -2479,8 +2516,21 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun trimClipEdges(clipId: String, deltaStartMs: Long, deltaEndMs: Long) {
-        commitProjectMutation(recordUndo = false, fastMode = true) { proj ->
-            proj.copy(clips = TimelineEngine.trimClipNonOverlapping(proj.clips, clipId, deltaStartMs, deltaEndMs))
+        val st = _uiState.value
+        val (snappedStart, snappedEnd, guide) = TimelineEngine.snapTrimEdges(
+            clips = st.project.clips,
+            clipId = clipId,
+            deltaStartMs = deltaStartMs,
+            deltaEndMs = deltaEndMs,
+            playheadMs = st.playheadMs,
+            snapEnabled = st.isSnapEnabled
+        )
+        if (st.snapGuideMs != guide) {
+            _uiState.update { it.copy(snapGuideMs = guide) }
+        }
+        val edge = if (deltaStartMs != 0L) "start" else "end"
+        commitProjectMutation(recordUndo = false, fastMode = true, coalesceKey = "trim:$clipId:$edge") { proj ->
+            proj.copy(clips = TimelineEngine.trimClipNonOverlapping(proj.clips, clipId, snappedStart, snappedEnd))
         }
         trimRefreshJob?.cancel()
         trimRefreshJob = viewModelScope.launch {
@@ -2560,7 +2610,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         if (ids.isEmpty()) return
         val playhead = state.playheadMs
         val autoKf = state.autoKeyframeEnabled
-        commitProjectMutation(recordUndo = false, fastMode = true, pruneEmpty = false) { proj ->
+        commitProjectMutation(recordUndo = false, fastMode = true, pruneEmpty = false, coalesceKey = "transform:${ids.sorted().joinToString(",")}") { proj ->
             proj.copy(
                 clips = TransformMath.applyGroupTransformDelta(
                     clips = proj.clips,
@@ -2580,7 +2630,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         val st = _uiState.value
         val playhead = st.playheadMs
         val autoKf = st.autoKeyframeEnabled
-        commitProjectMutation(recordUndo = false, fastMode = true, pruneEmpty = false) { proj ->
+        commitProjectMutation(recordUndo = false, fastMode = true, pruneEmpty = false, coalesceKey = "transform:$clipId") { proj ->
             proj.copy(clips = proj.clips.map { clip ->
                 if (clip.id != clipId) clip
                 else if (clip.keyframes.isNotEmpty() || autoKf) {
@@ -2785,7 +2835,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         val st = _uiState.value
         val playhead = st.playheadMs
         val autoKf = st.autoKeyframeEnabled
-        commitProjectMutation(recordUndo = false, fastMode = true, pruneEmpty = false) { proj ->
+        commitProjectMutation(recordUndo = false, fastMode = true, pruneEmpty = false, coalesceKey = "fx_int:$clipId:$effectId") { proj ->
             proj.copy(clips = proj.clips.map { c ->
                 if (c.id != clipId) c
                 else {
@@ -2875,7 +2925,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         val st = _uiState.value
         val playhead = st.playheadMs
         val autoKf = st.autoKeyframeEnabled
-        commitProjectMutation(recordUndo = false, fastMode = true, pruneEmpty = false) { proj ->
+        commitProjectMutation(recordUndo = false, fastMode = true, pruneEmpty = false, coalesceKey = "fx_range:$clipId:$effectId") { proj ->
             proj.copy(clips = proj.clips.map { c ->
                 if (c.id != clipId) c
                 else {
@@ -2901,7 +2951,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateEffectRange(clipId: String, effectId: String, rangeStartMs: Long, rangeEndMs: Long) {
-        commitProjectMutation(recordUndo = false, fastMode = true, pruneEmpty = false) { proj ->
+        commitProjectMutation(recordUndo = false, fastMode = true, pruneEmpty = false, coalesceKey = "vol:$clipId") { proj ->
             proj.copy(clips = proj.clips.map { c ->
                 if (c.id != clipId) c
                 else c.copy(effects = c.effects.map { eff ->
@@ -2960,7 +3010,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     fun updateClipVolume(clipId: String, volume: Float) {
         val clamped = volume.coerceIn(0f, 2f)
         val playhead = _uiState.value.playheadMs
-        commitProjectMutation(recordUndo = false, fastMode = true, pruneEmpty = false) { proj ->
+        commitProjectMutation(recordUndo = false, fastMode = true, pruneEmpty = false, coalesceKey = "pan:$clipId") { proj ->
             proj.copy(clips = proj.clips.map { c ->
                 if (c.id != clipId) c
                 else {
@@ -2978,10 +3028,79 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun updateCaptionWordTiming(
+        clipId: String,
+        wordIndex: Int,
+        newWord: String,
+        newStartMs: Long? = null,
+        newEndMs: Long? = null
+    ) {
+        val cleanedWord = newWord.trim()
+        if (cleanedWord.isEmpty()) return
+        commitProjectMutation(recordUndo = true, fastMode = false, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.map { c ->
+                if (c.id != clipId) c
+                else {
+                    val base = c.wordTimings.ifEmpty {
+                        SrtParserAndFontEngine.computeWordTimings(c.textContent.ifBlank { c.name }, c.durationMs)
+                    }
+                    if (wordIndex !in base.indices) return@map c
+                    val updated = base.mapIndexed { idx, timing ->
+                        if (idx != wordIndex) timing
+                        else {
+                            val s = (newStartMs ?: timing.startMs).coerceIn(0L, (c.durationMs - 40L).coerceAtLeast(0L))
+                            val e = (newEndMs ?: timing.endMs).coerceIn(s + 40L, c.durationMs.coerceAtLeast(s + 40L))
+                            timing.copy(word = cleanedWord, startMs = s, endMs = e)
+                        }
+                    }
+                    val nextText = updated.joinToString(" ") { it.word }
+                    c.copy(
+                        textContent = nextText,
+                        name = nextText.take(28),
+                        wordTimings = updated
+                    )
+                }
+            })
+        }
+    }
+
+    fun regroupCaptionClip(clipId: String, wordsPerClip: Int) {
+        val targetWords = wordsPerClip.coerceIn(1, 12)
+        updateCaptionWordsPerClip(targetWords)
+        var firstNewId: String? = null
+        commitProjectMutation(recordUndo = true, fastMode = false, pruneEmpty = false) { proj ->
+            val src = proj.clips.firstOrNull { it.id == clipId && it.type == MediaType.CAPTION } ?: return@commitProjectMutation proj
+            val split = SrtParserAndFontEngine.splitTranscriptIntoCaptionClips(
+                text = src.textContent.ifBlank { src.name },
+                baseStartMs = src.startTimeMs,
+                segDurationMs = src.durationMs,
+                targetTrackId = src.trackId,
+                wordsPerClip = targetWords,
+                preset = src.textStylePreset,
+                textColorHex = src.textColorHex,
+                bgColorHex = src.textBgColorHex,
+                highlightColorHex = src.textHighlightColorHex,
+                fontName = src.fontName,
+                fontFilePath = src.fontFilePath,
+                textScale = src.textScale,
+                textAlign = src.textAlign,
+                textIsBold = src.textIsBold,
+                textIsItalic = src.textIsItalic
+            )
+            if (split.isEmpty()) return@commitProjectMutation proj
+            firstNewId = split.first().id
+            val nextClips = proj.clips.filterNot { it.id == src.id } + split
+            proj.copy(clips = nextClips)
+        }
+        firstNewId?.let { id ->
+            _uiState.update { it.copy(selectedClipIds = setOf(id), statusToast = "Split caption into $targetWords words/clip") }
+        }
+    }
+
     fun updateClipPan(clipId: String, pan: Float) {
         val clamped = pan.coerceIn(-1f, 1f)
         val playhead = _uiState.value.playheadMs
-        commitProjectMutation(recordUndo = false, fastMode = true, pruneEmpty = false) { proj ->
+        commitProjectMutation(recordUndo = false, fastMode = true, pruneEmpty = false, coalesceKey = "eq:$clipId") { proj ->
             proj.copy(clips = proj.clips.map { c ->
                 if (c.id != clipId) c
                 else {
@@ -3028,7 +3147,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateAudioEq(clipId: String, lowDb: Float, midDb: Float, highDb: Float) {
-        commitProjectMutation(recordUndo = false, fastMode = true, pruneEmpty = false) { proj ->
+        commitProjectMutation(recordUndo = false, fastMode = true, pruneEmpty = false, coalesceKey = "pitch:$clipId") { proj ->
             proj.copy(clips = proj.clips.map { c ->
                 if (c.id == clipId) c.copy(
                     eqLowDb = lowDb.coerceIn(-12f, 12f),
@@ -3151,7 +3270,12 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateColorGrade(clipId: String, grade: ColorGrade, recordUndo: Boolean = false) {
-        commitProjectMutation(recordUndo = recordUndo, fastMode = !recordUndo, pruneEmpty = false) { proj ->
+        commitProjectMutation(
+            recordUndo = recordUndo,
+            fastMode = !recordUndo,
+            pruneEmpty = false,
+            coalesceKey = if (!recordUndo) "grade:$clipId" else null
+        ) { proj ->
             proj.copy(clips = proj.clips.map { c ->
                 if (c.id == clipId) c.copy(colorGrade = grade) else c
             })
@@ -3535,7 +3659,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         val st = _uiState.value
         val playhead = st.playheadMs
         val autoKf = st.autoKeyframeEnabled
-        commitProjectMutation(recordUndo = false, fastMode = false, pruneEmpty = false) { proj ->
+        commitProjectMutation(recordUndo = false, fastMode = false, pruneEmpty = false, coalesceKey = "shape:$clipId") { proj ->
             proj.copy(clips = proj.clips.map { c ->
                 if (c.id != clipId) c
                 else {
@@ -3642,7 +3766,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         val st = _uiState.value
         val playhead = st.playheadMs
         val autoKf = st.autoKeyframeEnabled
-        commitProjectMutation(recordUndo = false, fastMode = false, pruneEmpty = false) { proj ->
+        commitProjectMutation(recordUndo = false, fastMode = false, pruneEmpty = false, coalesceKey = "mask:$clipId:${mask.id}") { proj ->
             proj.copy(clips = proj.clips.map { c ->
                 if (c.id != clipId) c
                 else {
@@ -3742,7 +3866,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         fontName: String? = null,
         fontFilePath: String? = null
     ) {
-        commitProjectMutation(recordUndo = false, fastMode = false, pruneEmpty = false) { proj ->
+        commitProjectMutation(recordUndo = false, fastMode = false, pruneEmpty = false, coalesceKey = "text_style:$clipId") { proj ->
             proj.copy(clips = proj.clips.map { c ->
                 if (c.id != clipId) c
                 else {
@@ -3853,13 +3977,18 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
 
     fun runAutoCaptionsOnTimeline(
         selectedClipIds: Set<String>? = null,
-        modelId: String? = null
+        modelId: String? = null,
+        wordsPerClip: Int? = null
     ) {
         val state = _uiState.value
         val project = state.project
         val chosenModelId = modelId ?: state.appSettings.selectedTranscriptionModelId
+        val chosenWordsPerClip = (wordsPerClip ?: state.appSettings.captionWordsPerClip).coerceIn(1, 12)
         if (modelId != null && modelId != state.appSettings.selectedTranscriptionModelId) {
             selectTranscriptionModel(modelId)
+        }
+        if (wordsPerClip != null && chosenWordsPerClip != state.appSettings.captionWordsPerClip) {
+            updateCaptionWordsPerClip(chosenWordsPerClip)
         }
         val allCandidates = project.clips.filter {
             (it.type == MediaType.AUDIO || it.type == MediaType.VIDEO) && it.uriString.isNotBlank()
@@ -3889,6 +4018,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                 audioClips = audioClips,
                 targetTrackId = targetTrack.id,
                 modelId = chosenModelId,
+                wordsPerClip = chosenWordsPerClip,
                 onProgress = { pct, msg ->
                     _uiState.update { it.copy(aiTaskProgress = pct, aiTaskMessage = msg) }
                 }

@@ -632,6 +632,7 @@ object OnnxSpeechAndMaskEngine {
         audioClips: List<TimelineClip>,
         targetTrackId: String,
         modelId: String = "whisper_tiny_en",
+        wordsPerClip: Int = 4,
         onProgress: (Int, String) -> Unit
     ): TranscriptionResult = withContext(Dispatchers.Default) {
         val status = getStatus(context, modelId)
@@ -732,21 +733,16 @@ object OnnxSpeechAndMaskEngine {
 
                     val timelineStart = clip.startTimeMs + segStartMs
                     val segDur = (segEndMs - segStartMs).coerceAtLeast(450L)
-                    outClips.add(
-                        TimelineClip(
-                            id = UUID.randomUUID().toString(),
-                            assetId = "cap-${outClips.size + 1}",
-                            name = text.take(28),
-                            uriString = "",
-                            type = MediaType.CAPTION,
-                            trackId = targetTrackId,
-                            startTimeMs = timelineStart,
-                            durationMs = segDur,
-                            sourceDurationMs = segDur,
-                            textContent = text,
-                            textColorHex = 0xFFFFFFFF,
-                            textStylePreset = CaptionStylePreset.KARAOKE_POP,
-                            wordTimings = SrtParserAndFontEngine.computeWordTimings(text, segDur)
+                    outClips.addAll(
+                        SrtParserAndFontEngine.splitTranscriptIntoCaptionClips(
+                            text = text,
+                            baseStartMs = timelineStart,
+                            segDurationMs = segDur,
+                            targetTrackId = targetTrackId,
+                            wordsPerClip = wordsPerClip,
+                            preset = CaptionStylePreset.KARAOKE_POP,
+                            assetIdPrefix = "cap",
+                            startingIndex = outClips.size + 1
                         )
                     )
                 }

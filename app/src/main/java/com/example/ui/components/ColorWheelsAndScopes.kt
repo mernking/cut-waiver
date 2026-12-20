@@ -3,6 +3,7 @@ package com.example.ui.components
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -16,9 +17,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -32,22 +37,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.engine.ScopeData
 import com.example.model.ScopeMode
 import com.example.model.WheelGrade
 import com.example.ui.theme.LocalGradenColors
 import com.example.ui.theme.PrimaryReadoutStyle
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -566,3 +577,209 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawScopeTrace(
         }
     }
 }
+
+/**
+ * CapCut-inspired horizontal gradient slider row for Basic & HSL color grading.
+ * Features a label above a thin gradient track with a white vertical rounded pill thumb,
+ * a dark numeric readout box, accessible up/down stepper arrows, and a per-row reset button.
+ */
+@Composable
+fun CapCutGradientSliderRow(
+    label: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    defaultValue: Float,
+    step: Float = 1f,
+    decimals: Int = 0,
+    trackBrush: Brush,
+    enabled: Boolean = true,
+    onValueChange: (Float) -> Unit,
+    onReset: () -> Unit = { onValueChange(defaultValue) },
+    displayValueFormatter: ((Float) -> String)? = null,
+    modifier: Modifier = Modifier,
+    testTag: String = "cc_slider_${label.lowercase().replace("/", "_").replace(" ", "_")}"
+) {
+    val colors = LocalGradenColors.current
+    var trackWidth by remember { mutableStateOf(1f) }
+    val minVal = valueRange.start
+    val maxVal = valueRange.endInclusive
+    val span = (maxVal - minVal).coerceAtLeast(1e-4f)
+    val normalized = ((value - minVal) / span).coerceIn(0f, 1f)
+    val isModified = abs(value - defaultValue) > span * 0.002f
+
+    val valueText = remember(value, decimals, displayValueFormatter) {
+        displayValueFormatter?.invoke(value)
+            ?: if (decimals <= 0) String.format(Locale.US, "%.0f", value)
+            else String.format(Locale.US, "%.${decimals}f", value)
+    }
+
+    val contentAlpha = if (enabled) 1f else 0.42f
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+            .testTag(testTag)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = FontWeight.Medium,
+                fontSize = 12.5.sp
+            ),
+            color = (if (isModified && enabled) colors.textPrimary else colors.textSecondary).copy(alpha = contentAlpha),
+            maxLines = 1
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // Gradient bar + white vertical pill thumb
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .onSizeChanged { trackWidth = it.width.toFloat().coerceAtLeast(1f) }
+                    .then(
+                        if (enabled) {
+                            Modifier
+                                .pointerInput(label, minVal, maxVal, defaultValue) {
+                                    detectTapGestures(
+                                        onTap = { offset ->
+                                            val frac = (offset.x / trackWidth).coerceIn(0f, 1f)
+                                            onValueChange((minVal + frac * span).coerceIn(minVal, maxVal))
+                                        },
+                                        onDoubleTap = { onReset() }
+                                    )
+                                }
+                                .pointerInput(label, minVal, maxVal) {
+                                    detectDragGestures { change, _ ->
+                                        change.consume()
+                                        val frac = (change.position.x / trackWidth).coerceIn(0f, 1f)
+                                        onValueChange((minVal + frac * span).coerceIn(minVal, maxVal))
+                                    }
+                                }
+                        } else Modifier
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(28.dp)
+                ) {
+                    val hPad = 5.dp.toPx()
+                    val barW = (size.width - hPad * 2f).coerceAtLeast(1f)
+                    val cy = size.height / 2f
+                    val trackH = 4.dp.toPx()
+
+                    drawRoundRect(
+                        brush = trackBrush,
+                        topLeft = Offset(hPad, cy - trackH / 2f),
+                        size = Size(barW, trackH),
+                        cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
+                        alpha = contentAlpha
+                    )
+
+                    val thumbX = hPad + normalized * barW
+                    val thumbW = 8.dp.toPx()
+                    val thumbH = 18.dp.toPx()
+                    // Subtle dark shadow rim for crisp visibility over bright yellow/cyan gradients
+                    drawRoundRect(
+                        color = Color.Black.copy(alpha = 0.55f * contentAlpha),
+                        topLeft = Offset(thumbX - thumbW / 2f - 1.dp.toPx(), cy - thumbH / 2f - 1.dp.toPx()),
+                        size = Size(thumbW + 2.dp.toPx(), thumbH + 2.dp.toPx()),
+                        cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+                    )
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = contentAlpha),
+                        topLeft = Offset(thumbX - thumbW / 2f, cy - thumbH / 2f),
+                        size = Size(thumbW, thumbH),
+                        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                    )
+                }
+            }
+
+            // Dark numeric value box (#111113 style)
+            Box(
+                modifier = Modifier
+                    .width(50.dp)
+                    .height(28.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(colors.canvas.copy(alpha = 0.92f))
+                    .border(
+                        width = if (isModified && enabled) 0.9.dp else 0.6.dp,
+                        color = if (isModified && enabled) colors.accent.copy(alpha = 0.55f) else colors.borderSubtle,
+                        shape = RoundedCornerShape(6.dp)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = valueText,
+                    style = PrimaryReadoutStyle.copy(fontSize = 11.5.sp),
+                    color = (if (isModified && enabled) colors.textPrimary else colors.textSecondary).copy(alpha = contentAlpha),
+                    textAlign = TextAlign.Center,
+                    maxLines = 1
+                )
+            }
+
+            // Compact vertical up/down stepper arrows with full accessible touch areas
+            Column(
+                modifier = Modifier.height(48.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 24.dp, height = 24.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(enabled = enabled) {
+                            onValueChange((value + step).coerceIn(minVal, maxVal))
+                        }
+                        .testTag("${testTag}_inc"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowUp,
+                        contentDescription = "Increase $label",
+                        tint = colors.textSecondary.copy(alpha = contentAlpha),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(width = 24.dp, height = 24.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(enabled = enabled) {
+                            onValueChange((value - step).coerceIn(minVal, maxVal))
+                        }
+                        .testTag("${testTag}_dec"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "Decrease $label",
+                        tint = colors.textSecondary.copy(alpha = contentAlpha),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            // Per-row reset button (48dp touch target)
+            IconButton(
+                onClick = onReset,
+                enabled = enabled && isModified,
+                modifier = Modifier.testTag("${testTag}_reset")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.RestartAlt,
+                    contentDescription = "Reset $label",
+                    tint = if (isModified && enabled) colors.accent else colors.textMuted.copy(alpha = 0.45f),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+

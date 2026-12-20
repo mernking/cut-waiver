@@ -688,7 +688,7 @@ class AudioPlaybackEngine {
                             .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                             .build()
                     )
-                    .setBufferSizeInBytes(minBuf * 2)
+                    .setBufferSizeInBytes(minBuf * 4)
                     .setTransferMode(AudioTrack.MODE_STREAM)
                     .build()
                 created.play()

@@ -447,6 +447,56 @@ object TimelineEngine {
         return normalizeTrackOrder(pruned)
     }
 
+    /**
+     * Snaps a clip's dragged trim edge (left when [deltaStartMs] != 0, right when [deltaEndMs] != 0)
+     * to the playhead, timeline origin, or any other clip's start/end edge (including clips on other layers)
+     * within [thresholdMs]. Returns `Triple(snappedDeltaStartMs, snappedDeltaEndMs, snapGuideMs)`.
+     */
+    fun snapTrimEdges(
+        clips: List<TimelineClip>,
+        clipId: String,
+        deltaStartMs: Long,
+        deltaEndMs: Long,
+        playheadMs: Long,
+        snapEnabled: Boolean,
+        thresholdMs: Long = 180L
+    ): Triple<Long, Long, Long?> {
+        if (!snapEnabled) return Triple(deltaStartMs, deltaEndMs, null)
+        val target = clips.firstOrNull { it.id == clipId } ?: return Triple(deltaStartMs, deltaEndMs, null)
+        val candidates = ArrayList<Long>(clips.size * 2 + 2)
+        candidates.add(0L)
+        candidates.add(playheadMs)
+        for (c in clips) {
+            if (c.id == clipId) continue
+            candidates.add(c.startTimeMs)
+            candidates.add(c.endTimeMs)
+        }
+        val minDuration = 400L
+        var bestStartDelta = deltaStartMs
+        var bestEndDelta = deltaEndMs
+        var guide: Long? = null
+
+        if (deltaStartMs != 0L) {
+            val proposedStart = (target.startTimeMs + deltaStartMs)
+                .coerceAtLeast(0L)
+                .coerceAtMost((target.endTimeMs - minDuration).coerceAtLeast(0L))
+            val nearest = candidates.minByOrNull { abs(it - proposedStart) }
+            if (nearest != null && abs(nearest - proposedStart) <= thresholdMs && nearest <= target.endTimeMs - minDuration && nearest >= 0L) {
+                bestStartDelta = nearest - target.startTimeMs
+                guide = nearest
+            }
+        } else if (deltaEndMs != 0L) {
+            val proposedEnd = (target.endTimeMs + deltaEndMs)
+                .coerceAtLeast(target.startTimeMs + minDuration)
+            val nearest = candidates.minByOrNull { abs(it - proposedEnd) }
+            if (nearest != null && abs(nearest - proposedEnd) <= thresholdMs && nearest >= target.startTimeMs + minDuration) {
+                bestEndDelta = nearest - target.endTimeMs
+                guide = nearest
+            }
+        }
+        return Triple(bestStartDelta, bestEndDelta, guide)
+    }
+
     fun trimClipNonOverlapping(
         clips: List<TimelineClip>,
         clipId: String,

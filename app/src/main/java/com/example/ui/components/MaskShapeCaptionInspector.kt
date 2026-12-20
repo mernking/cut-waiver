@@ -1,5 +1,12 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,6 +14,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,7 +22,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -41,6 +48,7 @@ import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -53,16 +61,21 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -77,12 +90,14 @@ import com.example.engine.SrtParserAndFontEngine
 import com.example.engine.TransformMath
 import com.example.engine.formatDurationShort
 import com.example.model.CaptionStylePreset
+import com.example.model.CaptionWordTiming
 import com.example.model.ClipMask
 import com.example.model.ClipShapeSpec
 import com.example.model.CustomFontEntry
 import com.example.model.MaskCombineMode
 import com.example.model.MaskScope
 import com.example.model.MaskType
+import com.example.model.MediaType
 import com.example.model.ShapeType
 import com.example.model.TextAlignMode
 import com.example.model.TimelineClip
@@ -492,7 +507,9 @@ fun TextStyleInspectorPane(
         highlightColorHex: Long?,
         fontName: String?,
         fontFilePath: String?
-    ) -> Unit
+    ) -> Unit,
+    onUpdateWordTiming: (wordIndex: Int, newWord: String, startMs: Long?, endMs: Long?) -> Unit = { _, _, _, _ -> },
+    onRegroupCaptionWords: (wordsPerClip: Int) -> Unit = {}
 ) {
     val colors = LocalGradenColors.current
     Column(
@@ -524,21 +541,156 @@ fun TextStyleInspectorPane(
             )
         }
 
-        // YouTube Caption Presets
-        Text("YouTube Caption Preset", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+        // Animated Caption Style Preview Cards (mirrors TransitionMiniature UX)
+        Text(
+            text = "Caption Styles (${CaptionStylePreset.entries.size}) · Live Preview",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textMuted
+        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             CaptionStylePreset.entries.forEach { preset ->
-                ChipPill(
-                    label = preset.displayName,
+                CaptionStylePreviewCard(
+                    preset = preset,
                     selected = clip.textStylePreset == preset,
-                    accent = colors.textPurple,
                     onClick = { onUpdateTextStyle(preset, null, null, null, null, null, null, null, null, null) },
                     testTag = "caption_preset_${preset.name.lowercase()}"
+                )
+            }
+        }
+
+        // Word-Level Timing Editor & Regroup Control for captions
+        val words = remember(clip.id, clip.textContent, clip.durationMs, clip.wordTimings) {
+            clip.wordTimings.ifEmpty {
+                SrtParserAndFontEngine.computeWordTimings(clip.textContent.ifBlank { clip.name }, clip.durationMs)
+            }
+        }
+        var editingWordIdx by remember { mutableIntStateOf(-1) }
+        if (clip.type == MediaType.CAPTION && words.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = "Word Timing & Regroup (${words.size} words)",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textMuted
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                words.forEachIndexed { idx, wt ->
+                    Column(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.cardHigh)
+                            .border(0.7.dp, colors.borderSubtle, RoundedCornerShape(8.dp))
+                            .clickable { editingWordIdx = idx }
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                            .testTag("caption_word_chip_$idx"),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = wt.word,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.textPrimary,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = String.format(Locale.US, "%.2fs", wt.startMs / 1000f),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                            color = colors.accent
+                        )
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Split clip:",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textMuted
+                )
+                listOf(1, 2, 3, 4, 6, 8).forEach { count ->
+                    ChipPill(
+                        label = "$count w",
+                        selected = false,
+                        accent = colors.accent,
+                        onClick = { onRegroupCaptionWords(count) },
+                        testTag = "regroup_words_$count"
+                    )
+                }
+            }
+
+            if (editingWordIdx in words.indices) {
+                val target = words[editingWordIdx]
+                var draftWord by remember(editingWordIdx, target.word) { mutableStateOf(target.word) }
+                var draftStartSec by remember(editingWordIdx, target.startMs) {
+                    mutableStateOf(String.format(Locale.US, "%.2f", target.startMs / 1000f))
+                }
+                var draftEndSec by remember(editingWordIdx, target.endMs) {
+                    mutableStateOf(String.format(Locale.US, "%.2f", target.endMs / 1000f))
+                }
+                AlertDialog(
+                    onDismissRequest = { editingWordIdx = -1 },
+                    containerColor = colors.panel,
+                    title = { Text("Edit Word #${editingWordIdx + 1}", color = colors.textPrimary) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = draftWord,
+                                onValueChange = { draftWord = it },
+                                label = { Text("Word") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("caption_word_edit_input")
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = draftStartSec,
+                                    onValueChange = { draftStartSec = it },
+                                    label = { Text("Start (s)") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = draftEndSec,
+                                    onValueChange = { draftEndSec = it },
+                                    label = { Text("End (s)") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                val sMs = draftStartSec.toFloatOrNull()?.let { (it * 1000f).roundToInt().toLong() }
+                                val eMs = draftEndSec.toFloatOrNull()?.let { (it * 1000f).roundToInt().toLong() }
+                                onUpdateWordTiming(editingWordIdx, draftWord, sMs, eMs)
+                                editingWordIdx = -1
+                            },
+                            modifier = Modifier.testTag("caption_word_save_button")
+                        ) {
+                            Text("Save", color = colors.accent)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { editingWordIdx = -1 }) {
+                            Text("Cancel", color = colors.textSecondary)
+                        }
+                    }
                 )
             }
         }
@@ -689,6 +841,117 @@ fun TextStyleInspectorPane(
         SwatchRow("Word Highlight", textSwatches, clip.textHighlightColorHex, colors.accent) { hex ->
             onUpdateTextStyle(null, null, null, null, null, null, null, hex, null, null)
         }
+    }
+}
+
+@Composable
+private fun CaptionStylePreviewCard(
+    preset: CaptionStylePreset,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val colors = LocalGradenColors.current
+    val loop = rememberInfiniteTransition(label = "cap_preview_${preset.name}")
+    val progress by loop.animateFloat(
+        initialValue = 0f,
+        targetValue = 3f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1950, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "word_phase"
+    )
+    val activeIdx = progress.toInt().coerceIn(0, 2)
+
+    val frames = remember(preset) {
+        val sampleText = "MAKE IT POP"
+        val sampleDur = 1800L
+        val sampleTimings = listOf(
+            CaptionWordTiming("MAKE", 0L, 600L),
+            CaptionWordTiming("IT", 600L, 1200L),
+            CaptionWordTiming("POP", 1200L, 1800L)
+        )
+        listOf(100L, 850L, 1450L).map { ms ->
+            val sampleClip = TimelineClip(
+                id = "preview_${preset.name}",
+                assetId = "preview",
+                name = sampleText,
+                uriString = "",
+                type = MediaType.CAPTION,
+                trackId = "preview",
+                startTimeMs = 0L,
+                durationMs = sampleDur,
+                sourceDurationMs = sampleDur,
+                textContent = sampleText,
+                textStylePreset = preset,
+                textScale = 1.95f,
+                textColorHex = 0xFFFFFFFFL,
+                textBgColorHex = 0xD00E1015L,
+                textHighlightColorHex = 0xFFFFD600L,
+                wordTimings = sampleTimings
+            )
+            runCatching {
+                SrtParserAndFontEngine.renderYouTubeCaptionBitmap(sampleClip, ms, 240, 128).asImageBitmap()
+            }.getOrNull()
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .width(114.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) colors.accentContainer.copy(alpha = 0.45f) else colors.card)
+            .border(
+                width = if (selected) 1.5.dp else 0.7.dp,
+                color = if (selected) colors.accent else colors.borderSubtle,
+                shape = RoundedCornerShape(10.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(4.dp)
+            .testTag(testTag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(58.dp)
+                .clip(RoundedCornerShape(7.dp))
+                .background(
+                    Brush.linearGradient(
+                        listOf(Color(0xFF1F2430), Color(0xFF13161E))
+                    )
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            val bmp = frames.getOrNull(activeIdx)
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp,
+                    contentDescription = "${preset.displayName} live preview",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Text(
+                    text = "Aa",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.textPrimary
+                )
+            }
+        }
+        Text(
+            text = preset.displayName,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                fontSize = 10.5.sp
+            ),
+            color = if (selected) colors.accent else colors.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
     }
 }
 

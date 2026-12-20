@@ -60,6 +60,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -195,16 +196,13 @@ fun HomeScreen(
                     .height(104.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                val newBtnFg = if (colors.accent.luminance() > 0.45f) Color(0xFF111115) else Color.White
                 Box(
                     modifier = Modifier
                         .weight(2.15f)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(22.dp))
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(Color(0xFFFFB24D), colors.accent, Color(0xFFDB6A00))
-                            )
-                        )
+                        .background(colors.accent)
                         .clickable { onSetShowNewProjectDialog(true) }
                         .padding(horizontal = 16.dp, vertical = 14.dp)
                         .testTag("home_new_project_card")
@@ -218,14 +216,14 @@ fun HomeScreen(
                             modifier = Modifier
                                 .size(46.dp)
                                 .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.22f))
-                                .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape),
+                                .background(newBtnFg.copy(alpha = 0.16f))
+                                .border(1.dp, newBtnFg.copy(alpha = 0.28f), CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Add,
                                 contentDescription = "New project",
-                                tint = Color.White,
+                                tint = newBtnFg,
                                 modifier = Modifier.size(24.dp)
                             )
                         }
@@ -233,13 +231,13 @@ fun HomeScreen(
                             Text(
                                 text = "New project",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = Color.White,
+                                color = newBtnFg,
                                 maxLines = 1
                             )
                             Text(
                                 text = "Pick a shape, size and frame rate",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.88f),
+                                color = newBtnFg.copy(alpha = 0.84f),
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -247,7 +245,7 @@ fun HomeScreen(
                         Icon(
                             imageVector = Icons.Rounded.ChevronRight,
                             contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.85f),
+                            tint = newBtnFg.copy(alpha = 0.85f),
                             modifier = Modifier.size(20.dp)
                         )
                     }

@@ -248,9 +248,12 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
         val uSat = GLES20.glGetUniformLocation(id, "uSat")
         val uTemp = GLES20.glGetUniformLocation(id, "uTemp")
         val uTint = GLES20.glGetUniformLocation(id, "uTint")
+        val uExposure = GLES20.glGetUniformLocation(id, "uExposure")
         val uShadows = GLES20.glGetUniformLocation(id, "uShadows")
         val uHighlights = GLES20.glGetUniformLocation(id, "uHighlights")
         val uColorBoost = GLES20.glGetUniformLocation(id, "uColorBoost")
+        val uHslEnabled = GLES20.glGetUniformLocation(id, "uHslEnabled")
+        val uHsl = GLES20.glGetUniformLocation(id, "uHsl")
     }
 
     private class FxProg(val id: Int) {
@@ -504,9 +507,15 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             GLES20.glUniform1f(gradeProg.uSat, (grade.saturation / 50f).coerceIn(0f, 2.5f))
             GLES20.glUniform1f(gradeProg.uTemp, grade.temp / 100f)
             GLES20.glUniform1f(gradeProg.uTint, grade.tint / 100f)
+            GLES20.glUniform1f(gradeProg.uExposure, grade.exposure / 100f)
             GLES20.glUniform1f(gradeProg.uShadows, grade.shadows / 100f)
             GLES20.glUniform1f(gradeProg.uHighlights, grade.highlights / 100f)
             GLES20.glUniform1f(gradeProg.uColorBoost, grade.colorBoost / 100f)
+            GLES20.glUniform1f(gradeProg.uHslEnabled, if (grade.isHslNeutral) 0f else 1f)
+            if (gradeProg.uHsl >= 0) {
+                val packed = com.example.engine.ColorMath.packHslUniformArray(grade)
+                GLES20.glUniform3fv(gradeProg.uHsl, 8, packed, 0)
+            }
             drawQuadCached(gradeProg.aPos, gradeProg.aUv)
         }
 

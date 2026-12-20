@@ -4,8 +4,10 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -47,6 +49,76 @@ object SrtParserAndFontEngine {
             val end = (start + share).coerceAtMost(safeDur)
             cursor = end
             CaptionWordTiming(word = w, startMs = start, endMs = end)
+        }
+    }
+
+    /**
+     * Splits a raw transcript segment into caption clips honoring [wordsPerClip] (1..12),
+     * distributing [segDurationMs] proportionally by word character length so every clip
+     * has contiguous monotonic timestamps and accurate word-level timings.
+     */
+    fun splitTranscriptIntoCaptionClips(
+        text: String,
+        baseStartMs: Long,
+        segDurationMs: Long,
+        targetTrackId: String,
+        wordsPerClip: Int,
+        preset: CaptionStylePreset = CaptionStylePreset.KARAOKE_POP,
+        textColorHex: Long = 0xFFFFFFFF,
+        bgColorHex: Long = 0xB40C0C10,
+        highlightColorHex: Long = 0xFFFFD600,
+        assetIdPrefix: String = "cap",
+        startingIndex: Int = 1,
+        fontName: String = "System Bold",
+        fontFilePath: String? = null,
+        textScale: Float = 1.0f,
+        textAlign: TextAlignMode = TextAlignMode.CENTER,
+        textIsBold: Boolean = true,
+        textIsItalic: Boolean = false
+    ): List<TimelineClip> {
+        val words = text.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (words.isEmpty()) return emptyList()
+        val chunkSize = wordsPerClip.coerceIn(1, 12)
+        val chunks = words.chunked(chunkSize)
+        val safeTotalDur = segDurationMs.coerceAtLeast(chunks.size * 220L)
+        val totalChars = words.sumOf { it.length.coerceAtLeast(1) }.coerceAtLeast(1)
+
+        var cursorMs = 0L
+        return chunks.mapIndexed { idx, chunkWords ->
+            val chunkChars = chunkWords.sumOf { it.length.coerceAtLeast(1) }
+            val chunkDur = if (idx == chunks.lastIndex) {
+                (safeTotalDur - cursorMs).coerceAtLeast(220L)
+            } else {
+                val remainingChunks = chunks.size - 1 - idx
+                val maxAllowed = (safeTotalDur - cursorMs - remainingChunks * 220L).coerceAtLeast(220L)
+                ((safeTotalDur * chunkChars) / totalChars).coerceIn(220L, maxAllowed)
+            }
+            val chunkText = chunkWords.joinToString(" ")
+            val clipStart = baseStartMs + cursorMs
+            cursorMs += chunkDur
+            TimelineClip(
+                id = UUID.randomUUID().toString(),
+                assetId = "$assetIdPrefix-${startingIndex + idx}",
+                name = chunkText.take(28),
+                uriString = "",
+                type = MediaType.CAPTION,
+                trackId = targetTrackId,
+                startTimeMs = clipStart,
+                durationMs = chunkDur,
+                sourceDurationMs = chunkDur,
+                textContent = chunkText,
+                textColorHex = textColorHex,
+                textBgColorHex = bgColorHex,
+                textHighlightColorHex = highlightColorHex,
+                textStylePreset = preset,
+                fontName = fontName,
+                fontFilePath = fontFilePath,
+                textScale = textScale,
+                textAlign = textAlign,
+                textIsBold = textIsBold,
+                textIsItalic = textIsItalic,
+                wordTimings = computeWordTimings(chunkText, chunkDur)
+            )
         }
     }
 
@@ -305,9 +377,41 @@ object SrtParserAndFontEngine {
         val rawText = clip.textContent.ifBlank { clip.name }.trim()
         if (rawText.isEmpty()) return bmp
 
+        val preset = clip.textStylePreset
+        val displayText = when (preset) {
+            CaptionStylePreset.HORMOZI_BOLD,
+            CaptionStylePreset.HORMOZI_BOX,
+            CaptionStylePreset.MRBEAST_POP,
+            CaptionStylePreset.SUBMAGIC_GREEN,
+            CaptionStylePreset.BOUNCE_CAPTIONS,
+            CaptionStylePreset.COMIC_STROKE -> rawText.uppercase()
+            else -> rawText
+        }
+
         val refScale = min(w, h) / 720f
-        val textSizePx = (44f * refScale * clip.textScale.coerceIn(0.45f, 3.0f)).coerceAtLeast(14f)
-        val tf = resolveTypeface(clip)
+        val sizeBoost = when (preset) {
+            CaptionStylePreset.MRBEAST_POP -> 1.18f
+            CaptionStylePreset.HORMOZI_BOLD,
+            CaptionStylePreset.HORMOZI_BOX -> 1.08f
+            CaptionStylePreset.EDITORIAL_SERIF,
+            CaptionStylePreset.SERIF_CINEMA -> 0.96f
+            CaptionStylePreset.CLEAN_SUBTITLE,
+            CaptionStylePreset.TYPEWRITER_DOC -> 0.90f
+            else -> 1.0f
+        }
+        val textSizePx = (44f * refScale * clip.textScale.coerceIn(0.45f, 3.0f) * sizeBoost).coerceAtLeast(14f)
+        val tf = when (preset) {
+            CaptionStylePreset.SERIF_CINEMA -> Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+            CaptionStylePreset.EDITORIAL_SERIF -> Typeface.create(Typeface.SERIF, Typeface.BOLD_ITALIC)
+            CaptionStylePreset.TYPEWRITER_DOC -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            CaptionStylePreset.HORMOZI_BOLD,
+            CaptionStylePreset.HORMOZI_BOX,
+            CaptionStylePreset.MRBEAST_POP,
+            CaptionStylePreset.COMIC_STROKE,
+            CaptionStylePreset.SUBMAGIC_GREEN,
+            CaptionStylePreset.BOUNCE_CAPTIONS -> Typeface.create(resolveTypeface(clip), Typeface.BOLD)
+            else -> resolveTypeface(clip)
+        }
 
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = tf
@@ -320,6 +424,7 @@ object SrtParserAndFontEngine {
             style = Paint.Style.STROKE
             strokeWidth = max(3.5f * refScale * clip.textScale, 2f)
             strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.ROUND
             color = clip.textOutlineColorHex.toInt()
         }
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -332,7 +437,7 @@ object SrtParserAndFontEngine {
         }
 
         val maxLineW = w * 0.84f
-        val lines = wrapTextLines(rawText, textPaint, maxLineW)
+        val lines = wrapTextLines(displayText, textPaint, maxLineW)
         val fm = textPaint.fontMetrics
         val lineH = (fm.descent - fm.ascent) * 1.24f
         val padH = textSizePx * 0.42f
@@ -341,9 +446,19 @@ object SrtParserAndFontEngine {
         val blockCenterY = h * 0.5f
         val startTop = blockCenterY - totalBlockH * 0.5f
 
-        val activeWord = if (clip.textStylePreset == CaptionStylePreset.KARAOKE_POP ||
-            clip.textStylePreset == CaptionStylePreset.PILL_HIGHLIGHT
-        ) activeWordIndex(clip, localMs) else -1
+        val activeWord = when (preset) {
+            CaptionStylePreset.KARAOKE_POP,
+            CaptionStylePreset.PILL_HIGHLIGHT,
+            CaptionStylePreset.HORMOZI_BOLD,
+            CaptionStylePreset.HORMOZI_BOX,
+            CaptionStylePreset.MRBEAST_POP,
+            CaptionStylePreset.NEON_GLOW,
+            CaptionStylePreset.SUBMAGIC_GREEN,
+            CaptionStylePreset.HIGHLIGHT_MARKER,
+            CaptionStylePreset.SPLIT_COLOR,
+            CaptionStylePreset.BOUNCE_CAPTIONS -> activeWordIndex(clip, localMs)
+            else -> -1
+        }
 
         var globalWordIdx = 0
 
@@ -362,7 +477,7 @@ object SrtParserAndFontEngine {
                 baselineY + fm.descent + padV * 0.65f
             )
 
-            when (clip.textStylePreset) {
+            when (preset) {
                 CaptionStylePreset.NONE -> {
                     canvas.drawText(line, lineStartX, baselineY, textPaint)
                 }
@@ -403,11 +518,349 @@ object SrtParserAndFontEngine {
                     canvas.drawRoundRect(barRect, 3f * refScale, 3f * refScale, highlightPaint)
                     canvas.drawText(line, lineStartX, baselineY, textPaint)
                 }
+                CaptionStylePreset.HORMOZI_BOLD -> {
+                    val heavyStroke = Paint(outlinePaint).apply {
+                        strokeWidth = max(7.5f * refScale * clip.textScale, 4f)
+                        color = Color.BLACK
+                    }
+                    val shadow = Paint(heavyStroke).apply {
+                        color = Color.argb(180, 0, 0, 0)
+                    }
+                    canvas.drawText(line, lineStartX + 3f * refScale, baselineY + 4f * refScale, shadow)
+                    drawWordsStyled(
+                        canvas, line, lineStartX, baselineY, fm, textPaint, heavyStroke,
+                        activeWord, globalWordIdx, refScale
+                    ) { _, isActive, p, sp ->
+                        sp?.let { p_ -> p_.color = Color.BLACK }
+                        p.color = if (isActive) Color.rgb(255, 224, 0) else clip.textColorHex.toInt()
+                    }
+                }
+                CaptionStylePreset.HORMOZI_BOX -> {
+                    val heavyStroke = Paint(outlinePaint).apply {
+                        strokeWidth = max(5f * refScale * clip.textScale, 3f)
+                        color = Color.BLACK
+                    }
+                    val boxFill = Paint(highlightPaint).apply {
+                        color = clip.textHighlightColorHex.toInt().let {
+                            if (Color.alpha(it) < 200) Color.rgb(255, 76, 41) else it
+                        }
+                    }
+                    drawWordsWithActiveBox(
+                        canvas, line, lineStartX, baselineY, fm, textPaint, heavyStroke, boxFill,
+                        activeWord, globalWordIdx, refScale, activeTextColor = Color.BLACK, boxRadius = 10f * refScale
+                    )
+                }
+                CaptionStylePreset.MRBEAST_POP -> {
+                    val thickOutline = Paint(outlinePaint).apply {
+                        strokeWidth = max(9.5f * refScale * clip.textScale, 5f)
+                        color = Color.BLACK
+                    }
+                    drawWordsBounce(
+                        canvas, line, lineStartX, baselineY, fm, textPaint, thickOutline,
+                        activeWord, globalWordIdx, refScale,
+                        activeColor = Color.rgb(0, 240, 255), scaleActive = 1.14f
+                    )
+                }
+                CaptionStylePreset.NEON_GLOW -> {
+                    val glowColor = if (Color.alpha(clip.textHighlightColorHex.toInt()) > 100) {
+                        clip.textHighlightColorHex.toInt()
+                    } else Color.rgb(0, 245, 255)
+                    val glowPaint = Paint(textPaint).apply {
+                        color = glowColor
+                        setShadowLayer(18f * refScale, 0f, 0f, glowColor)
+                    }
+                    val baseShadow = Paint(textPaint).apply {
+                        color = clip.textColorHex.toInt()
+                        setShadowLayer(10f * refScale, 0f, 0f, Color.argb(170, Color.red(glowColor), Color.green(glowColor), Color.blue(glowColor)))
+                    }
+                    val tokens = line.split(" ")
+                    val spaceW = textPaint.measureText(" ")
+                    var cx = lineStartX
+                    var wi = globalWordIdx
+                    tokens.forEach { tok ->
+                        if (tok.isNotBlank()) {
+                            val isAct = wi == activeWord
+                            val p = if (isAct) glowPaint else baseShadow
+                            canvas.drawText(tok, cx, baselineY, p)
+                            if (isAct) canvas.drawText(tok, cx, baselineY, Paint(textPaint).apply { color = Color.WHITE })
+                            cx += textPaint.measureText(tok) + spaceW
+                            wi++
+                        } else cx += spaceW
+                    }
+                }
+                CaptionStylePreset.TYPEWRITER_DOC -> {
+                    val docBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.argb(215, 16, 18, 22)
+                    }
+                    val accentRule = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.argb(180, 255, 255, 255)
+                    }
+                    canvas.drawRoundRect(boxRect, 4f * refScale, 4f * refScale, docBg)
+                    canvas.drawRect(boxRect.left, boxRect.bottom - 2.5f * refScale, boxRect.right, boxRect.bottom, accentRule)
+                    canvas.drawText(line, lineStartX, baselineY, textPaint)
+                }
+                CaptionStylePreset.ALI_MINIMAL -> {
+                    val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.argb(238, 248, 249, 251)
+                        setShadowLayer(10f * refScale, 0f, 3f * refScale, Color.argb(90, 0, 0, 0))
+                    }
+                    val darkText = Paint(textPaint).apply {
+                        color = Color.rgb(20, 22, 26)
+                    }
+                    canvas.drawRoundRect(boxRect, boxRect.height() * 0.42f, boxRect.height() * 0.42f, cardPaint)
+                    canvas.drawText(line, lineStartX, baselineY, darkText)
+                }
+                CaptionStylePreset.GRADIENT_PILL -> {
+                    val gradPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        shader = LinearGradient(
+                            boxRect.left, boxRect.top, boxRect.right, boxRect.bottom,
+                            intArrayOf(Color.rgb(255, 75, 110), Color.rgb(138, 43, 226)),
+                            null,
+                            Shader.TileMode.CLAMP
+                        )
+                    }
+                    canvas.drawRoundRect(boxRect, boxRect.height() * 0.5f, boxRect.height() * 0.5f, gradPaint)
+                    val whiteText = Paint(textPaint).apply { color = Color.WHITE }
+                    canvas.drawText(line, lineStartX, baselineY, whiteText)
+                }
+                CaptionStylePreset.COMIC_STROKE -> {
+                    val rim = Paint(outlinePaint).apply {
+                        strokeWidth = max(8f * refScale * clip.textScale, 4.5f)
+                        color = Color.rgb(12, 12, 18)
+                    }
+                    val offsetFill = Paint(textPaint).apply {
+                        color = Color.rgb(255, 72, 128)
+                    }
+                    canvas.drawText(line, lineStartX + 4.5f * refScale, baselineY + 5f * refScale, rim)
+                    canvas.drawText(line, lineStartX + 4.5f * refScale, baselineY + 5f * refScale, offsetFill)
+                    canvas.drawText(line, lineStartX, baselineY, rim)
+                    canvas.drawText(line, lineStartX, baselineY, Paint(textPaint).apply { color = Color.rgb(255, 232, 64) })
+                }
+                CaptionStylePreset.SERIF_CINEMA -> {
+                    val cinemaPaint = Paint(textPaint).apply {
+                        letterSpacing = 0.08f
+                        color = Color.rgb(245, 240, 228)
+                        setShadowLayer(10f * refScale, 0f, 2f * refScale, Color.argb(210, 0, 0, 0))
+                    }
+                    val adjustedX = when (clip.textAlign) {
+                        TextAlignMode.LEFT -> w * 0.09f
+                        TextAlignMode.CENTER -> (w - cinemaPaint.measureText(line)) * 0.5f
+                        TextAlignMode.RIGHT -> w * 0.91f - cinemaPaint.measureText(line)
+                    }
+                    canvas.drawText(line, adjustedX, baselineY, cinemaPaint)
+                }
+                CaptionStylePreset.SUBMAGIC_GREEN -> {
+                    val heavyStroke = Paint(outlinePaint).apply {
+                        strokeWidth = max(6f * refScale * clip.textScale, 3.5f)
+                        color = Color.BLACK
+                    }
+                    val emeraldBox = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.rgb(16, 224, 118)
+                    }
+                    drawWordsWithActiveBox(
+                        canvas, line, lineStartX, baselineY, fm, textPaint, heavyStroke, emeraldBox,
+                        activeWord, globalWordIdx, refScale, activeTextColor = Color.rgb(8, 24, 14), boxRadius = 9f * refScale
+                    )
+                }
+                CaptionStylePreset.RETRO_VHS -> {
+                    val cyanShift = Paint(textPaint).apply { color = Color.argb(210, 0, 245, 255) }
+                    val magShift = Paint(textPaint).apply { color = Color.argb(210, 255, 0, 140) }
+                    val d = 3.2f * refScale
+                    canvas.drawText(line, lineStartX - d, baselineY, cyanShift)
+                    canvas.drawText(line, lineStartX + d, baselineY, magShift)
+                    canvas.drawText(line, lineStartX, baselineY, Paint(textPaint).apply { color = Color.WHITE })
+                }
+                CaptionStylePreset.HIGHLIGHT_MARKER -> {
+                    val markerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.argb(235, 255, 234, 40)
+                    }
+                    drawWordsWithActiveBox(
+                        canvas, line, lineStartX, baselineY, fm, textPaint, null, markerPaint,
+                        activeWord, globalWordIdx, refScale, activeTextColor = Color.rgb(16, 16, 18), boxRadius = 4f * refScale
+                    )
+                }
+                CaptionStylePreset.CLEAN_SUBTITLE -> {
+                    val softShadow = Paint(textPaint).apply {
+                        color = Color.rgb(248, 248, 248)
+                        setShadowLayer(7f * refScale, 1f * refScale, 2.5f * refScale, Color.argb(225, 0, 0, 0))
+                    }
+                    canvas.drawText(line, lineStartX, baselineY, softShadow)
+                }
+                CaptionStylePreset.SPLIT_COLOR -> {
+                    val stroke = Paint(outlinePaint).apply {
+                        strokeWidth = max(4.5f * refScale * clip.textScale, 2.5f)
+                        color = Color.BLACK
+                    }
+                    drawWordsStyled(
+                        canvas, line, lineStartX, baselineY, fm, textPaint, stroke,
+                        activeWord, globalWordIdx, refScale
+                    ) { wordIdx, isActive, p, sp ->
+                        sp?.color = Color.BLACK
+                        p.color = when {
+                            isActive -> Color.rgb(255, 196, 0)
+                            wordIdx % 2 == 0 -> Color.WHITE
+                            else -> Color.rgb(255, 214, 102)
+                        }
+                    }
+                }
+                CaptionStylePreset.BOUNCE_CAPTIONS -> {
+                    val rim = Paint(outlinePaint).apply {
+                        strokeWidth = max(7.5f * refScale * clip.textScale, 4f)
+                        color = Color.BLACK
+                    }
+                    drawWordsBounce(
+                        canvas, line, lineStartX, baselineY, fm, textPaint, rim,
+                        activeWord, globalWordIdx, refScale,
+                        activeColor = clip.textHighlightColorHex.toInt().let {
+                            if (Color.alpha(it) < 200) Color.rgb(255, 214, 0) else it
+                        },
+                        scaleActive = 1.20f
+                    )
+                }
+                CaptionStylePreset.EDITORIAL_SERIF -> {
+                    val panel = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.argb(185, 12, 12, 16)
+                    }
+                    val hairline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.rgb(230, 196, 130)
+                    }
+                    canvas.drawRect(boxRect, panel)
+                    canvas.drawRect(boxRect.left, boxRect.top, boxRect.right, boxRect.top + 2f * refScale, hairline)
+                    canvas.drawRect(boxRect.left, boxRect.bottom - 2f * refScale, boxRect.right, boxRect.bottom, hairline)
+                    val editorialText = Paint(textPaint).apply { color = Color.rgb(250, 245, 236) }
+                    canvas.drawText(line, lineStartX, baselineY, editorialText)
+                }
             }
 
             globalWordIdx += line.trim().split(Regex("\\s+")).count { it.isNotBlank() }
         }
         return bmp
+    }
+
+    private fun drawWordsStyled(
+        canvas: Canvas,
+        line: String,
+        startX: Float,
+        baselineY: Float,
+        fm: Paint.FontMetrics,
+        textPaint: Paint,
+        strokePaint: Paint?,
+        activeWordIndex: Int,
+        startWordIndex: Int,
+        refScale: Float,
+        styleWord: (wordIdx: Int, isActive: Boolean, fill: Paint, stroke: Paint?) -> Unit
+    ) {
+        val tokens = line.split(" ")
+        val spaceW = textPaint.measureText(" ")
+        var cursorX = startX
+        var wIdx = startWordIndex
+        val origColor = textPaint.color
+        tokens.forEach { token ->
+            if (token.isNotBlank()) {
+                styleWord(wIdx, wIdx == activeWordIndex, textPaint, strokePaint)
+                strokePaint?.let { canvas.drawText(token, cursorX, baselineY, it) }
+                canvas.drawText(token, cursorX, baselineY, textPaint)
+                cursorX += textPaint.measureText(token) + spaceW
+                wIdx++
+            } else {
+                cursorX += spaceW
+            }
+        }
+        textPaint.color = origColor
+    }
+
+    private fun drawWordsWithActiveBox(
+        canvas: Canvas,
+        line: String,
+        startX: Float,
+        baselineY: Float,
+        fm: Paint.FontMetrics,
+        textPaint: Paint,
+        strokePaint: Paint?,
+        boxPaint: Paint,
+        activeWordIndex: Int,
+        startWordIndex: Int,
+        refScale: Float,
+        activeTextColor: Int,
+        boxRadius: Float
+    ) {
+        val tokens = line.split(" ")
+        val spaceW = textPaint.measureText(" ")
+        var cursorX = startX
+        var wIdx = startWordIndex
+        val origColor = textPaint.color
+        tokens.forEach { token ->
+            if (token.isNotBlank()) {
+                val tw = textPaint.measureText(token)
+                val isActive = wIdx == activeWordIndex
+                if (isActive) {
+                    val wr = RectF(
+                        cursorX - 6f * refScale,
+                        baselineY + fm.ascent - 2.5f * refScale,
+                        cursorX + tw + 6f * refScale,
+                        baselineY + fm.descent + 2.5f * refScale
+                    )
+                    canvas.drawRoundRect(wr, boxRadius, boxRadius, boxPaint)
+                    textPaint.color = activeTextColor
+                } else {
+                    textPaint.color = origColor
+                    strokePaint?.let { canvas.drawText(token, cursorX, baselineY, it) }
+                }
+                canvas.drawText(token, cursorX, baselineY, textPaint)
+                cursorX += tw + spaceW
+                wIdx++
+            } else {
+                cursorX += spaceW
+            }
+        }
+        textPaint.color = origColor
+    }
+
+    private fun drawWordsBounce(
+        canvas: Canvas,
+        line: String,
+        startX: Float,
+        baselineY: Float,
+        fm: Paint.FontMetrics,
+        textPaint: Paint,
+        strokePaint: Paint,
+        activeWordIndex: Int,
+        startWordIndex: Int,
+        refScale: Float,
+        activeColor: Int,
+        scaleActive: Float
+    ) {
+        val tokens = line.split(" ")
+        val spaceW = textPaint.measureText(" ")
+        var cursorX = startX
+        var wIdx = startWordIndex
+        val origColor = textPaint.color
+        tokens.forEach { token ->
+            if (token.isNotBlank()) {
+                val tw = textPaint.measureText(token)
+                val isActive = wIdx == activeWordIndex
+                if (isActive) {
+                    canvas.save()
+                    val pivotX = cursorX + tw * 0.5f
+                    val pivotY = baselineY + (fm.ascent + fm.descent) * 0.5f
+                    canvas.translate(0f, -4f * refScale)
+                    canvas.scale(scaleActive, scaleActive, pivotX, pivotY)
+                    textPaint.color = activeColor
+                    canvas.drawText(token, cursorX, baselineY, strokePaint)
+                    canvas.drawText(token, cursorX, baselineY, textPaint)
+                    canvas.restore()
+                } else {
+                    textPaint.color = origColor
+                    canvas.drawText(token, cursorX, baselineY, strokePaint)
+                    canvas.drawText(token, cursorX, baselineY, textPaint)
+                }
+                cursorX += tw + spaceW
+                wIdx++
+            } else {
+                cursorX += spaceW
+            }
+        }
+        textPaint.color = origColor
     }
 
     private fun drawWordsWithActiveHighlight(

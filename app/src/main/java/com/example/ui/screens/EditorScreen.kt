@@ -231,7 +231,7 @@ fun EditorScreen(
     onRunAutoCaptionsClick: () -> Unit = {},
     onOpenTranscribeDialog: (String?) -> Unit = {},
     onDismissTranscribeDialog: () -> Unit = {},
-    onConfirmTranscribeClips: (Set<String>, String) -> Unit = { _, _ -> },
+    onConfirmTranscribeClips: (Set<String>, String, Int) -> Unit = { _, _, _ -> },
     onDownloadTranscriptionModel: (String) -> Unit = {},
     onOpenAiTools: (String) -> Unit = {},
     onDismissAiTools: () -> Unit = {},
@@ -253,6 +253,8 @@ fun EditorScreen(
         CaptionStylePreset?, Float?, TextAlignMode?, Boolean?, Boolean?,
         Long?, Long?, Long?, String?, String?
     ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
+    onUpdateWordTiming: (wordIndex: Int, newWord: String, startMs: Long?, endMs: Long?) -> Unit = { _, _, _, _ -> },
+    onRegroupCaptionWords: (wordsPerClip: Int) -> Unit = {},
     onUpdateTransform: (ClipTransform) -> Unit,
     onUpdateVolume: (Float) -> Unit,
     onUpdatePan: (Float) -> Unit = {},
@@ -492,6 +494,8 @@ fun EditorScreen(
                                     onAutoCaptionClick = { onOpenTranscribeDialog(null) },
                                     onUploadCustomFontClick = onUploadCustomFontClick,
                                     onUpdateTextStyle = onUpdateTextStyle,
+                                    onUpdateWordTiming = onUpdateWordTiming,
+                                    onRegroupCaptionWords = onRegroupCaptionWords,
                                     onUpdateTransform = onUpdateTransform,
                                     onResetTransform = onResetTransform,
                                     onToggleKeyframeAtPlayhead = onToggleKeyframeAtPlayhead,
@@ -1173,6 +1177,9 @@ fun EditorScreen(
         var chosenModelId by remember(uiState.appSettings.selectedTranscriptionModelId) {
             mutableStateOf(uiState.appSettings.selectedTranscriptionModelId)
         }
+        var chosenWordsPerClip by remember(uiState.showTranscribeDialog, uiState.appSettings.captionWordsPerClip) {
+            mutableStateOf(uiState.appSettings.captionWordsPerClip.coerceIn(1, 12))
+        }
         var chosenClipIds by remember(
             uiState.showTranscribeDialog,
             uiState.transcribeTargetClipId,
@@ -1371,6 +1378,67 @@ fun EditorScreen(
                         }
                     }
 
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "3. Words Per Caption Clip",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "$chosenWordsPerClip ${if (chosenWordsPerClip == 1) "word" else "words"}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.accent
+                            )
+                        }
+                        Slider(
+                            value = chosenWordsPerClip.toFloat(),
+                            onValueChange = { chosenWordsPerClip = it.roundToInt().coerceIn(1, 12) },
+                            valueRange = 1f..12f,
+                            steps = 10,
+                            colors = SliderDefaults.colors(
+                                thumbColor = colors.accent,
+                                activeTrackColor = colors.accent,
+                                inactiveTrackColor = colors.border
+                            ),
+                            modifier = Modifier.fillMaxWidth().testTag("transcribe_words_per_clip_slider")
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(1, 2, 3, 4, 6, 8).forEach { count ->
+                                val active = chosenWordsPerClip == count
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (active) colors.accentContainer else colors.card)
+                                        .border(
+                                            0.8.dp,
+                                            if (active) colors.accent else colors.borderSubtle,
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable { chosenWordsPerClip = count }
+                                        .padding(vertical = 6.dp)
+                                        .testTag("transcribe_wpc_$count"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "$count",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (active) colors.accent else colors.textSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     if (!selectedModelDownloaded && !isDownloading) {
                         Text(
                             text = "Download the selected Whisper model above before transcribing.",
@@ -1382,7 +1450,7 @@ fun EditorScreen(
             },
             confirmButton = {
                 Button(
-                    onClick = { onConfirmTranscribeClips(chosenClipIds, chosenModelId) },
+                    onClick = { onConfirmTranscribeClips(chosenClipIds, chosenModelId, chosenWordsPerClip) },
                     enabled = chosenClipIds.isNotEmpty() && selectedModelDownloaded && !isDownloading && !uiState.isProcessingAiTask,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.accent,

@@ -71,6 +71,9 @@ class ExactFrameGrabber(private val context: Context) {
     private var lastOutUs = -1L
     private var frameUs = 33_333L
     private var mime = ""
+    private var srcWidth = 0
+    private var srcHeight = 0
+    private var srcRotationDeg = 0
 
     private fun setUpGl(): Boolean {
         if (eglContext != null && eglContext != EGL14.EGL_NO_CONTEXT && display != null && pbuffer != null) return true
@@ -249,7 +252,8 @@ class ExactFrameGrabber(private val context: Context) {
                     }
                     texture.updateTexImage()
                     texture.getTransformMatrix(texM)
-                    return readBack(w, h).also { log("ok") }
+                    val (fitW, fitH) = fitWithinBounds(srcWidth, srcHeight, srcRotationDeg, w, h)
+                    return readBack(fitW, fitH).also { log("ok") }
                 } else if (o == MediaCodec.INFO_TRY_AGAIN_LATER && inputDone && ++spins > 500) { log("ran out"); return null }
             }
         } catch (e: Exception) {
@@ -293,6 +297,19 @@ class ExactFrameGrabber(private val context: Context) {
                     dec.configure(plainFormat, surface, null, 0)
                 }
                 dec.start()
+                val rawW = if (f.containsKey(MediaFormat.KEY_WIDTH)) f.getInteger(MediaFormat.KEY_WIDTH) else 0
+                val rawH = if (f.containsKey(MediaFormat.KEY_HEIGHT)) f.getInteger(MediaFormat.KEY_HEIGHT) else 0
+                val cropW = if (f.containsKey("crop-left") && f.containsKey("crop-right")) {
+                    f.getInteger("crop-right") - f.getInteger("crop-left") + 1
+                } else 0
+                val cropH = if (f.containsKey("crop-top") && f.containsKey("crop-bottom")) {
+                    f.getInteger("crop-bottom") - f.getInteger("crop-top") + 1
+                } else 0
+                srcWidth = if (cropW > 0) cropW else rawW
+                srcHeight = if (cropH > 0) cropH else rawH
+                srcRotationDeg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && f.containsKey(MediaFormat.KEY_ROTATION)) {
+                    f.getInteger(MediaFormat.KEY_ROTATION)
+                } else 0
                 extractor = ex
                 codec = dec
                 source = path
@@ -369,6 +386,28 @@ class ExactFrameGrabber(private val context: Context) {
         extractor = null
         source = null
         lastOutUs = -1L
+        srcWidth = 0
+        srcHeight = 0
+        srcRotationDeg = 0
+    }
+
+    private fun fitWithinBounds(
+        rawW: Int,
+        rawH: Int,
+        rotationDeg: Int,
+        maxW: Int,
+        maxH: Int
+    ): Pair<Int, Int> {
+        val safeMaxW = maxW.coerceAtLeast(2)
+        val safeMaxH = maxH.coerceAtLeast(2)
+        if (rawW <= 0 || rawH <= 0) return safeMaxW to safeMaxH
+        val normRot = ((rotationDeg % 360) + 360) % 360
+        val dispW = (if (normRot == 90 || normRot == 270) rawH else rawW).toFloat()
+        val dispH = (if (normRot == 90 || normRot == 270) rawW else rawH).toFloat()
+        val scale = minOf(safeMaxW / dispW, safeMaxH / dispH)
+        val outW = (dispW * scale).toInt().coerceIn(2, safeMaxW)
+        val outH = (dispH * scale).toInt().coerceIn(2, safeMaxH)
+        return outW to outH
     }
 
     fun release() {

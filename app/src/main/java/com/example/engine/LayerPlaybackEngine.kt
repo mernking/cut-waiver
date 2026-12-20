@@ -442,6 +442,7 @@ class LayerPlaybackEngine(context: Context) {
             val centerPan = abs(t.pan) < 0.005f
             // Fast zero-math bypass for clean stereo audio (eliminates jitter & CPU load).
             if (!hasAudioFx && unityGain && centerPan && channels == 2) {
+                gainNow = 1f
                 val out = replaceOutputBuffer(remaining)
                 out.put(inputBuffer)
                 out.flip()
@@ -540,6 +541,7 @@ class LayerPlaybackEngine(context: Context) {
         private val speed = floatArrayOf(1f, 1f)
         private val seekStartedAt = longArrayOf(0L, 0L)
         private val pausedSeekAt = longArrayOf(0L, 0L)
+        private val lastSpeedAdjustAt = longArrayOf(0L, 0L)
         private val loaded = arrayOfNulls<String>(2)
         private var active = 0
         private var light = false
@@ -561,7 +563,7 @@ class LayerPlaybackEngine(context: Context) {
             ExoPlayer.Builder(context, renderers)
                 .setLoadControl(
                     DefaultLoadControl.Builder()
-                        .setBufferDurationsMs(1500, 5000, 50, 120)
+                        .setBufferDurationsMs(2500, 8000, 250, 500)
                         .setTargetBufferBytes(8 * 1024 * 1024)
                         .setPrioritizeTimeOverSizeThresholds(false)
                         .build()
@@ -727,12 +729,24 @@ class LayerPlaybackEngine(context: Context) {
                         seekStartedAt[slot] = SystemClock.elapsedRealtime()
                         player.seekTo(targetRelativeMs)
                     }
-                    // Gentle slip correction only on secondary lanes; wide ±45 ms deadband prevents wobble.
-                    errorTimeline < -120L -> setSpeed(slot, 1.06f)
-                    errorTimeline < -45L -> setSpeed(slot, 1.03f)
-                    errorTimeline > 120L -> setSpeed(slot, 0.94f)
-                    errorTimeline > 45L -> setSpeed(slot, 0.97f)
-                    else -> setSpeed(slot, 1f)
+                    // Gentle slip correction only on secondary lanes with wide ±120 ms deadband
+                    // and throttling so Sonic resampling never oscillates or crackles audio.
+                    else -> {
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastSpeedAdjustAt[slot] >= 400L) {
+                            val targetSpeed = when {
+                                errorTimeline < -250L -> 1.03f
+                                errorTimeline < -120L -> 1.015f
+                                errorTimeline > 250L -> 0.97f
+                                errorTimeline > 120L -> 0.985f
+                                else -> 1f
+                            }
+                            if (speed[slot] != targetSpeed) {
+                                setSpeed(slot, targetSpeed)
+                                lastSpeedAdjustAt[slot] = now
+                            }
+                        }
+                    }
                 }
             }
             if (!player.playWhenReady) player.play()

@@ -194,7 +194,8 @@ fun GradenNavHost(
 
     GradenTheme(
         themeMode = uiState.appSettings.themeMode,
-        accentColor = uiState.appSettings.accentColor
+        accentColor = uiState.appSettings.accentColor,
+        customAccentHex = uiState.appSettings.customAccentHex
     ) {
     Box(modifier = Modifier.fillMaxSize()) {
         NavHost(
@@ -214,7 +215,15 @@ fun GradenNavHost(
                     navController.navigate(EditorRoute) { launchSingleTop = true }
                 },
                 onImportProjectClick = {
-                    importProjectLauncher.launch(arrayOf("application/json", "application/octet-stream", "*/*"))
+                    importProjectLauncher.launch(
+                        arrayOf(
+                            "application/json",
+                            "application/zip",
+                            "application/x-zip-compressed",
+                            "application/octet-stream",
+                            "*/*"
+                        )
+                    )
                 },
                 onOpenProject = { projectId ->
                     viewModel.openProject(projectId)
@@ -366,8 +375,8 @@ fun GradenNavHost(
                 onRunAutoCaptionsClick = { viewModel.runAutoCaptionsOnTimeline() },
                 onOpenTranscribeDialog = viewModel::openTranscribeDialog,
                 onDismissTranscribeDialog = viewModel::dismissTranscribeDialog,
-                onConfirmTranscribeClips = { clipIds, modelId ->
-                    viewModel.runAutoCaptionsOnTimeline(clipIds, modelId)
+                onConfirmTranscribeClips = { clipIds, modelId, wordsPerClip ->
+                    viewModel.runAutoCaptionsOnTimeline(clipIds, modelId, wordsPerClip)
                 },
                 onDownloadTranscriptionModel = viewModel::downloadTranscriptionModel,
                 onOpenAiTools = viewModel::openAiToolsDialog,
@@ -405,6 +414,16 @@ fun GradenNavHost(
                             fontName = fontName,
                             fontFilePath = fontPath
                         )
+                    }
+                },
+                onUpdateWordTiming = { wordIdx, newWord, startMs, endMs ->
+                    uiState.selectedClip?.let {
+                        viewModel.updateCaptionWordTiming(it.id, wordIdx, newWord, startMs, endMs)
+                    }
+                },
+                onRegroupCaptionWords = { wordsPerClip ->
+                    uiState.selectedClip?.let {
+                        viewModel.regroupCaptionClip(it.id, wordsPerClip)
                     }
                 },
                 onUpdateTransform = { transform ->
@@ -530,7 +549,8 @@ fun GradenNavHost(
                 onDownloadOnnxBundle = viewModel::downloadOnnxBundle,
                 onDeleteOnnxModels = viewModel::deleteOnnxModels,
                 onSelectThemeMode = viewModel::updateThemeMode,
-                onSelectAccentColor = viewModel::updateAccentColor
+                onSelectAccentColor = viewModel::updateAccentColor,
+                onSelectCustomAccentColor = viewModel::updateCustomAccentColor
             )
         }
 

@@ -255,7 +255,7 @@ class CutWeaverAuditTest {
         try {
             val projV1 = GradenProject(id = "proj_same_1", name = "Project 1", updatedAtMs = 100L)
             val file1 = com.example.engine.MediaPipeline.saveProject(ctx, projV1)
-            assertEquals("cweaver_Project_1.cweaver", file1.name)
+            assertEquals("Project 1.cweaver", file1.name)
 
             // Simulate a legacy `(1)` duplicate file on disk for the same project ID
             File(dir, "cweaver_Project_1 (1).cweaver").writeText(
@@ -283,9 +283,13 @@ class CutWeaverAuditTest {
             // Renaming removes old filename for the renamed project only
             val renamed = projV2.copy(name = "Renamed Hero", updatedAtMs = 400L)
             val renamedFile = com.example.engine.MediaPipeline.saveProject(ctx, renamed)
-            assertEquals("cweaver_Renamed_Hero.cweaver", renamedFile.name)
+            assertEquals("Renamed Hero.cweaver", renamedFile.name)
             assertFalse(file1.exists())
             assertTrue(distinctFile.exists())
+
+            // Unicode project names are preserved cleanly without generic prefixes
+            val unicodeProj = GradenProject(id = "uni_1", name = "Café Edit 2026", updatedAtMs = 500L)
+            assertEquals("Café Edit 2026.cweaver", com.example.engine.MediaPipeline.projectFileName(unicodeProj))
         } finally {
             dir.deleteRecursively()
         }
@@ -316,5 +320,129 @@ class CutWeaverAuditTest {
         assertEquals(48000, bb.getInt(24))
         assertEquals(192000, bb.getInt(28))
         assertEquals(192000, bb.getInt(40))
+    }
+
+    @Test
+    fun `color grade exposure and selective HSL isolate target hue bands accurately`() {
+        val neutral = com.example.model.ColorGrade()
+        assertTrue(neutral.isNeutral)
+        assertTrue(neutral.isHslNeutral)
+
+        val exposed = neutral.copy(exposure = 25f)
+        assertFalse(exposed.isNeutral)
+        assertTrue(exposed.isHslNeutral)
+
+        val redShifted = neutral.withHsl(
+            com.example.model.HslChannel.RED,
+            com.example.model.HslChannelAdjustment(hueShift = 80f, saturation = 20f, brightness = 0f)
+        )
+        assertFalse(redShifted.isHslNeutral)
+        assertFalse(redShifted.isNeutral)
+        assertTrue(redShifted.copy(hslEnabled = false).isHslNeutral)
+
+        // Verify eyedropper nearest-channel mapping
+        assertEquals(com.example.model.HslChannel.RED, com.example.engine.ColorMath.nearestHslChannel(android.graphics.Color.rgb(240, 20, 20)))
+        assertEquals(com.example.model.HslChannel.GREEN, com.example.engine.ColorMath.nearestHslChannel(android.graphics.Color.rgb(20, 230, 30)))
+        assertEquals(com.example.model.HslChannel.BLUE, com.example.engine.ColorMath.nearestHslChannel(android.graphics.Color.rgb(25, 110, 245)))
+
+        // Verify selective CPU pixel grading shifts pure red without altering pure green or gray
+        val bmp = android.graphics.Bitmap.createBitmap(3, 1, android.graphics.Bitmap.Config.ARGB_8888)
+        bmp.setPixel(0, 0, android.graphics.Color.rgb(220, 30, 30))   // Red
+        bmp.setPixel(1, 0, android.graphics.Color.rgb(30, 220, 30))   // Green
+        bmp.setPixel(2, 0, android.graphics.Color.rgb(128, 128, 128)) // Gray
+        val graded = com.example.engine.ColorMath.applyPrecisionGrade(bmp, redShifted)
+        val outRed = graded.getPixel(0, 0)
+        val outGreen = graded.getPixel(1, 0)
+        val outGray = graded.getPixel(2, 0)
+
+        // Red pixel's green channel should jump strongly when shifting hue positive toward yellow/orange
+        assertTrue("Expected red pixel to shift hue, got ${android.graphics.Color.green(outRed)}", android.graphics.Color.green(outRed) > 65)
+        // Green pixel must stay virtually untouched
+        assertTrue(kotlin.math.abs(android.graphics.Color.red(outGreen) - 30) <= 4)
+        assertTrue(kotlin.math.abs(android.graphics.Color.green(outGreen) - 220) <= 4)
+        // Gray pixel has zero saturation so HSL shift leaves it unchanged
+        assertTrue(kotlin.math.abs(android.graphics.Color.red(outGray) - 128) <= 2)
+        assertTrue(kotlin.math.abs(android.graphics.Color.green(outGray) - 128) <= 2)
+    }
+
+    @Test
+    fun `app settings custom accent hex and caption words per clip round trip safely`() {
+        val json = Json { ignoreUnknownKeys = true }
+        val legacy = json.decodeFromString<AppSettings>("""{"autoSaveEnabled":true}""")
+        assertNull(legacy.customAccentHex)
+        assertEquals(4, legacy.captionWordsPerClip)
+
+        val custom = AppSettings(customAccentHex = 0xFF33AAFFL, captionWordsPerClip = 2)
+        val decoded = json.decodeFromString<AppSettings>(json.encodeToString(custom))
+        assertEquals(0xFF33AAFFL, decoded.customAccentHex)
+        assertEquals(2, decoded.captionWordsPerClip)
+    }
+
+    @Test
+    fun `timeline trim edge snapping snaps to playhead and cross-layer clip boundaries`() {
+        val c1 = TimelineClip(
+            id = "c1", assetId = "a1", name = "Main", uriString = "",
+            type = MediaType.VIDEO, trackId = "V1",
+            startTimeMs = 1000L, durationMs = 3000L, sourceDurationMs = 5000L
+        )
+        val otherTrack = TimelineClip(
+            id = "c2", assetId = "a2", name = "Overlay", uriString = "",
+            type = MediaType.IMAGE, trackId = "V2",
+            startTimeMs = 500L, durationMs = 2000L, sourceDurationMs = 5000L // ends at 2500ms
+        )
+        val clips = listOf(c1, otherTrack)
+
+        // Snap left edge toward playhead at 1120ms (within 180ms threshold)
+        val (dStartPlayhead, _, guide1) = com.example.engine.TimelineEngine.snapTrimEdges(
+            clips = clips,
+            clipId = "c1",
+            deltaStartMs = 80L, // target 1080ms -> snaps to 1120ms
+            deltaEndMs = 0L,
+            playheadMs = 1120L,
+            snapEnabled = true
+        )
+        assertEquals(120L, dStartPlayhead)
+        assertEquals(1120L, guide1)
+
+        // Snap right edge toward otherTrack's end (2500ms) while far from playhead
+        val (_, dEndCross, guide2) = com.example.engine.TimelineEngine.snapTrimEdges(
+            clips = clips,
+            clipId = "c1",
+            deltaStartMs = 0L,
+            deltaEndMs = -1420L, // end 4000 - 1420 = 2580 -> snaps to 2500ms
+            playheadMs = 9000L,
+            snapEnabled = true
+        )
+        assertEquals(-1500L, dEndCross)
+        assertEquals(2500L, guide2)
+    }
+
+    @Test
+    fun `splitTranscriptIntoCaptionClips honors words per clip with contiguous word timings`() {
+        val clips = com.example.engine.SrtParserAndFontEngine.splitTranscriptIntoCaptionClips(
+            text = "Build fast clean video edits every single day",
+            baseStartMs = 1000L,
+            segDurationMs = 4000L,
+            targetTrackId = "T1",
+            wordsPerClip = 3
+        )
+        assertEquals(3, clips.size)
+        assertEquals("Build fast clean", clips[0].textContent)
+        assertEquals("video edits every", clips[1].textContent)
+        assertEquals("single day", clips[2].textContent)
+
+        // Contiguous monotonic start/end timestamps spanning the segment
+        assertEquals(1000L, clips.first().startTimeMs)
+        for (i in 0 until clips.lastIndex) {
+            assertEquals(clips[i].endTimeMs, clips[i + 1].startTimeMs)
+        }
+        assertEquals(5000L, clips.last().endTimeMs)
+
+        // Every chunk carries word-level timing entries matching its words
+        clips.forEach { clip ->
+            assertEquals(clip.textContent.split(" ").size, clip.wordTimings.size)
+            assertEquals(0L, clip.wordTimings.first().startMs)
+            assertTrue(clip.wordTimings.last().endMs <= clip.durationMs)
+        }
     }
 }

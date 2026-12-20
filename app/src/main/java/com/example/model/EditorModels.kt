@@ -28,7 +28,7 @@ enum class ScopeMode {
 
 @Serializable
 enum class ColorSubTab {
-    LIFT_GAMMA, GAIN_OFFSET, PRIMARIES
+    LIFT_GAMMA, GAIN_OFFSET, PRIMARIES, HSL
 }
 
 @Serializable
@@ -106,6 +106,8 @@ data class AppSettings(
     val separateAudioOnInsert: Boolean = false,
     val themeMode: AppThemeMode = AppThemeMode.OBSIDIAN,
     val accentColor: AppAccentColor = AppAccentColor.AMBER,
+    val customAccentHex: Long? = null,
+    val captionWordsPerClip: Int = 4,
     val defaultExportFormat: ExportFormat = ExportFormat.MP4,
     val defaultExportCodec: VideoCodecOption = VideoCodecOption.H265,
     val defaultExportBitDepth: BitDepthOption = BitDepthOption.BIT_8,
@@ -305,7 +307,23 @@ enum class CaptionStylePreset(val displayName: String, val description: String) 
     PILL_HIGHLIGHT("Pill Pop", "High-contrast pill backing + accent word"),
     KARAOKE_POP("Word Highlight", "YouTube word-by-word active highlight"),
     MINIMAL_BOLD("Minimal Bold", "Pure sans typography with subtle shadow"),
-    LOWER_THIRD("Lower 3rd Bar", "Editorial broadcast accent bar caption")
+    LOWER_THIRD("Lower 3rd Bar", "Editorial broadcast accent bar caption"),
+    HORMOZI_BOLD("Hormozi", "Heavy uppercase pop with bright active word & thick stroke"),
+    HORMOZI_BOX("Hormozi Box", "Bold uppercase active word inside punchy color box"),
+    MRBEAST_POP("Beast Pop", "Jumbo outline lettering with vibrant word pop"),
+    NEON_GLOW("Neon Glow", "Electric luminous glow around active and base text"),
+    TYPEWRITER_DOC("Typewriter", "Clean documentary mono look with dark translucent strip"),
+    ALI_MINIMAL("Minimal Card", "Frosted light pill card with crisp dark typography"),
+    GRADIENT_PILL("Gradient Pill", "Sleek gradient pill with bright white copy"),
+    COMIC_STROKE("Comic Pop", "Playful heavy offset drop-shadow and thick dark rim"),
+    SERIF_CINEMA("Cinema Serif", "Refined film-festival serif with subtle spacing"),
+    SUBMAGIC_GREEN("Emerald Pop", "Viral kinetic caption with vivid emerald word box"),
+    RETRO_VHS("Retro VHS", "Nostalgic cyan/magenta chromatic split caption"),
+    HIGHLIGHT_MARKER("Marker", "Highlighter stripe behind active words"),
+    CLEAN_SUBTITLE("Clean Sub", "Crisp cinema subtitle with soft drop shadow"),
+    SPLIT_COLOR("Dual Tone", "Alternating crisp white and warm gold word emphasis"),
+    BOUNCE_CAPTIONS("Bounce", "Energetic enlarged active word with bold dark rim"),
+    EDITORIAL_SERIF("Editorial", "Magazine-grade italic serif over dark hairline bar")
 }
 
 @Serializable
@@ -3910,6 +3928,34 @@ data class WheelGrade(
 }
 
 @Serializable
+enum class HslChannel(
+    val displayName: String,
+    val centerHueDeg: Float,
+    val swatchHex: Long
+) {
+    RED("Red", 0f, 0xFFFF1744),
+    ORANGE("Orange", 30f, 0xFFFB8C00),
+    YELLOW("Yellow", 60f, 0xFFE6FF00),
+    GREEN("Green", 120f, 0xFF00E676),
+    CYAN("Cyan", 180f, 0xFF00E5FF),
+    BLUE("Blue", 225f, 0xFF3D7BFF),
+    PURPLE("Purple", 275f, 0xFF9C27B0),
+    MAGENTA("Magenta", 320f, 0xFFFF00E5)
+}
+
+@Serializable
+data class HslChannelAdjustment(
+    val hueShift: Float = 0f,
+    val saturation: Float = 0f,
+    val brightness: Float = 0f
+) {
+    val isNeutral: Boolean
+        get() = hueShift == 0f && saturation == 0f && brightness == 0f
+}
+
+fun defaultHslAdjustments(): List<HslChannelAdjustment> = List(HslChannel.entries.size) { HslChannelAdjustment() }
+
+@Serializable
 data class ColorGrade(
     val lift: WheelGrade = WheelGrade(),
     val gamma: WheelGrade = WheelGrade(),
@@ -3917,14 +3963,31 @@ data class ColorGrade(
     val offset: WheelGrade = WheelGrade(),
     val temp: Float = 0f,
     val tint: Float = 0f,
+    val exposure: Float = 0f,
     val contrast: Float = 1.0f,
     val pivot: Float = 0.435f,
     val midDetail: Float = 0f,
     val colorBoost: Float = 0f,
     val shadows: Float = 0f,
     val highlights: Float = 0f,
-    val saturation: Float = 50f
+    val saturation: Float = 50f,
+    val hslEnabled: Boolean = true,
+    val hslAdjustments: List<HslChannelAdjustment> = defaultHslAdjustments()
 ) {
+    fun hslFor(channel: HslChannel): HslChannelAdjustment =
+        hslAdjustments.getOrNull(channel.ordinal) ?: HslChannelAdjustment()
+
+    fun withHsl(channel: HslChannel, adjustment: HslChannelAdjustment): ColorGrade {
+        val next = List(HslChannel.entries.size) { idx ->
+            if (idx == channel.ordinal) adjustment
+            else hslAdjustments.getOrNull(idx) ?: HslChannelAdjustment()
+        }
+        return copy(hslAdjustments = next)
+    }
+
+    val isHslNeutral: Boolean
+        get() = !hslEnabled || hslAdjustments.all { it.isNeutral }
+
     val isNeutral: Boolean
         get() = lift == WheelGrade() &&
             gamma == WheelGrade() &&
@@ -3932,13 +3995,15 @@ data class ColorGrade(
             offset == WheelGrade() &&
             temp == 0f &&
             tint == 0f &&
+            exposure == 0f &&
             contrast == 1.0f &&
             pivot == 0.435f &&
             midDetail == 0f &&
             colorBoost == 0f &&
             shadows == 0f &&
             highlights == 0f &&
-            saturation == 50f
+            saturation == 50f &&
+            isHslNeutral
 }
 
 @Serializable

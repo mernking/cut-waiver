@@ -480,9 +480,16 @@ class Compositor(
         uniform1("uSat", (grade.saturation / 50f).coerceIn(0f, 2.5f))
         uniform1("uTemp", grade.temp / 100f)
         uniform1("uTint", grade.tint / 100f)
+        uniform1("uExposure", grade.exposure / 100f)
         uniform1("uShadows", grade.shadows / 100f)
         uniform1("uHighlights", grade.highlights / 100f)
         uniform1("uColorBoost", grade.colorBoost / 100f)
+        uniform1("uHslEnabled", if (grade.isHslNeutral) 0f else 1f)
+        val hslLoc = GLES20.glGetUniformLocation(activeProgram, "uHsl")
+        if (hslLoc >= 0) {
+            val packed = com.example.engine.ColorMath.packHslUniformArray(grade)
+            GLES20.glUniform3fv(hslLoc, 8, packed, 0)
+        }
         GlUtil.drawQuad(gradeProgram, GlUtil.FULL_QUAD)
     }
 

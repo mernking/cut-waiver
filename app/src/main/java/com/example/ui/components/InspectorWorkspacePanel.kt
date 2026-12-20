@@ -184,6 +184,8 @@ fun InspectorWorkspacePanel(
         CaptionStylePreset?, Float?, TextAlignMode?, Boolean?, Boolean?,
         Long?, Long?, Long?, String?, String?
     ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
+    onUpdateWordTiming: (wordIndex: Int, newWord: String, startMs: Long?, endMs: Long?) -> Unit = { _, _, _, _ -> },
+    onRegroupCaptionWords: (wordsPerClip: Int) -> Unit = {},
     onUpdateTransform: (ClipTransform) -> Unit,
     onResetTransform: () -> Unit,
     onToggleKeyframeAtPlayhead: () -> Unit,
@@ -520,7 +522,9 @@ fun InspectorWorkspacePanel(
                         onImportSrtClick = onImportSrtClick,
                         onRunAutoCaptionsClick = onAutoCaptionClick,
                         onUploadCustomFontClick = onUploadCustomFontClick,
-                        onUpdateTextStyle = onUpdateTextStyle
+                        onUpdateTextStyle = onUpdateTextStyle,
+                        onUpdateWordTiming = onUpdateWordTiming,
+                        onRegroupCaptionWords = onRegroupCaptionWords
                     )
                     ActiveInspectorTab.TRANSFORM -> TransformInspectorPane(
                         clip = clip,

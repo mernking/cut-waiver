@@ -124,9 +124,34 @@ object ShaderLib {
         uniform float uSat;
         uniform float uTemp;
         uniform float uTint;
+        uniform float uExposure;
         uniform float uShadows;
         uniform float uHighlights;
         uniform float uColorBoost;
+        uniform float uHslEnabled;
+        uniform vec3 uHsl[8];
+
+        vec3 rgb2hsv(vec3 c) {
+            vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+            vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));
+            vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
+            float d = q.x - min(q.w, q.y);
+            float e = 1.0e-6;
+            return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+        }
+
+        vec3 hsv2rgb(vec3 c) {
+            vec4 K = vec4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
+            vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
+            return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
+        }
+
+        float hueBandWeight(float hDeg, float centerDeg, float halfWidthDeg) {
+            float d = abs(hDeg - centerDeg);
+            d = min(d, 360.0 - d);
+            float t = clamp(d / halfWidthDeg, 0.0, 1.0);
+            return 0.5 * (1.0 + cos(3.14159265 * t));
+        }
 
         void main() {
             vec4 src = texture2D(uTex, vUv);
@@ -137,6 +162,11 @@ object ShaderLib {
             c = c * gainV + uLift * (1.0 - c) + uOffset;
             vec3 gammaExp = clamp(1.0 - uGamma * 0.65, 0.25, 2.5);
             c = pow(clamp(c, 0.0, 1.0), gammaExp);
+
+            // Exposure (stops)
+            if (abs(uExposure) > 0.0005) {
+                c *= pow(2.0, uExposure * 1.5);
+            }
 
             // Temp & Tint
             c.r += uTemp * 0.14 - uTint * 0.06;
@@ -156,6 +186,35 @@ object ShaderLib {
             lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
             float satAmt = uSat + uColorBoost * (1.0 - abs(max(max(c.r, c.g), c.b) - min(min(c.r, c.g), c.b)));
             c = mix(vec3(lum), clamp(c, 0.0, 1.0), clamp(satAmt, 0.0, 2.5));
+
+            // 8-channel selective HSL targeting (Red/Orange/Yellow/Green/Cyan/Blue/Purple/Magenta)
+            if (uHslEnabled > 0.5) {
+                vec3 hsv = rgb2hsv(clamp(c, 0.0, 1.0));
+                float satMask = smoothstep(0.03, 0.18, hsv.y);
+                if (satMask > 0.001) {
+                    float hDeg = hsv.x * 360.0;
+                    float dH = 0.0;
+                    float dS = 0.0;
+                    float dV = 0.0;
+                    float w0 = hueBandWeight(hDeg, 0.0, 35.0);
+                    float w1 = hueBandWeight(hDeg, 30.0, 30.0);
+                    float w2 = hueBandWeight(hDeg, 60.0, 42.0);
+                    float w3 = hueBandWeight(hDeg, 120.0, 55.0);
+                    float w4 = hueBandWeight(hDeg, 180.0, 48.0);
+                    float w5 = hueBandWeight(hDeg, 225.0, 48.0);
+                    float w6 = hueBandWeight(hDeg, 275.0, 48.0);
+                    float w7 = hueBandWeight(hDeg, 320.0, 42.0);
+                    vec3 acc = uHsl[0] * w0 + uHsl[1] * w1 + uHsl[2] * w2 + uHsl[3] * w3
+                        + uHsl[4] * w4 + uHsl[5] * w5 + uHsl[6] * w6 + uHsl[7] * w7;
+                    dH = acc.x * 0.12;
+                    dS = acc.y;
+                    dV = acc.z * 0.45;
+                    hsv.x = fract(hsv.x + dH * satMask + 1.0);
+                    hsv.y = clamp(hsv.y * (1.0 + dS * satMask), 0.0, 1.0);
+                    hsv.z = clamp(hsv.z + dV * satMask * (0.25 + 0.75 * hsv.z), 0.0, 1.0);
+                    c = hsv2rgb(hsv);
+                }
+            }
 
             gl_FragColor = vec4(clamp(c, 0.0, 1.0), src.a);
         }

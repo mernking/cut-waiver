@@ -708,17 +708,13 @@ fun PreviewViewport(
                                 }
                                 if (stillBmp != null) {
                                     val tr = TransformMath.evaluateAt(clip, playheadMs)
-                                    val sAspect = clip.sourceWidth.coerceAtLeast(1).toFloat() / clip.sourceHeight.coerceAtLeast(1)
-                                    val pAspect = projectWidth.coerceAtLeast(1).toFloat() / projectHeight.coerceAtLeast(1)
-                                    val fX = if (sAspect < pAspect) sAspect / pAspect else 1f
-                                    val fY = if (sAspect > pAspect) pAspect / sAspect else 1f
                                     Image(
                                         bitmap = stillBmp.asImageBitmap(),
                                         contentDescription = null,
-                                        contentScale = ContentScale.FillBounds,
+                                        contentScale = ContentScale.Fit,
                                         modifier = Modifier.fillMaxSize().graphicsLayer {
                                             alpha = tr.opacity.coerceIn(0f, 1f)
-                                            scaleX = tr.scale * fX; scaleY = tr.scale * fY
+                                            scaleX = tr.scale; scaleY = tr.scale
                                             translationX = tr.offsetX * size.width
                                             translationY = tr.offsetY * size.height
                                             rotationZ = tr.rotationDeg
@@ -785,7 +781,7 @@ fun PreviewViewport(
                         Image(
                             bitmap = imageBitmap,
                             contentDescription = "Video composition preview",
-                            contentScale = ContentScale.FillBounds,
+                            contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize()
                         )
                     }

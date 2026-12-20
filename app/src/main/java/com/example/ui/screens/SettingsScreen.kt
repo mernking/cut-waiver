@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.VideoSettings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -49,7 +50,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -57,13 +62,17 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -124,10 +133,12 @@ fun SettingsScreen(
     onDownloadOnnxBundle: (OnnxModelBundle) -> Unit,
     onDeleteOnnxModels: () -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit = {},
-    onSelectAccentColor: (AppAccentColor) -> Unit = {}
+    onSelectAccentColor: (AppAccentColor) -> Unit = {},
+    onSelectCustomAccentColor: (Long?) -> Unit = {}
 ) {
     val colors = LocalGradenColors.current
     var selectedTab by rememberSaveable { mutableStateOf(SettingsTab.GENERAL) }
+    var showCustomAccentDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = colors.canvas,
@@ -307,7 +318,7 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 AppAccentColor.entries.forEach { accent ->
-                                    val isSelected = appSettings.accentColor == accent
+                                    val isSelected = appSettings.customAccentHex == null && appSettings.accentColor == accent
                                     val swatch = Color(accent.primaryHex)
                                     Column(
                                         modifier = Modifier
@@ -343,6 +354,67 @@ fun SettingsScreen(
                                         )
                                     }
                                 }
+                                val isCustomSelected = appSettings.customAccentHex != null
+                                val customSwatchColor = appSettings.customAccentHex?.let { Color(it or 0xFF000000L) }
+                                Column(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (isCustomSelected) colors.accentContainer else Color.Transparent)
+                                        .border(
+                                            width = if (isCustomSelected) 1.2.dp else 0.dp,
+                                            color = if (isCustomSelected) (customSwatchColor ?: colors.accent) else Color.Transparent,
+                                            shape = RoundedCornerShape(12.dp)
+                                        )
+                                        .clickable { showCustomAccentDialog = true }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        .testTag("settings_accent_custom"),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (customSwatchColor != null) {
+                                                    Brush.linearGradient(listOf(customSwatchColor, customSwatchColor))
+                                                } else {
+                                                    Brush.sweepGradient(
+                                                        listOf(
+                                                            Color(0xFFFF1744),
+                                                            Color(0xFFFFD600),
+                                                            Color(0xFF00E676),
+                                                            Color(0xFF00E5FF),
+                                                            Color(0xFF3D7BFF),
+                                                            Color(0xFFFF00E5),
+                                                            Color(0xFFFF1744)
+                                                        )
+                                                    )
+                                                }
+                                            )
+                                            .border(
+                                                width = if (isCustomSelected) 2.dp else 0.8.dp,
+                                                color = if (isCustomSelected) colors.textPrimary else colors.borderSubtle,
+                                                shape = CircleShape
+                                            )
+                                    )
+                                    Text(
+                                        text = "Custom",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isCustomSelected) colors.textPrimary else colors.textSecondary
+                                    )
+                                }
+                            }
+                            if (showCustomAccentDialog) {
+                                CustomAccentColorDialog(
+                                    initialHex = appSettings.customAccentHex ?: appSettings.accentColor.primaryHex,
+                                    onDismiss = { showCustomAccentDialog = false },
+                                    onConfirm = { hex ->
+                                        onSelectCustomAccentColor(hex)
+                                        showCustomAccentDialog = false
+                                    }
+                                )
                             }
                         }
 
@@ -1228,3 +1300,176 @@ private fun OnnxModelBundleRow(
         }
     }
 }
+
+@Composable
+private fun CustomAccentColorDialog(
+    initialHex: Long,
+    onDismiss: () -> Unit,
+    onConfirm: (Long) -> Unit
+) {
+    val colors = LocalGradenColors.current
+    val initHsv = remember(initialHex) {
+        FloatArray(3).also {
+            android.graphics.Color.colorToHSV((initialHex or 0xFF000000L).toInt(), it)
+        }
+    }
+    var hue by remember { mutableFloatStateOf(initHsv[0]) }
+    var sat by remember { mutableFloatStateOf(initHsv[1].coerceIn(0f, 1f)) }
+    var value by remember { mutableFloatStateOf(initHsv[2].coerceIn(0.15f, 1f)) }
+    val previewColor = remember(hue, sat, value) {
+        Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, value)))
+    }
+    var hexInput by remember {
+        mutableStateOf(String.format("%06X", (previewColor.toArgb() and 0xFFFFFF)))
+    }
+
+    fun syncHexFromHsv() {
+        hexInput = String.format("%06X", (android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, value)) and 0xFFFFFF))
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.panel,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(previewColor)
+                        .border(1.5.dp, colors.textPrimary.copy(alpha = 0.7f), CircleShape)
+                )
+                Text("Custom Accent Color", color = colors.textPrimary)
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(previewColor)
+                        .border(1.dp, colors.border, RoundedCornerShape(12.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "#${String.format("%06X", previewColor.toArgb() and 0xFFFFFF)}",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = if (
+                            (0.299f * previewColor.red + 0.587f * previewColor.green + 0.114f * previewColor.blue) > 0.5f
+                        ) Color(0xFF111115) else Color.White
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Hue (${hue.toInt()}°)", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(
+                                        Color(0xFFFF0000),
+                                        Color(0xFFFFFF00),
+                                        Color(0xFF00FF00),
+                                        Color(0xFF00FFFF),
+                                        Color(0xFF0000FF),
+                                        Color(0xFFFF00FF),
+                                        Color(0xFFFF0000)
+                                    )
+                                )
+                            )
+                    )
+                    Slider(
+                        value = hue,
+                        onValueChange = { hue = it; syncHexFromHsv() },
+                        valueRange = 0f..360f,
+                        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.Transparent, inactiveTrackColor = Color.Transparent),
+                        modifier = Modifier.testTag("custom_accent_hue_slider")
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Saturation (${(sat * 100).toInt()}%)", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                    Slider(
+                        value = sat,
+                        onValueChange = { sat = it; syncHexFromHsv() },
+                        valueRange = 0f..1f,
+                        colors = SliderDefaults.colors(thumbColor = previewColor, activeTrackColor = previewColor),
+                        modifier = Modifier.testTag("custom_accent_sat_slider")
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Brightness (${(value * 100).toInt()}%)", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                    Slider(
+                        value = value,
+                        onValueChange = { value = it; syncHexFromHsv() },
+                        valueRange = 0.15f..1f,
+                        colors = SliderDefaults.colors(thumbColor = previewColor, activeTrackColor = previewColor),
+                        modifier = Modifier.testTag("custom_accent_val_slider")
+                    )
+                }
+
+                OutlinedTextField(
+                    value = hexInput,
+                    onValueChange = { raw ->
+                        val cleaned = raw.trim().removePrefix("#").uppercase(Locale.US).filter { it in "0123456789ABCDEF" }.take(6)
+                        hexInput = cleaned
+                        if (cleaned.length == 6) {
+                            val parsed = cleaned.toLongOrNull(16)
+                            if (parsed != null) {
+                                val hsv = FloatArray(3)
+                                android.graphics.Color.colorToHSV((parsed or 0xFF000000L).toInt(), hsv)
+                                hue = hsv[0]
+                                sat = hsv[1]
+                                value = hsv[2].coerceIn(0.15f, 1f)
+                            }
+                        }
+                    },
+                    label = { Text("Hex Code") },
+                    prefix = { Text("#", color = colors.textSecondary) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = previewColor,
+                        unfocusedBorderColor = colors.border,
+                        focusedTextColor = colors.textPrimary,
+                        unfocusedTextColor = colors.textPrimary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("custom_accent_hex_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val argb = (previewColor.toArgb().toLong() and 0xFFFFFFFFL) or 0xFF000000L
+                    onConfirm(argb)
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = previewColor,
+                    contentColor = if (
+                        (0.299f * previewColor.red + 0.587f * previewColor.green + 0.114f * previewColor.blue) > 0.5f
+                    ) Color(0xFF111115) else Color.White
+                ),
+                modifier = Modifier.testTag("custom_accent_apply_button")
+            ) {
+                Text("Apply Color")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = colors.textSecondary)
+            }
+        }
+    )
+}
+

@@ -584,10 +584,14 @@ object MediaPipeline {
         }.getOrNull()
     }
 
-    /** Filesystem-safe project filename: the project name under the app brand "cweaver". */
+    /** Filesystem-safe project filename based directly on the project's actual name. */
     internal fun projectFileName(project: GradenProject): String {
-        val safe = project.name.trim().replace(Regex("[^A-Za-z0-9_-]"), "_").trim('_')
-        val base = if (safe.isBlank()) "cweaver_project" else "cweaver_$safe"
+        val safe = project.name.trim()
+            .replace(Regex("[^\\p{L}\\p{N} _-]"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim(' ', '.', '_', '-')
+            .take(80)
+        val base = safe.ifBlank { "Untitled_${project.id.replace("-", "").take(6).ifBlank { "1" }}" }
         return "$base.$PROJECT_EXTENSION"
     }
 
@@ -1516,7 +1520,7 @@ object MediaPipeline {
             }
 
             if (applyGrade) {
-                if (fastPlaybackMode) {
+                if (fastPlaybackMode && clip.colorGrade.isHslNeutral) {
                     fastColorFilter = ColorMatrixColorFilter(ColorMath.buildColorMatrix(clip.colorGrade))
                 } else {
                     val graded = ColorMath.applyPrecisionGrade(workingBmp, clip.colorGrade)

@@ -60,13 +60,24 @@ private val GradenShapes = Shapes(
 fun GradenTheme(
     themeMode: AppThemeMode = AppThemeMode.OBSIDIAN,
     accentColor: AppAccentColor = AppAccentColor.AMBER,
+    customAccentHex: Long? = null,
     content: @Composable () -> Unit
 ) {
-    val accent = Color(accentColor.primaryHex)
-    val accentPressed = Color(accentColor.pressedHex)
+    val accent = remember(accentColor, customAccentHex) {
+        if (customAccentHex != null) Color(customAccentHex or 0xFF000000L)
+        else Color(accentColor.primaryHex)
+    }
+    val accentPressed = remember(accentColor, customAccentHex) {
+        if (customAccentHex != null) {
+            val c = Color(customAccentHex or 0xFF000000L)
+            Color(red = (c.red * 0.78f), green = (c.green * 0.78f), blue = (c.blue * 0.78f), alpha = 1f)
+        } else {
+            Color(accentColor.pressedHex)
+        }
+    }
     val onAccent = if (accent.luminance() > 0.45f) Color(0xFF111115) else Color.White
 
-    val studioColors = remember(themeMode, accentColor) {
+    val studioColors = remember(themeMode, accentColor, customAccentHex) {
         when (themeMode) {
             AppThemeMode.OBSIDIAN -> GradenStudioColors(
                 accent = accent,

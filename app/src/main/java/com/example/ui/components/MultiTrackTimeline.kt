@@ -670,7 +670,8 @@ fun MultiTrackTimeline(
                                                         onDragSnapPreview = onDragSnapPreview,
                                                         onDragHoverChange = { hover -> internalDragHoverSlot = hover },
                                                         onCommitMove = onMoveClipWithTrack,
-                                                        onTrimDelta = { dStart, dEnd -> onTrimClip(clip.id, dStart, dEnd) }
+                                                        onTrimDelta = { dStart, dEnd -> onTrimClip(clip.id, dStart, dEnd) },
+                                                        onTrimEnd = onClearDragSnapPreview
                                                     )
                                                 }
                                             }
@@ -967,7 +968,8 @@ private fun TimelineClipBlock(
     onDragSnapPreview: (String, Long) -> Unit,
     onDragHoverChange: (Pair<Int, TrackCategory>?) -> Unit,
     onCommitMove: (String, Long, Int) -> Unit,
-    onTrimDelta: (Long, Long) -> Unit
+    onTrimDelta: (Long, Long) -> Unit,
+    onTrimEnd: () -> Unit = {}
 ) {
     val colors = LocalGradenColors.current
     val density = LocalDensity.current
@@ -1001,6 +1003,7 @@ private fun TimelineClipBlock(
     val liveLaneHeightPx by rememberUpdatedState(laneHeightPx)
     val liveOnCommitMove by rememberUpdatedState(onCommitMove)
     val liveOnTrimDelta by rememberUpdatedState(onTrimDelta)
+    val liveOnTrimEnd by rememberUpdatedState(onTrimEnd)
     val liveOnSelect by rememberUpdatedState(onSelect)
     val liveOnLongPress by rememberUpdatedState(onLongPress)
     val liveOnDismissMenu by rememberUpdatedState(onDismissMenu)
@@ -1409,7 +1412,9 @@ private fun TimelineClipBlock(
                     }
                     .pointerInput(clip.id) {
                         detectDragGestures(
-                            onDragStart = { liveOnDismissMenu() }
+                            onDragStart = { liveOnDismissMenu() },
+                            onDragEnd = { liveOnTrimEnd() },
+                            onDragCancel = { liveOnTrimEnd() }
                         ) { change, dragAmount ->
                             change.consume()
                             val deltaMs = ((dragAmount.x / liveZoom) * 1000f).toLong()
@@ -1429,7 +1434,9 @@ private fun TimelineClipBlock(
                     }
                     .pointerInput(clip.id) {
                         detectDragGestures(
-                            onDragStart = { liveOnDismissMenu() }
+                            onDragStart = { liveOnDismissMenu() },
+                            onDragEnd = { liveOnTrimEnd() },
+                            onDragCancel = { liveOnTrimEnd() }
                         ) { change, dragAmount ->
                             change.consume()
                             val deltaMs = ((dragAmount.x / liveZoom) * 1000f).toLong()

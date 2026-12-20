@@ -490,9 +490,16 @@ object GpuPreviewCompositor {
         GLES20.glUniform1f(GLES20.glGetUniformLocation(colorGradeProgram, "uSat"), (grade.saturation / 50f).coerceIn(0f, 2.5f))
         GLES20.glUniform1f(GLES20.glGetUniformLocation(colorGradeProgram, "uTemp"), grade.temp / 100f)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(colorGradeProgram, "uTint"), grade.tint / 100f)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(colorGradeProgram, "uExposure"), grade.exposure / 100f)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(colorGradeProgram, "uShadows"), grade.shadows / 100f)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(colorGradeProgram, "uHighlights"), grade.highlights / 100f)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(colorGradeProgram, "uColorBoost"), grade.colorBoost / 100f)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(colorGradeProgram, "uHslEnabled"), if (grade.isHslNeutral) 0f else 1f)
+        val hslLoc = GLES20.glGetUniformLocation(colorGradeProgram, "uHsl")
+        if (hslLoc >= 0) {
+            val packed = ColorMath.packHslUniformArray(grade)
+            GLES20.glUniform3fv(hslLoc, 8, packed, 0)
+        }
 
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
