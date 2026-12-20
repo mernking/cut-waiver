@@ -6,19 +6,33 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,6 +56,8 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.engine.formatBytesHuman
+import com.example.model.ExportStatus
 import com.example.model.MediaType
 import com.example.render.RenderProject
 import com.example.ui.screens.ColorScreen
@@ -578,6 +594,7 @@ fun GradenNavHost(
                 onToggleFullscreen = viewModel::toggleFullscreenPreview,
                 onHitTestTap = viewModel::hitTestAndSelectAt,
                 onApplyGroupTransformDelta = viewModel::applyGroupTransformDelta,
+                onSeek = { ms, final -> viewModel.seekTo(ms, fastMode = !final) },
                 onUpdateTrackVolume = viewModel::updateTrackVolume,
                 onUpdateTrackPan = viewModel::updateTrackPan,
                 onToggleTrackMute = viewModel::toggleTrackMute,
@@ -634,12 +651,42 @@ fun GradenNavHost(
                 onToggleNormalizeAudio = viewModel::toggleExportNormalizeAudio,
                 onPickExportsFolder = { exportsFolderLauncher.launch(null) },
                 onResetExportsFolder = { viewModel.updateCustomExportsDir(null) },
-                onRenderClick = viewModel::startExport,
+                onRenderClick = { viewModel.startExport(inBackground = false) },
+                onRenderInBackgroundClick = {
+                    viewModel.startExport(inBackground = true)
+                    navController.popBackStack()
+                },
+                onMoveToBackground = {
+                    viewModel.moveExportToBackground()
+                    navController.popBackStack()
+                },
                 onExportArchive = viewModel::exportProjectArchive,
                 onCancelExport = viewModel::cancelExport,
                 onDismissExportStatus = viewModel::dismissExportStatus
             )
         }
+        }
+
+        val inExportScreen = currentBackStackEntry?.destination?.hasRoute<ExportRoute>() == true
+        val bgStatus = uiState.exportStatus
+        if (uiState.isBackgroundRendering && !inExportScreen && bgStatus !is ExportStatus.Idle) {
+            BackgroundRenderBanner(
+                projectName = uiState.project.name,
+                formatLabel = uiState.exportSettings.format.label,
+                status = bgStatus,
+                onOpenExport = { navController.navigate(ExportRoute) { launchSingleTop = true } },
+                onCancelOrDismiss = {
+                    if (bgStatus is ExportStatus.Rendering) {
+                        viewModel.cancelExport()
+                    } else {
+                        viewModel.dismissExportStatus()
+                    }
+                },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            )
         }
 
         if (uiState.isInitializingApp || uiState.isLoadingProjectMedia) {
@@ -689,5 +736,125 @@ fun GradenNavHost(
             }
         }
     }
+    }
+}
+
+@Composable
+private fun BackgroundRenderBanner(
+    projectName: String,
+    formatLabel: String,
+    status: ExportStatus,
+    onOpenExport: () -> Unit,
+    onCancelOrDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalGradenColors.current
+    Column(
+        modifier = modifier
+            .widthIn(max = 460.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.panel.copy(alpha = 0.96f))
+            .border(
+                width = 0.9.dp,
+                color = when (status) {
+                    is ExportStatus.Completed -> colors.audioGreen
+                    is ExportStatus.Failed -> colors.error
+                    else -> colors.accent
+                },
+                shape = RoundedCornerShape(14.dp)
+            )
+            .clickable(onClick = onOpenExport)
+            .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp)
+            .testTag("background_render_banner"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            when (status) {
+                is ExportStatus.Rendering -> {
+                    CircularProgressIndicator(
+                        progress = { (status.progressPercent / 100f).coerceIn(0f, 1f) },
+                        color = colors.accent,
+                        trackColor = colors.card,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                is ExportStatus.Completed -> {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = "Export Complete",
+                        tint = colors.audioGreen,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                is ExportStatus.Failed -> {
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = "Export Failed",
+                        tint = colors.error,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                ExportStatus.Idle -> Unit
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                val headline = when (status) {
+                    is ExportStatus.Rendering -> "Background Render · ${status.progressPercent}% ($formatLabel)"
+                    is ExportStatus.Completed -> "$projectName exported (${formatBytesHuman(status.fileSizeBytes)})"
+                    is ExportStatus.Failed -> "Background render failed"
+                    ExportStatus.Idle -> ""
+                }
+                val detail = when (status) {
+                    is ExportStatus.Rendering -> status.stageLabel
+                    is ExportStatus.Completed -> "Tap to view export details"
+                    is ExportStatus.Failed -> status.message
+                    ExportStatus.Idle -> ""
+                }
+                Text(
+                    text = headline,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.textPrimary,
+                    maxLines = 1
+                )
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary,
+                    maxLines = 1
+                )
+            }
+
+            IconButton(
+                onClick = onCancelOrDismiss,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("background_render_dismiss_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = if (status is ExportStatus.Rendering) "Cancel background render" else "Dismiss export status",
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+        if (status is ExportStatus.Rendering) {
+            LinearProgressIndicator(
+                progress = { (status.progressPercent / 100f).coerceIn(0f, 1f) },
+                color = colors.accent,
+                trackColor = colors.card,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 8.dp)
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(2.dp))
+            )
+        }
     }
 }

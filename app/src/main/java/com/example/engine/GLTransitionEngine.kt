@@ -46,7 +46,8 @@ object GLTransitionEngine {
         fromBmp: Bitmap?,
         toBmp: Bitmap,
         transition: ClipTransition,
-        progress: Float
+        progress: Float,
+        transparentBlankBackdrop: Boolean = false
     ): Bitmap {
         val p = progress.coerceIn(0f, 1f)
         val w = toBmp.width.coerceAtLeast(1)
@@ -54,7 +55,7 @@ object GLTransitionEngine {
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         val baseFrom = fromBmp ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
-            eraseColor(Color.rgb(12, 12, 14))
+            eraseColor(if (transparentBlankBackdrop) Color.TRANSPARENT else Color.rgb(12, 12, 14))
         }
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 

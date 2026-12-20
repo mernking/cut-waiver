@@ -51,6 +51,7 @@ class Compositor(
     private val outH: Int
 ) {
     private val drawProgram = GlUtil.link(ShaderLib.QUAD_VERTEX, ShaderLib.DRAW_FRAGMENT)
+    private val premultDrawProgram = GlUtil.link(ShaderLib.QUAD_VERTEX, ShaderLib.PREMULTIPLIED_DRAW_FRAGMENT)
     private val oesProgram = GlUtil.link(ShaderLib.OES_VERTEX, ShaderLib.OES_DRAW_FRAGMENT)
     private val blitProgram = GlUtil.link(ShaderLib.QUAD_VERTEX, ShaderLib.SIMPLE_BLIT_FRAGMENT)
     private val gradeProgram = GlUtil.link(ShaderLib.QUAD_VERTEX, ShaderLib.COLOR_GRADE_FRAGMENT)
@@ -107,7 +108,21 @@ class Compositor(
                     blend(transTarget.texture, accum, 1f)
                     i += 2
                     continue
+                } else {
+                    drawLayerInto(layer, fromTarget)
+                    if (layer.order == 0) clearSolidBlack(toTarget) else clearTarget(toTarget)
+                    runTransition(layer, transition.type, progress = transition.progress)
+                    blend(transTarget.texture, accum, 1f)
+                    i++
+                    continue
                 }
+            } else if (transition != null && transition.role == TransitionRole.TO) {
+                if (layer.order == 0) clearSolidBlack(fromTarget) else clearTarget(fromTarget)
+                drawLayerInto(layer, toTarget)
+                runTransition(layer, transition.type, progress = transition.progress)
+                blend(transTarget.texture, accum, 1f)
+                i++
+                continue
             }
             val texture = renderLayer(layer)
             if (texture != 0) blend(texture, accum, 1f)
@@ -562,15 +577,19 @@ class Compositor(
         useProgram(program)
         bind(fromTarget.texture, 0, "uFromTex")
         bind(toTarget.texture, 1, "uToTex")
-        uniform1("progress", progress.coerceIn(0.001f, 0.999f))
+        val progLoc = GLES20.glGetUniformLocation(program, "progress")
+        if (progLoc >= 0) GLES20.glUniform1f(progLoc, progress.coerceIn(0.001f, 0.999f))
         val smooth = layer.transition?.smoothness ?: 0.28f
-        uniform1("smoothness", smooth.coerceIn(0.02f, 1f))
+        val smoothLoc = GLES20.glGetUniformLocation(program, "smoothness")
+        if (smoothLoc >= 0) GLES20.glUniform1f(smoothLoc, smooth.coerceIn(0.02f, 1f))
         val angle = layer.transition?.angleDeg ?: 0f
         val rad = Math.toRadians(angle.toDouble())
-        GLES20.glUniform2f(
-            GLES20.glGetUniformLocation(program, "direction"),
-            cos(rad).toFloat(), sin(rad).toFloat()
-        )
+        val dirLoc = GLES20.glGetUniformLocation(program, "direction")
+        if (dirLoc >= 0) GLES20.glUniform2f(dirLoc, cos(rad).toFloat(), sin(rad).toFloat())
+        val ratioLoc = GLES20.glGetUniformLocation(program, "ratio")
+        if (ratioLoc >= 0) GLES20.glUniform1f(ratioLoc, canvasW.toFloat() / canvasH.coerceAtLeast(1).toFloat())
+        val colorLoc = GLES20.glGetUniformLocation(program, "color")
+        if (colorLoc >= 0) GLES20.glUniform3f(colorLoc, 0.9f, 0.4f, 0.2f)
         GlUtil.drawQuad(program, GlUtil.FULL_QUAD)
     }
 
@@ -586,6 +605,14 @@ class Compositor(
         GLES20.glViewport(0, 0, target.width, target.height)
         GLES20.glDisable(GLES20.GL_BLEND)
         GLES20.glClearColor(0f, 0f, 0f, 0f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+    }
+
+    private fun clearSolidBlack(target: Target) {
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, target.fbo)
+        GLES20.glViewport(0, 0, target.width, target.height)
+        GLES20.glDisable(GLES20.GL_BLEND)
+        GLES20.glClearColor(0f, 0f, 0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
     }
 
@@ -637,15 +664,15 @@ class Compositor(
         GlUtil.drawQuad(blitProgram, GlUtil.FULL_QUAD)
     }
 
-    /** Premultiplied source-over. */
+    /** Premultiplied source-over from an already-premultiplied FBO texture. */
     private fun blend(texture: Int, target: Target, alpha: Float) {
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, target.fbo)
         GLES20.glViewport(0, 0, target.width, target.height)
-        useProgram(drawProgram)
+        useProgram(premultDrawProgram)
         enablePremultipliedBlend(true)
         bind(texture, 0, "uTex")
         uniform1("uAlpha", alpha)
-        GlUtil.drawQuad(drawProgram, GlUtil.FULL_QUAD)
+        GlUtil.drawQuad(premultDrawProgram, GlUtil.FULL_QUAD)
     }
 
     private fun enablePremultipliedBlend(enabled: Boolean) {
@@ -775,7 +802,7 @@ class Compositor(
         imageTextures.clear()
         for ((_, bitmap) in overlayCache.values) runCatching { bitmap.recycle() }
         overlayCache.clear()
-        listOf(drawProgram, oesProgram, blitProgram, gradeProgram, fxProgram, cutoutProgram, isolateProgram)
+        listOf(drawProgram, premultDrawProgram, oesProgram, blitProgram, gradeProgram, fxProgram, cutoutProgram, isolateProgram)
             .forEach { runCatching { GLES20.glDeleteProgram(it) } }
         transitionPrograms.values.forEach { runCatching { GLES20.glDeleteProgram(it) } }
         transitionPrograms.clear()

@@ -1129,7 +1129,8 @@ object MediaPipeline {
                     outH = outH,
                     decodeProxyMode = decodeProxyMode,
                     bypassGradeForClipId = bypassGradeForClipId,
-                    fastPlaybackMode = fastPlaybackMode
+                    fastPlaybackMode = fastPlaybackMode,
+                    bottomTrackId = trackOrder.firstOrNull()?.id
                 )
                 val snapshot = output.copy(Bitmap.Config.ARGB_8888, false)
                 synchronized(baseLayerLock) {
@@ -1148,7 +1149,8 @@ object MediaPipeline {
                 outH = outH,
                 decodeProxyMode = decodeProxyMode,
                 bypassGradeForClipId = bypassGradeForClipId,
-                fastPlaybackMode = fastPlaybackMode
+                fastPlaybackMode = fastPlaybackMode,
+                bottomTrackId = trackOrder.firstOrNull()?.id
             )
         } else {
             canvas.drawColor(Color.rgb(12, 12, 14))
@@ -1162,7 +1164,8 @@ object MediaPipeline {
                 outH = outH,
                 decodeProxyMode = decodeProxyMode,
                 bypassGradeForClipId = bypassGradeForClipId,
-                fastPlaybackMode = fastPlaybackMode
+                fastPlaybackMode = fastPlaybackMode,
+                bottomTrackId = trackOrder.firstOrNull()?.id
             )
         }
         output
@@ -1178,9 +1181,11 @@ object MediaPipeline {
         outH: Int,
         decodeProxyMode: Boolean,
         bypassGradeForClipId: String?,
-        fastPlaybackMode: Boolean
+        fastPlaybackMode: Boolean,
+        bottomTrackId: String? = tracks.firstOrNull()?.id
     ) {
         for (track in tracks) {
+            val isOverlayTrack = bottomTrackId != null && track.id != bottomTrackId
             val trackClipsSorted = clipsByTrack[track.id] ?: continue
             val activeClips = trackClipsSorted.filter {
                 playheadMs >= it.startTimeMs && playheadMs < it.endTimeMs
@@ -1206,7 +1211,8 @@ object MediaPipeline {
                         fastPlaybackMode = fastPlaybackMode
                     ) ?: continue
 
-                    val prevClip = trackClipsSorted.lastOrNull { it.endTimeMs <= clip.startTimeMs }
+                    val prevClip = trackClipsSorted.lastOrNull { it.id != clip.id && it.endTimeMs <= clip.startTimeMs }
+                        ?: trackClipsSorted.lastOrNull { it.id != clip.id && it.startTimeMs < clip.startTimeMs && it.endTimeMs <= clip.startTimeMs + 150L }
                     val fromCanvasBmp = if (prevClip != null) {
                         val tailMs = (prevClip.endTimeMs - 33L).coerceAtLeast(prevClip.startTimeMs)
                         renderSingleClipToCanvas(
@@ -1225,12 +1231,14 @@ object MediaPipeline {
                         fromBmp = fromCanvasBmp,
                         toBmp = toCanvasBmp,
                         transition = trIn,
-                        progress = trInProgress
+                        progress = trInProgress,
+                        transparentBlankBackdrop = isOverlayTrack
                     ) ?: GLTransitionEngine.blendFrames(
                         fromBmp = fromCanvasBmp,
                         toBmp = toCanvasBmp,
                         transition = trIn,
-                        progress = trInProgress
+                        progress = trInProgress,
+                        transparentBlankBackdrop = isOverlayTrack
                     )
                     canvas.drawBitmap(blended, 0f, 0f, null)
                     if (!GpuPreviewCompositor.ownsBitmap(blended)) blended.recycle()
@@ -1248,7 +1256,8 @@ object MediaPipeline {
                         fastPlaybackMode = fastPlaybackMode
                     ) ?: continue
 
-                    val nextClip = trackClipsSorted.firstOrNull { it.startTimeMs >= clip.endTimeMs }
+                    val nextClip = trackClipsSorted.firstOrNull { it.id != clip.id && it.startTimeMs >= clip.endTimeMs }
+                        ?: trackClipsSorted.firstOrNull { it.id != clip.id && it.endTimeMs > clip.endTimeMs && it.startTimeMs >= clip.endTimeMs - 150L }
                     val toCanvasBmp = if (nextClip != null) {
                         renderSingleClipToCanvas(
                             context = context,
@@ -1263,18 +1272,20 @@ object MediaPipeline {
                     } else null
 
                     val safeToBmp = toCanvasBmp ?: Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888).apply {
-                        eraseColor(Color.rgb(12, 12, 14))
+                        eraseColor(if (isOverlayTrack) Color.TRANSPARENT else Color.rgb(12, 12, 14))
                     }
                     val blended = GpuPreviewCompositor.blendTransitionGpu(
                         fromBmp = fromCanvasBmp,
                         toBmp = safeToBmp,
                         transition = trOut,
-                        progress = trOutProgress
+                        progress = trOutProgress,
+                        transparentBlankBackdrop = isOverlayTrack
                     ) ?: GLTransitionEngine.blendFrames(
                         fromBmp = fromCanvasBmp,
                         toBmp = safeToBmp,
                         transition = trOut,
-                        progress = trOutProgress
+                        progress = trOutProgress,
+                        transparentBlankBackdrop = isOverlayTrack
                     )
                     canvas.drawBitmap(blended, 0f, 0f, null)
                     if (!GpuPreviewCompositor.ownsBitmap(blended)) blended.recycle()

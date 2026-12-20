@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -55,9 +60,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.engine.estimateExportSizeBytes
 import com.example.engine.formatBytesHuman
 import com.example.engine.formatTimecode
@@ -85,16 +92,40 @@ fun ExportScreen(
     onPickExportsFolder: () -> Unit = {},
     onResetExportsFolder: () -> Unit = {},
     onRenderClick: () -> Unit,
+    onRenderInBackgroundClick: () -> Unit = {},
+    onMoveToBackground: () -> Unit = {},
     onExportArchive: () -> Unit = {},
     onCancelExport: () -> Unit,
     onDismissExportStatus: () -> Unit
 ) {
+    val context = LocalContext.current
     val colors = LocalGradenColors.current
     val settings = uiState.exportSettings
     val estBytes = estimateExportSizeBytes(uiState.project.totalDurationMs, settings.bitrateMbps)
 
     var customWText by remember(settings.customWidth) { mutableStateOf(settings.customWidth.toString()) }
     var customHText by remember(settings.customHeight) { mutableStateOf(settings.customHeight.toString()) }
+
+    var pendingBgAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        pendingBgAction?.invoke()
+        pendingBgAction = null
+    }
+    val launchInBackgroundWithPermission: (() -> Unit) -> Unit = { action ->
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingBgAction = action
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            action()
+        }
+    }
 
     Scaffold(
         containerColor = colors.canvas,
@@ -581,18 +612,17 @@ fun ExportScreen(
             }
 
             // Bottom Sticky Render Bar
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(colors.panel)
                     .border(0.6.dp, colors.borderSubtle)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 val barW = if (settings.resolutionPreset == ResolutionPreset.TIMELINE) uiState.project.width else settings.effectiveWidth
                 val barH = if (settings.resolutionPreset == ResolutionPreset.TIMELINE) uiState.project.height else settings.effectiveHeight
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     when (settings.format) {
                         ExportFormat.GIF -> {
                             val longest = maxOf(barW, barH).coerceAtLeast(1)
@@ -669,23 +699,53 @@ fun ExportScreen(
                     else -> "Render"
                 }
 
-                Button(
-                    onClick = onRenderClick,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.accent,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    ),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .height(48.dp)
-                        .testTag("export_render_button")
+                val supportsBackgroundRender = settings.format == ExportFormat.MP4 ||
+                    settings.format == ExportFormat.MOV ||
+                    settings.format == ExportFormat.GIF ||
+                    settings.format == ExportFormat.M4A ||
+                    settings.format == ExportFormat.WAV
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = actionLabel,
-                        style = MaterialTheme.typography.titleSmall,
-                        modifier = Modifier.padding(horizontal = 12.dp)
-                    )
+                    if (supportsBackgroundRender) {
+                        OutlinedButton(
+                            onClick = { launchInBackgroundWithPermission(onRenderInBackgroundClick) },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .height(48.dp)
+                                .testTag("export_background_button")
+                        ) {
+                            Text(
+                                text = "Render in Background",
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = onRenderClick,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.accent,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .height(48.dp)
+                            .testTag("export_render_button")
+                    ) {
+                        Text(
+                            text = actionLabel,
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                        )
+                    }
                 }
             }
         }
@@ -720,8 +780,21 @@ fun ExportScreen(
                         )
                     }
                 },
+                dismissButton = {
+                    TextButton(
+                        onClick = { launchInBackgroundWithPermission(onMoveToBackground) },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("export_dialog_background_button")
+                    ) {
+                        Text("Render in Background", color = colors.accent)
+                    }
+                },
                 confirmButton = {
-                    TextButton(onClick = onCancelExport) {
+                    TextButton(
+                        onClick = onCancelExport,
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
                         Text("Cancel", color = colors.error)
                     }
                 }

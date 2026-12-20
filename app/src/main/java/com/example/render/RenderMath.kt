@@ -119,8 +119,9 @@ object RenderMath {
                 if (from != null) { out += from; order++ }
                 if (to != null) { out += to; order++ }
             } else {
+                val soloTr = soloTransitionFor(clip, timelineMs)
                 val source = sourceTimeMs(clip, timelineMs)
-                val layer = layerOf(clip, track, timelineMs, source, order, bypassGradeForClipId, null)
+                val layer = layerOf(clip, track, timelineMs, source, order, bypassGradeForClipId, soloTr)
                 if (layer != null) { out += layer; order++ }
             }
         }
@@ -167,15 +168,17 @@ object RenderMath {
     }
 
     /**
-     * `transitionIn` wins over `transitionOut`, matching `MediaPipeline`'s else-if. The
-     * counterpart must exist on the same track; a transition at the very start or end of a
-     * track degrades to a hard cut rather than inventing a black frame.
+     * `transitionIn` wins over `transitionOut`, matching `MediaPipeline`'s else-if.
+     * Prefers adjacent/preceding neighbor on the same track (with small overlap tolerance);
+     * if none exists, [soloTransitionFor] still lets the clip transition cleanly in/out.
      */
     private fun transitionFor(clips: List<TimelineClip>, clip: TimelineClip, timelineMs: Long): Pair? {
         clip.transitionIn?.let { tr ->
             val p = inProgress(tr, clip.startTimeMs, clip.endTimeMs, timelineMs)
             if (p != null) {
-                val prev = clips.lastOrNull { it.endTimeMs <= clip.startTimeMs } ?: return@let
+                val prev = clips.lastOrNull { it.id != clip.id && it.endTimeMs <= clip.startTimeMs }
+                    ?: clips.lastOrNull { it.id != clip.id && it.startTimeMs < clip.startTimeMs && it.endTimeMs <= clip.startTimeMs + 150L }
+                    ?: return@let
                 val tail = (prev.endTimeMs - TRANSITION_TAIL_MS).coerceAtLeast(prev.startTimeMs)
                 return Pair(
                     from = prev, to = clip,
@@ -190,7 +193,9 @@ object RenderMath {
         clip.transitionOut?.let { tr ->
             val p = outProgress(tr, clip.startTimeMs, clip.endTimeMs, timelineMs)
             if (p != null) {
-                val next = clips.firstOrNull { it.startTimeMs >= clip.endTimeMs } ?: return@let
+                val next = clips.firstOrNull { it.id != clip.id && it.startTimeMs >= clip.endTimeMs }
+                    ?: clips.firstOrNull { it.id != clip.id && it.endTimeMs > clip.endTimeMs && it.startTimeMs >= clip.endTimeMs - 150L }
+                    ?: return@let
                 val head = next.startTimeMs
                 return Pair(
                     from = clip, to = next,
@@ -199,6 +204,36 @@ object RenderMath {
                     type = tr.type, progress = p,
                     smoothness = tr.smoothness, angleDeg = tr.angleDeg,
                     pairId = "${clip.id}:out"
+                )
+            }
+        }
+        return null
+    }
+
+    private fun soloTransitionFor(clip: TimelineClip, timelineMs: Long): TransitionDraw? {
+        clip.transitionIn?.let { tr ->
+            val p = inProgress(tr, clip.startTimeMs, clip.endTimeMs, timelineMs)
+            if (p != null) {
+                return TransitionDraw(
+                    pairId = "${clip.id}:in",
+                    type = tr.type,
+                    progress = p,
+                    role = TransitionRole.TO,
+                    smoothness = tr.smoothness,
+                    angleDeg = tr.angleDeg
+                )
+            }
+        }
+        clip.transitionOut?.let { tr ->
+            val p = outProgress(tr, clip.startTimeMs, clip.endTimeMs, timelineMs)
+            if (p != null) {
+                return TransitionDraw(
+                    pairId = "${clip.id}:out",
+                    type = tr.type,
+                    progress = p,
+                    role = TransitionRole.FROM,
+                    smoothness = tr.smoothness,
+                    angleDeg = tr.angleDeg
                 )
             }
         }

@@ -211,7 +211,8 @@ object GpuPreviewCompositor {
         fromBmp: Bitmap?,
         toBmp: Bitmap,
         transition: ClipTransition,
-        progress: Float
+        progress: Float,
+        transparentBlankBackdrop: Boolean = false
     ): Bitmap? {
         if (eglFailed || transition.type == GLTransitionType.NONE) return null
         return runOnGlThread {
@@ -227,7 +228,7 @@ object GpuPreviewCompositor {
             val fromTex = if (fromBmp != null) {
                 uploadTempTexture(fromBmp)
             } else {
-                createSolidColorTexture(0xFF0C0C0E.toInt(), 2, 2)
+                createSolidColorTexture(if (transparentBlankBackdrop) 0x00000000 else 0xFF0C0C0E.toInt(), 2, 2)
             }
             if (fromTex == null || fromTex == 0) {
                 GLES20.glDeleteTextures(1, intArrayOf(toTex), 0)
@@ -237,6 +238,7 @@ object GpuPreviewCompositor {
             try {
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboIds[0])
                 GLES20.glViewport(0, 0, w, h)
+                GLES20.glDisable(GLES20.GL_BLEND)
                 GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
                 GLES20.glScissor(0, 0, w, h)
                 GLES20.glUseProgram(prog)
@@ -250,7 +252,8 @@ object GpuPreviewCompositor {
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, toTex)
                 GLES20.glUniform1i(GLES20.glGetUniformLocation(prog, "uToTex"), 1)
 
-                GLES20.glUniform1f(GLES20.glGetUniformLocation(prog, "progress"), progress.coerceIn(0.001f, 0.999f))
+                val progLoc = GLES20.glGetUniformLocation(prog, "progress")
+                if (progLoc >= 0) GLES20.glUniform1f(progLoc, progress.coerceIn(0.001f, 0.999f))
                 val smLoc = GLES20.glGetUniformLocation(prog, "smoothness")
                 if (smLoc >= 0) GLES20.glUniform1f(smLoc, transition.smoothness.coerceIn(0.02f, 1f))
                 val dirLoc = GLES20.glGetUniformLocation(prog, "direction")
@@ -258,6 +261,10 @@ object GpuPreviewCompositor {
                     val rad = Math.toRadians(transition.angleDeg.toDouble())
                     GLES20.glUniform2f(dirLoc, cos(rad).toFloat(), sin(rad).toFloat())
                 }
+                val ratioLoc = GLES20.glGetUniformLocation(prog, "ratio")
+                if (ratioLoc >= 0) GLES20.glUniform1f(ratioLoc, w.toFloat() / h.coerceAtLeast(1).toFloat())
+                val colorLoc = GLES20.glGetUniformLocation(prog, "color")
+                if (colorLoc >= 0) GLES20.glUniform3f(colorLoc, 0.9f, 0.4f, 0.2f)
 
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
                 readFboToBitmap(fboIds[0], w, h)
@@ -624,25 +631,7 @@ object GpuPreviewCompositor {
 
     private fun getOrCompileTransitionProgram(type: GLTransitionType): Int {
         transitionPrograms[type]?.let { return it }
-        val frag = """
-            precision mediump float;
-            varying vec2 vUv;
-            uniform sampler2D uFromTex;
-            uniform sampler2D uToTex;
-            uniform float progress;
-            uniform float smoothness;
-            uniform vec2 direction;
-            vec4 getFromColor(vec2 uv) {
-                return texture2D(uFromTex, clamp(uv, 0.0, 1.0));
-            }
-            vec4 getToColor(vec2 uv) {
-                return texture2D(uToTex, clamp(uv, 0.0, 1.0));
-            }
-            ${type.glslCode}
-            void main() {
-                gl_FragColor = transition(vUv);
-            }
-        """.trimIndent()
+        val frag = com.example.render.gl.ShaderLib.transitionFragment(type)
         val prog = buildProgram(QUAD_VERTEX_SHADER, frag)
         if (prog != 0) transitionPrograms[type] = prog
         return prog

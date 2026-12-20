@@ -71,6 +71,17 @@ object ShaderLib {
         }
     """
 
+    /** Draws an already-premultiplied RGBA FBO texture without double-multiplying alpha. */
+    const val PREMULTIPLIED_DRAW_FRAGMENT: String = """
+        precision mediump float;
+        varying vec2 vUv;
+        uniform sampler2D uTex;
+        uniform float uAlpha;
+        void main() {
+            gl_FragColor = texture2D(uTex, vUv) * uAlpha;
+        }
+    """
+
     /** OES variant of [DRAW_FRAGMENT]. */
     const val OES_DRAW_FRAGMENT: String = """
         #extension GL_OES_EGL_image_external : require
@@ -420,6 +431,7 @@ object ShaderLib {
         uniform float progress;
         uniform float smoothness;
         uniform vec2 direction;
+        uniform float ratio;
         vec4 getFromColor(vec2 uv) {
             return texture2D(uFromTex, clamp(uv, 0.0, 1.0));
         }

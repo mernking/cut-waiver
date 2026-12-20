@@ -92,7 +92,7 @@ object TransitionPreview {
                 from.tx = -e; from.alpha = 1f - 0.35f * e; from.sx = 1f - 0.05f * e
                 to.tx = 1f - e
             }
-            GLTransitionType.SLIDE_AWAY -> { from.tx = p; to.alpha = 1f }
+            GLTransitionType.SLIDE_AWAY -> { sink.onTop = true; from.tx = p; to.alpha = 1f }
             GLTransitionType.SPLIT_SLIDE_IN -> {
                 val e = ease(p)
                 to.left = 0f; to.right = 0.5f
@@ -182,8 +182,9 @@ object TransitionPreview {
                 from.alpha = 1f - p; to.alpha = p
             }
             GLTransitionType.LUMINANCE_MELT, GLTransitionType.DOOM_MELT -> {
+                sink.onTop = true
                 from.ty = p * 0.85f; from.sy = 1f - p * 0.2f
-                to.alpha = p * p
+                to.alpha = 0.25f + p * 0.75f
             }
             // Stylized / pixel effects: fade fallback (exact in shader paths)
             GLTransitionType.GLITCH, GLTransitionType.GLITCH_BANDS, GLTransitionType.GLITCH_FLICKER,

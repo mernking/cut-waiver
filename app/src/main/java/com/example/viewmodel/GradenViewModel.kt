@@ -15,6 +15,8 @@ import com.example.render.proxy.DeviceProfiler
 import com.example.render.proxy.ProxyBuilder
 import com.example.render.proxy.ProxyStore
 import com.example.engine.MediaPipeline
+import com.example.render.export.BackgroundRenderCoordinator
+import com.example.render.export.BackgroundRenderService
 import com.example.render.export.ExportEngine
 import com.example.engine.OnnxModelBundle
 import com.example.engine.OnnxModelStatus
@@ -142,6 +144,7 @@ data class EditorUiState(
     val statusToast: String? = null,
     val exportSettings: ExportSettings = ExportSettings(),
     val exportStatus: ExportStatus = ExportStatus.Idle,
+    val isBackgroundRendering: Boolean = false,
     /** Proxy job currently running ((assetId, kind, percent)); null when idle. */
     val proxyJob: ProxyUiJob? = null,
     /** (assetId, kind) → attempt count for retries in flight; shown as "retrying". */
@@ -4195,13 +4198,39 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun startExport() {
+    fun startExport(inBackground: Boolean = false) {
         val state = _uiState.value
         cancelExportFn?.invoke()
         // An export needs every hardware codec the phone has; hold proxy jobs while it runs.
         proxyBuilder.held = true
         layerEngine.releaseIdleSlots()
         MediaPipeline.releaseExactFrameGrabber()
+        val projectName = state.project.name
+        val formatLabel = state.exportSettings.format.label
+        BackgroundRenderCoordinator.beginSession(
+            projectName = projectName,
+            formatLabel = formatLabel,
+            onCancel = { cancelExport() }
+        )
+        _uiState.update {
+            it.copy(
+                isBackgroundRendering = inBackground,
+                exportStatus = ExportStatus.Rendering(0, "Preparing export…"),
+                statusToast = if (inBackground) "Rendering $formatLabel in background…" else it.statusToast
+            )
+        }
+        if (inBackground) {
+            BackgroundRenderService.start(
+                context = appContext,
+                projectName = projectName,
+                formatLabel = formatLabel,
+                progressPercent = 0,
+                stageLabel = "Preparing export…"
+            )
+        }
+        var lastNotifPct = -1
+        var lastNotifTimeMs = 0L
+        var lastNotifStage = ""
         cancelExportFn = ExportEngine(appContext).start(
             project = state.project,
             settings = state.exportSettings,
@@ -4209,22 +4238,104 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             playheadMs = state.playheadMs,
             onStatus = { status ->
                 _uiState.update { it.copy(exportStatus = status) }
-                if (status is ExportStatus.Completed || status is ExportStatus.Failed) {
-                    proxyBuilder.held = false
+                BackgroundRenderCoordinator.updateStatus(status)
+                val bgActive = _uiState.value.isBackgroundRendering
+                when (status) {
+                    is ExportStatus.Rendering -> {
+                        if (bgActive) {
+                            val now = SystemClock.elapsedRealtime()
+                            if (status.progressPercent != lastNotifPct ||
+                                status.stageLabel != lastNotifStage ||
+                                now - lastNotifTimeMs >= 450L
+                            ) {
+                                lastNotifPct = status.progressPercent
+                                lastNotifStage = status.stageLabel
+                                lastNotifTimeMs = now
+                                BackgroundRenderService.updateProgress(
+                                    context = appContext,
+                                    projectName = projectName,
+                                    formatLabel = formatLabel,
+                                    progressPercent = status.progressPercent,
+                                    stageLabel = status.stageLabel,
+                                    estimatedRemainingMs = status.estimatedRemainingMs
+                                )
+                            }
+                        }
+                    }
+                    is ExportStatus.Completed -> {
+                        proxyBuilder.held = false
+                        if (bgActive) {
+                            BackgroundRenderService.notifyCompleted(
+                                context = appContext,
+                                projectName = projectName,
+                                outputPath = status.outputPath,
+                                fileSizeBytes = status.fileSizeBytes
+                            )
+                            _uiState.update {
+                                it.copy(statusToast = "Background render complete: ${status.outputPath}")
+                            }
+                        }
+                    }
+                    is ExportStatus.Failed -> {
+                        proxyBuilder.held = false
+                        if (bgActive) {
+                            BackgroundRenderService.notifyFailed(
+                                context = appContext,
+                                projectName = projectName,
+                                message = status.message
+                            )
+                            _uiState.update {
+                                it.copy(statusToast = "Background render failed: ${status.message}")
+                            }
+                        }
+                    }
+                    ExportStatus.Idle -> Unit
                 }
             }
         )
     }
 
+    fun moveExportToBackground() {
+        val state = _uiState.value
+        val rendering = state.exportStatus as? ExportStatus.Rendering ?: return
+        _uiState.update {
+            it.copy(
+                isBackgroundRendering = true,
+                statusToast = "Rendering ${state.exportSettings.format.label} in background…"
+            )
+        }
+        BackgroundRenderService.start(
+            context = appContext,
+            projectName = state.project.name,
+            formatLabel = state.exportSettings.format.label,
+            progressPercent = rendering.progressPercent,
+            stageLabel = rendering.stageLabel
+        )
+    }
+
     fun cancelExport() {
-        cancelExportFn?.invoke()
+        val fn = cancelExportFn
         cancelExportFn = null
+        fn?.invoke()
         proxyBuilder.held = false
-        _uiState.update { it.copy(exportStatus = ExportStatus.Idle) }
+        BackgroundRenderCoordinator.clearSession()
+        BackgroundRenderService.stop(appContext)
+        _uiState.update {
+            it.copy(
+                exportStatus = ExportStatus.Idle,
+                isBackgroundRendering = false
+            )
+        }
     }
 
     fun dismissExportStatus() {
-        _uiState.update { it.copy(exportStatus = ExportStatus.Idle) }
+        BackgroundRenderCoordinator.clearSession()
+        _uiState.update {
+            it.copy(
+                exportStatus = ExportStatus.Idle,
+                isBackgroundRendering = false
+            )
+        }
     }
 
     private fun requestRenderFrame(computeScopes: Boolean, fastMode: Boolean) {
@@ -4235,6 +4346,8 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         renderChannel.close()
         cancelExportFn?.invoke()
+        BackgroundRenderCoordinator.clearSession()
+        BackgroundRenderService.stop(appContext)
         proxyBuilder.release()
         audioEngine.releaseAll()
         layerEngine.releaseAll()

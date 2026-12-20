@@ -110,6 +110,7 @@ fun MasteringScreen(
     onToggleFullscreen: () -> Unit = {},
     onHitTestTap: (Float, Float, Float, Float) -> Unit = { _, _, _, _ -> },
     onApplyGroupTransformDelta: (Float, Float, Float, Float) -> Unit = { _, _, _, _ -> },
+    onSeek: (Long, Boolean) -> Unit = { _, _ -> },
     onUpdateTrackVolume: (String, Float) -> Unit,
     onUpdateTrackPan: (String, Float) -> Unit,
     onToggleTrackMute: (String) -> Unit,
@@ -227,6 +228,13 @@ fun MasteringScreen(
                         laneActiveByTrack = laneActiveByTrack,
                         renderProject = renderProject,
                         bypassGradeForClipId = bypassGradeForClipId
+                    )
+                    SoundTimelineScrubber(
+                        playheadMs = uiState.playheadMs,
+                        totalDurationMs = uiState.project.totalDurationMs,
+                        fps = uiState.project.fps,
+                        clips = uiState.project.clips,
+                        onSeek = onSeek
                     )
                     TransportBar(
                         playheadMs = uiState.playheadMs,
@@ -880,3 +888,167 @@ private fun linearToDbString(gain: Float): String {
     val db = 20f * log10(gain)
     return String.format(Locale.US, "%+.1f dB", db)
 }
+
+internal fun computeSoundScrubPositionMs(
+    touchX: Float,
+    widthPx: Float,
+    durationMs: Long
+): Long {
+    val safeDuration = durationMs.coerceAtLeast(1000L)
+    if (widthPx <= 1f) return 0L
+    val fraction = (touchX / widthPx).coerceIn(0f, 1f)
+    return (fraction * safeDuration).toLong().coerceIn(0L, safeDuration)
+}
+
+@Composable
+private fun SoundTimelineScrubber(
+    playheadMs: Long,
+    totalDurationMs: Long,
+    fps: Int,
+    clips: List<com.example.model.TimelineClip>,
+    onSeek: (Long, Boolean) -> Unit
+) {
+    val colors = LocalGradenColors.current
+    val safeDuration = totalDurationMs.coerceAtLeast(1000L)
+    val liveDuration by rememberUpdatedState(safeDuration)
+    val liveOnSeek by rememberUpdatedState(onSeek)
+    var isScrubbing by remember { mutableStateOf(false) }
+    var lastDragMs by remember { mutableStateOf(playheadMs) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.panel)
+            .border(0.5.dp, colors.borderSubtle)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = formatTimecode(playheadMs, fps),
+            style = TimecodeSmallStyle,
+            color = if (isScrubbing) colors.accent else colors.textPrimary,
+            maxLines = 1
+        )
+
+        Canvas(
+            modifier = Modifier
+                .weight(1f)
+                .minimumInteractiveComponentSize()
+                .height(48.dp)
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        val ms = computeSoundScrubPositionMs(offset.x, size.width.toFloat(), liveDuration)
+                        lastDragMs = ms
+                        liveOnSeek(ms, true)
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { startOffset ->
+                            isScrubbing = true
+                            val ms = computeSoundScrubPositionMs(startOffset.x, size.width.toFloat(), liveDuration)
+                            lastDragMs = ms
+                            liveOnSeek(ms, false)
+                        },
+                        onDragEnd = {
+                            isScrubbing = false
+                            liveOnSeek(lastDragMs, true)
+                        },
+                        onDragCancel = {
+                            isScrubbing = false
+                            liveOnSeek(lastDragMs, true)
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            val ms = computeSoundScrubPositionMs(change.position.x, size.width.toFloat(), liveDuration)
+                            lastDragMs = ms
+                            liveOnSeek(ms, false)
+                        }
+                    )
+                }
+                .testTag("sound_timeline_scrubber")
+        ) {
+            val w = size.width.coerceAtLeast(1f)
+            val cy = size.height * 0.5f
+            val trackH = 4.dp.toPx()
+            val padX = 6.dp.toPx()
+            val usableW = (w - padX * 2f).coerceAtLeast(1f)
+
+            // Base timeline rail
+            drawRoundRect(
+                color = colors.cardHigh,
+                topLeft = Offset(padX, cy - trackH * 0.5f),
+                size = Size(usableW, trackH),
+                cornerRadius = CornerRadius(trackH * 0.5f, trackH * 0.5f)
+            )
+
+            // Subtle clip span indicators along the line
+            clips.forEach { clip ->
+                val startFrac = (clip.startTimeMs.toFloat() / safeDuration).coerceIn(0f, 1f)
+                val endFrac = (clip.endTimeMs.toFloat() / safeDuration).coerceIn(startFrac, 1f)
+                val spanW = ((endFrac - startFrac) * usableW).coerceAtLeast(2f)
+                val spanColor = if (clip.type == com.example.model.MediaType.AUDIO) {
+                    colors.audioGreen.copy(alpha = 0.42f)
+                } else {
+                    colors.clipBlue.copy(alpha = 0.35f)
+                }
+                drawRoundRect(
+                    color = spanColor,
+                    topLeft = Offset(padX + startFrac * usableW, cy - trackH * 0.5f),
+                    size = Size(spanW, trackH),
+                    cornerRadius = CornerRadius(trackH * 0.5f, trackH * 0.5f)
+                )
+            }
+
+            // Played progress line up to playhead
+            val frac = (playheadMs.toFloat() / safeDuration).coerceIn(0f, 1f)
+            val headX = padX + frac * usableW
+            if (headX > padX) {
+                drawRoundRect(
+                    color = colors.accent,
+                    topLeft = Offset(padX, cy - trackH * 0.5f),
+                    size = Size(headX - padX, trackH),
+                    cornerRadius = CornerRadius(trackH * 0.5f, trackH * 0.5f)
+                )
+            }
+
+            // Vertical hairline tick marks at quarter intervals
+            for (q in 1..3) {
+                val tx = padX + usableW * (q * 0.25f)
+                drawLine(
+                    color = colors.border,
+                    start = Offset(tx, cy - 8.dp.toPx()),
+                    end = Offset(tx, cy + 8.dp.toPx()),
+                    strokeWidth = 1.dp.toPx()
+                )
+            }
+
+            // Playhead vertical needle + thumb handle
+            drawLine(
+                color = colors.accent,
+                start = Offset(headX, cy - 12.dp.toPx()),
+                end = Offset(headX, cy + 12.dp.toPx()),
+                strokeWidth = 2.dp.toPx()
+            )
+            drawCircle(
+                color = Color.White,
+                radius = if (isScrubbing) 7.5.dp.toPx() else 6.dp.toPx(),
+                center = Offset(headX, cy)
+            )
+            drawCircle(
+                color = colors.accent,
+                radius = if (isScrubbing) 4.dp.toPx() else 3.2.dp.toPx(),
+                center = Offset(headX, cy)
+            )
+        }
+
+        Text(
+            text = formatTimecode(safeDuration, fps),
+            style = TimecodeSmallStyle,
+            color = colors.textMuted,
+            maxLines = 1
+        )
+    }
+}
+
