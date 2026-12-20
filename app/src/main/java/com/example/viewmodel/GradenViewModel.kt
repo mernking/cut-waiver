@@ -252,7 +252,10 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(proxyRetries = it.proxyRetries + ((assetId to kind) to attempt))
             }
         },
-        onCodecPressure = { layerEngine.releaseIdleSlots() },
+        onCodecPressure = {
+            layerEngine.releaseIdleSlots()
+            MediaPipeline.releaseExactFrameGrabber()
+        },
         // The TransportBar Proxy Ratio setting wins over the device tier: what the user picks
         // in the viewport panel is what gets built (and re-built when changed). The tier only
         // remains as the pre-API-level fallback inside DeviceProfiler itself.
@@ -3729,6 +3732,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         // An export needs every hardware codec the phone has; hold proxy jobs while it runs.
         proxyBuilder.held = true
         layerEngine.releaseIdleSlots()
+        MediaPipeline.releaseExactFrameGrabber()
         cancelExportFn = ExportEngine(appContext).start(
             project = state.project,
             settings = state.exportSettings,
@@ -3764,6 +3768,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         proxyBuilder.release()
         audioEngine.releaseAll()
         layerEngine.releaseAll()
+        MediaPipeline.releaseExactFrameGrabber()
         GpuPreviewCompositor.release()
         super.onCleared()
     }

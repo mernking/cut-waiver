@@ -262,21 +262,36 @@ class ExactFrameGrabber(private val context: Context) {
                 if (fps > 1f) frameUs = (1_000_000f / fps).toLong()
             }
             mime = f.getString(MediaFormat.KEY_MIME)!!
-            val dec = MediaCodec.createDecoderByType(mime)
-            // Decode at realtime priority and max operating rate for fast interactive frame grabs.
-            f.setInteger(MediaFormat.KEY_PRIORITY, 0)
-            f.setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            var dec: MediaCodec? = null
+            try {
+                dec = MediaCodec.createDecoderByType(mime)
+                // Non-realtime priority so frame grabs never preempt playback, proxy, or export codecs.
+                f.setInteger(MediaFormat.KEY_PRIORITY, 1)
+                f.setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                }
+                try {
+                    dec.configure(f, surface, null, 0)
+                } catch (_: Exception) {
+                    runCatching { dec?.release() }
+                    dec = MediaCodec.createDecoderByType(mime)
+                    val plainFormat = ex.getTrackFormat(track)
+                    plainFormat.setInteger(MediaFormat.KEY_PRIORITY, 1)
+                    dec.configure(plainFormat, surface, null, 0)
+                }
+                dec.start()
+                extractor = ex
+                codec = dec
+                source = path
+                inputDone = false
+                lastOutUs = -1L
+                return Unit
+            } catch (e: Exception) {
+                runCatching { dec?.release() }
+                runCatching { ex.release() }
+                return null
             }
-            dec.configure(f, surface, null, 0)
-            dec.start()
-            extractor = ex
-            codec = dec
-            source = path
-            inputDone = false
-            lastOutUs = -1L
-            return Unit
         } catch (e: Exception) {
             runCatching { ex.release() }
             return null

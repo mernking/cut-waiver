@@ -556,7 +556,7 @@ class LayerPlaybackEngine(context: Context) {
                 ): AudioSink = DefaultAudioSink.Builder(context)
                     .setAudioProcessors(arrayOf(sound[k]))
                     .build()
-            }
+            }.setEnableDecoderFallback(true)
             ExoPlayer.Builder(context, renderers)
                 .setLoadControl(
                     DefaultLoadControl.Builder()

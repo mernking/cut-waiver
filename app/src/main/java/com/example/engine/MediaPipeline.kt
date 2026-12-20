@@ -116,12 +116,13 @@ object MediaPipeline {
      * Exact frame grabber for precise frame extraction - decodes exact frames rather than keyframes.
      * Keeps decoder open across seeks for efficiency when extracting multiple frames from the same file.
      */
+    private val grabberLock = Any()
+
     @Volatile
     private var exactFrameGrabber: ExactFrameGrabber? = null
 
-    private fun getExactFrameGrabber(context: Context): ExactFrameGrabber = synchronized(this) {
+    private fun getExactFrameGrabberLocked(context: Context): ExactFrameGrabber =
         exactFrameGrabber ?: ExactFrameGrabber(context).also { exactFrameGrabber = it }
-    }
 
     /**
      * Low-priority dedicated dispatcher for video frame decoding & pre-fetching so
@@ -575,24 +576,26 @@ object MediaPipeline {
             else -> MediaType.IMAGE
         }
 
-        val displayName = displayHint
+        val isGifByHint = type == MediaType.IMAGE && GifCodec.isGifSource(displayHint, mime)
+        val rawDisplayName = displayHint
             ?: when (type) {
                 MediaType.VIDEO -> "clip_${System.currentTimeMillis() % 10000}.mp4"
                 MediaType.AUDIO -> "audio_${System.currentTimeMillis() % 10000}.m4a"
-                MediaType.IMAGE -> "still_${System.currentTimeMillis() % 10000}.jpg"
+                MediaType.IMAGE -> if (isGifByHint) "anim_${System.currentTimeMillis() % 10000}.gif" else "still_${System.currentTimeMillis() % 10000}.jpg"
                 MediaType.SHAPE -> "shape_${System.currentTimeMillis() % 10000}.png"
                 MediaType.TEXT -> "Title"
                 MediaType.CAPTION -> "Caption"
             }
 
-        val ext = displayName.substringAfterLast('.', when (type) {
+        val initialExt = rawDisplayName.substringAfterLast('.', when (type) {
             MediaType.VIDEO -> "mp4"
             MediaType.AUDIO -> "m4a"
             MediaType.SHAPE -> "png"
+            MediaType.IMAGE -> if (isGifByHint) "gif" else "jpg"
             else -> "jpg"
         })
         val assetId = UUID.randomUUID().toString()
-        var destFile = File(mediaDir(context), "$assetId.$ext")
+        var destFile = File(mediaDir(context), "$assetId.$initialExt")
 
         runCatching {
             resolver.openInputStream(uri)?.use { input ->
@@ -601,6 +604,27 @@ object MediaPipeline {
                 }
             }
         }.onFailure { return@withContext null }
+
+        // Detect GIF even if the provider omitted MIME type or file extension.
+        val isGifFile = type == MediaType.IMAGE && (
+            isGifByHint || runCatching {
+                destFile.inputStream().use { ins ->
+                    val hdr = ByteArray(6)
+                    val read = ins.read(hdr)
+                    read == 6 && GifCodec.hasGifSignature(hdr)
+                }
+            }.getOrDefault(false)
+        )
+        var displayName = rawDisplayName
+        if (isGifFile && !destFile.extension.equals("gif", ignoreCase = true)) {
+            val gifFile = File(mediaDir(context), "$assetId.gif")
+            if (destFile.renameTo(gifFile)) {
+                destFile = gifFile
+            }
+            if (!displayName.endsWith(".gif", ignoreCase = true)) {
+                displayName = "${displayName.substringBeforeLast('.')}.gif"
+            }
+        }
 
         // The original is kept as-is. Playback/scrub proxies and the optional seekable copy are
         // built in the background by ProxyBuilder (see GradenViewModel.ensureProxyVideosForProject).
@@ -611,6 +635,7 @@ object MediaPipeline {
         var width = 1920
         var height = 1080
         var hasAudio = false
+        var isAnimatedGif = false
         var thumbPath: String? = null
         var proxyPath: String? = null
 
@@ -656,11 +681,27 @@ object MediaPipeline {
                 ?: AudioDecoderSupport.probeAudioDurationMs(destFile, Uri.fromFile(destFile), context)
                 ?: 15000L).coerceAtLeast(500L)
         } else if (type == MediaType.IMAGE || type == MediaType.SHAPE) {
+            if (isGifFile) {
+                val meta = GifCodec.probe(destFile)
+                if (meta != null) {
+                    if (meta.width > 0) width = meta.width
+                    if (meta.height > 0) height = meta.height
+                    if (meta.isAnimated && meta.totalDurationMs > 0L) {
+                        isAnimatedGif = true
+                        durationMs = meta.totalDurationMs.coerceIn(200L, 120_000L)
+                    }
+                }
+            }
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(destFile.absolutePath, opts)
             if (opts.outWidth > 0) width = opts.outWidth
             if (opts.outHeight > 0) height = opts.outHeight
             val bmp = decodeScaledBitmap(destFile.absolutePath, 420, 420)
+                ?: if (isGifFile) {
+                    GifCodec.decode(destFile, maxFrames = 1)?.frames?.firstOrNull()?.let { f ->
+                        Bitmap.createBitmap(f.argbPixels, f.width, f.height, Bitmap.Config.ARGB_8888)
+                    }
+                } else null
             if (bmp != null) {
                 val thumbFile = File(thumbsDir(context), "${assetId}_0.jpg")
                 saveScaledJpeg(bmp, thumbFile, 200)
@@ -688,6 +729,7 @@ object MediaPipeline {
             width = width,
             height = height,
             hasAudio = hasAudio,
+            isAnimatedGif = isAnimatedGif,
             thumbnailPath = thumbPath,
             proxyPath = proxyPath,
             waveformPeaks = waveformPeaks
@@ -736,49 +778,68 @@ object MediaPipeline {
             return@withContext result
         }
 
-        val grabber = ExactFrameGrabber(context)
         val useAllIntra = fastProxy != null
         val visibleSpanMs = (clip.durationMs.toFloat() * clip.speed.coerceIn(0.25f, 3f))
             .toLong()
             .coerceIn(200L, (clip.sourceDurationMs - clip.trimStartMs).coerceAtLeast(200L))
-        try {
+        // Avoid touching a hardware codec when all requested filmstrip thumbnails are already cached.
+        val missingFrames = (0 until frameCount).any { i ->
+            !File(thumbsDir(context), "${clip.id}_${clip.trimStartMs}_${clip.durationMs}_$i.jpg").exists()
+        }
+        if (!missingFrames) {
             for (i in 0 until frameCount) {
-                val outFile = File(thumbsDir(context), "${clip.id}_${clip.trimStartMs}_${clip.durationMs}_$i.jpg")
-                if (outFile.exists()) {
-                    result.add(outFile.absolutePath)
-                    continue
-                }
+                result.add(File(thumbsDir(context), "${clip.id}_${clip.trimStartMs}_${clip.durationMs}_$i.jpg").absolutePath)
+            }
+            return@withContext result
+        }
+
+        val frameTargets = ArrayList<Pair<File, Long>>(frameCount)
+        for (i in 0 until frameCount) {
+            val outFile = File(thumbsDir(context), "${clip.id}_${clip.trimStartMs}_${clip.durationMs}_$i.jpg")
+            if (outFile.exists()) {
+                result.add(outFile.absolutePath)
+            } else {
                 val timeMs = (clip.trimStartMs + (i * visibleSpanMs) / frameCount.coerceAtLeast(1))
                     .coerceIn(0L, clip.sourceDurationMs.coerceAtLeast(1L))
-                val timeUs = timeMs * 1000L
-                val frame = runCatching {
-                    grabber.grab(filePath, timeUs, 180, 120, allIntra = useAllIntra) { false }
-                }.getOrNull()
-                // Do not fall back to the ImageReader decoder here. Some Android 14 vendor codecs
-                // return invalid YUV plane buffers and Image.getPlanes() aborts the process in JNI.
-                val fallbackFrame = if (frame == null) {
-                    runCatching {
-                        val retriever = MediaMetadataRetriever().apply { setDataSource(filePath) }
-                        try {
-                            val opt = if (useAllIntra) MediaMetadataRetriever.OPTION_CLOSEST_SYNC else MediaMetadataRetriever.OPTION_CLOSEST
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                                retriever.getScaledFrameAtTime(timeUs, opt, 180, 120)
-                            } else {
-                                retriever.getFrameAtTime(timeUs, opt)
-                            }
-                        } finally {
-                            retriever.release()
-                        }
-                    }.getOrNull()
-                } else frame
-                if (fallbackFrame != null) {
-                    saveScaledJpeg(fallbackFrame, outFile, 160)
-                    fallbackFrame.recycle()
-                    result.add(outFile.absolutePath)
-                }
+                frameTargets.add(outFile to (timeMs * 1000L))
             }
-        } finally {
-            grabber.release()
+        }
+        // Serialize through the shared grabber so filmstrips never stack an extra hardware decoder
+        // alongside still grabs, active preview lanes, or proxy generation.
+        synchronized(grabberLock) {
+            val grabber = getExactFrameGrabberLocked(context)
+            try {
+                for ((outFile, timeUs) in frameTargets) {
+                    val frame = runCatching {
+                        grabber.grab(filePath, timeUs, 180, 120, allIntra = useAllIntra) { false }
+                    }.getOrNull()
+                    // Do not fall back to the ImageReader decoder here. Some Android 14 vendor codecs
+                    // return invalid YUV plane buffers and Image.getPlanes() aborts the process in JNI.
+                    val fallbackFrame = if (frame == null) {
+                        runCatching {
+                            val retriever = MediaMetadataRetriever().apply { setDataSource(filePath) }
+                            try {
+                                val opt = if (useAllIntra) MediaMetadataRetriever.OPTION_CLOSEST_SYNC else MediaMetadataRetriever.OPTION_CLOSEST
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                                    retriever.getScaledFrameAtTime(timeUs, opt, 180, 120)
+                                } else {
+                                    retriever.getFrameAtTime(timeUs, opt)
+                                }
+                            } finally {
+                                retriever.release()
+                            }
+                        }.getOrNull()
+                    } else frame
+                    if (fallbackFrame != null) {
+                        saveScaledJpeg(fallbackFrame, outFile, 160)
+                        fallbackFrame.recycle()
+                        result.add(outFile.absolutePath)
+                    }
+                }
+            } finally {
+                // Free the codec immediately once the filmstrip batch finishes.
+                grabber.close()
+            }
         }
         result
     }
@@ -1434,7 +1495,7 @@ object MediaPipeline {
         }
     }
 
-    private fun loadClipFrameCached(
+    internal fun loadClipFrameCached(
         clip: TimelineClip,
         localMs: Long,
         clipLocalTimelineMs: Long,
@@ -1498,7 +1559,10 @@ object MediaPipeline {
         val path = proxyVideoPath ?: if (isContentUri) clip.uriString else origUri.path ?: return null
         if (!isContentUri && proxyVideoPath == null && !File(path).exists()) return null
 
+        val isAnimatedGifClip = clip.isAnimatedGif ||
+            (clip.type == MediaType.IMAGE && GifCodec.isGifSource(path))
         val bucketStepMs = when {
+            isAnimatedGifClip -> 33L
             clip.type == MediaType.IMAGE || clip.type == MediaType.SHAPE -> 0L
             proxyMode -> 50L
             else -> 33L
@@ -1509,14 +1573,21 @@ object MediaPipeline {
         frameCache.get(cacheKey)?.let { return it }
 
         val bmp = when (clip.type) {
-            MediaType.IMAGE, MediaType.SHAPE -> decodeScaledBitmap(path, reqW, reqH)
+            MediaType.IMAGE, MediaType.SHAPE -> {
+                if (isAnimatedGifClip) {
+                    decodeGifFrameAt(path, bucketMs, reqW, reqH) ?: decodeScaledBitmap(path, reqW, reqH)
+                } else {
+                    decodeScaledBitmap(path, reqW, reqH)
+                }
+            }
             MediaType.VIDEO -> {
                 val timeUs = bucketMs * 1000L
 
                 // Use ExactFrameGrabber for precise frame extraction (decodes exact frames, not keyframes)
-                val grabber = getExactFrameGrabber(ctx)
-                val cancelledCallback = { false }
-                var exactBmp = grabber.grab(path, timeUs, reqW.coerceAtLeast(64), reqH.coerceAtLeast(64), allIntra = false, cancelled = cancelledCallback)
+                var exactBmp = synchronized(grabberLock) {
+                    val grabber = getExactFrameGrabberLocked(ctx)
+                    grabber.grab(path, timeUs, reqW.coerceAtLeast(64), reqH.coerceAtLeast(64), allIntra = false) { false }
+                }
 
                 // The ImageReader fallback can abort in native code on affected Android 14 devices.
                 if (exactBmp == null) {
@@ -1547,8 +1618,33 @@ object MediaPipeline {
     /**
      * Releases the ExactFrameGrabber (e.g., when proxies are being generated or app goes to background).
      */
+    private val decodedGifCache = LruCache<String, GifCodec.DecodedGif>(4)
+
+    private fun decodeGifFrameAt(path: String, timeMs: Long, reqW: Int, reqH: Int): Bitmap? {
+        val file = File(path)
+        if (!file.exists() || !file.isFile) return null
+        val decoded = synchronized(decodedGifCache) {
+            decodedGifCache.get(path) ?: GifCodec.decode(file)?.also {
+                decodedGifCache.put(path, it)
+            }
+        } ?: return null
+        if (decoded.frames.isEmpty()) return null
+        val idx = GifCodec.frameIndexAt(decoded.frames, decoded.totalDurationMs, timeMs, loop = true)
+        val frame = decoded.frames[idx]
+        val full = Bitmap.createBitmap(frame.argbPixels, frame.width, frame.height, Bitmap.Config.ARGB_8888)
+        if (reqW > 0 && reqH > 0 && (full.width > reqW || full.height > reqH)) {
+            val scale = minOf(reqW.toFloat() / full.width, reqH.toFloat() / full.height)
+            val tw = (full.width * scale).toInt().coerceAtLeast(1)
+            val th = (full.height * scale).toInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(full, tw, th, true)
+            if (scaled !== full) full.recycle()
+            return scaled
+        }
+        return full
+    }
+
     fun releaseExactFrameGrabber() {
-        synchronized(this) {
+        synchronized(grabberLock) {
             exactFrameGrabber?.release()
             exactFrameGrabber = null
         }

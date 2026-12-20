@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -27,8 +28,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
@@ -41,6 +44,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -164,20 +168,23 @@ fun HomeScreen(
 
                 IconButton(
                     onClick = onOpenSettings,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(colors.card)
-                        .border(0.8.dp, colors.border, CircleShape)
-                        .testTag("home_settings_button")
+                    modifier = Modifier.testTag("home_settings_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Settings,
-                        contentDescription = "Settings",
-                        tint = colors.textPrimary,
-                        modifier = Modifier.size(21.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(colors.card)
+                            .border(0.8.dp, colors.border, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = "Settings",
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
 
@@ -356,21 +363,53 @@ fun HomeScreen(
                     }
                 }
             } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 156.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    contentPadding = PaddingValues(bottom = 16.dp),
+                val featuredProject = projects.first()
+                val remainingProjects = projects.drop(1)
+                BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                 ) {
-                    items(projects, key = { it.id }) { proj ->
-                        RecentProjectCard(
-                            project = proj,
-                            onClick = { onOpenProject(proj.id) },
-                            onLongClick = { actionTargetProject = proj }
-                        )
+                    val isWideGrid = maxWidth >= 680.dp
+                    val minCardWidth = if (isWideGrid) 196.dp else 156.dp
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = minCardWidth),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        contentPadding = PaddingValues(bottom = 16.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        item(
+                            key = "featured_${featuredProject.id}",
+                            span = { GridItemSpan(maxLineSpan) }
+                        ) {
+                            FeaturedProjectHeroCard(
+                                project = featuredProject,
+                                isWideLayout = isWideGrid,
+                                onClick = { onOpenProject(featuredProject.id) },
+                                onLongClick = { actionTargetProject = featuredProject }
+                            )
+                        }
+                        if (remainingProjects.isNotEmpty()) {
+                            item(
+                                key = "more_projects_header",
+                                span = { GridItemSpan(maxLineSpan) }
+                            ) {
+                                Text(
+                                    text = "More Projects",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.textSecondary,
+                                    modifier = Modifier.padding(top = 2.dp)
+                                )
+                            }
+                            items(remainingProjects, key = { it.id }) { proj ->
+                                RecentProjectCard(
+                                    project = proj,
+                                    onClick = { onOpenProject(proj.id) },
+                                    onLongClick = { actionTargetProject = proj }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -491,12 +530,302 @@ fun HomeScreen(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun RecentProjectCard(
+private fun FeaturedProjectHeroCard(
     project: GradenProject,
+    isWideLayout: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
     val colors = LocalGradenColors.current
+    val thumbBitmap = rememberProjectThumbnail(project)
+    val projAspect = (project.width.coerceAtLeast(1).toFloat() / project.height.coerceAtLeast(1).toFloat())
+        .coerceIn(0.45f, 2.2f)
+
+    if (isWideLayout) {
+        // Side-by-side 16:9 showcase on tablets / wide windows so the hero stays sleek and balanced
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(colors.panel)
+                .border(1.dp, colors.accent.copy(alpha = 0.35f), RoundedCornerShape(22.dp))
+                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                .padding(12.dp)
+                .testTag("home_project_card_${project.id}"),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1.35f)
+                    .widthIn(max = 520.dp)
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF060608))
+                    .border(0.8.dp, colors.borderSubtle, RoundedCornerShape(16.dp))
+                    .testTag("home_featured_project_card"),
+                contentAlignment = Alignment.Center
+            ) {
+                HeroPreviewFrame(
+                    project = project,
+                    thumbBitmap = thumbBitmap,
+                    projAspect = projAspect
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.accent.copy(alpha = 0.18f))
+                        .border(0.6.dp, colors.accent.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "LATEST EDIT",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = colors.accent
+                    )
+                }
+                Text(
+                    text = project.name,
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                    color = colors.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${formatRelativeTimeLabel(project.updatedAtMs)} · ${project.clips.size} clips · ${project.fps} fps · ${project.aspectLabel}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.accent)
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Continue Editing",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                }
+            }
+        }
+    } else {
+        // Full-width 16:9 hero card on phones & compact windows
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(22.dp))
+                .background(Color(0xFF060608))
+                .border(1.dp, colors.accent.copy(alpha = 0.42f), RoundedCornerShape(22.dp))
+                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                .testTag("home_project_card_${project.id}"),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("home_featured_project_card"),
+                contentAlignment = Alignment.Center
+            ) {
+                HeroPreviewFrame(
+                    project = project,
+                    thumbBitmap = thumbBitmap,
+                    projAspect = projAspect
+                )
+                // Bottom gradient scrim with project title, metadata, and continue affordance
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f), Color.Black.copy(alpha = 0.90f))
+                            )
+                        )
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = project.name,
+                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${formatRelativeTimeLabel(project.updatedAtMs)} · ${project.clips.size} clips · ${project.fps} fps",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.80f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(colors.accent),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = "Open ${project.name}",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+                // Top-left Latest + Aspect ratio badges
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(colors.accent)
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = "LATEST",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(Color.Black.copy(alpha = 0.72f))
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = project.aspectLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.textPrimary
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroPreviewFrame(
+    project: GradenProject,
+    thumbBitmap: Bitmap?,
+    projAspect: Float
+) {
+    val colors = LocalGradenColors.current
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center
+    ) {
+        if (thumbBitmap != null) {
+            val img = remember(thumbBitmap) { thumbBitmap.asImageBitmap() }
+            // Preserve non-16:9 aspect ratios cleanly while filling 16:9 projects edge-to-edge
+            if (kotlin.math.abs(projAspect - (16f / 9f)) < 0.12f) {
+                Image(
+                    bitmap = img,
+                    contentDescription = project.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Image(
+                    bitmap = img,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    alpha = 0.25f,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight(0.92f)
+                        .aspectRatio(projAspect, matchHeightConstraintsFirst = true)
+                        .clip(RoundedCornerShape(10.dp))
+                        .border(0.8.dp, colors.border.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                ) {
+                    Image(
+                        bitmap = img,
+                        contentDescription = project.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.linearGradient(
+                            listOf(colors.panel, colors.card, Color(0xFF1A1410))
+                        )
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.ic_cut_weaver_logo),
+                    contentDescription = null,
+                    modifier = Modifier.size(44.dp)
+                )
+            }
+        }
+
+        // Top-right duration badge
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(10.dp)
+                .clip(RoundedCornerShape(7.dp))
+                .background(Color.Black.copy(alpha = 0.72f))
+                .padding(horizontal = 8.dp, vertical = 3.dp)
+        ) {
+            Text(
+                text = formatHomeDuration(project.totalDurationMs),
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.textPrimary
+            )
+        }
+    }
+}
+
+@Composable
+private fun rememberProjectThumbnail(project: GradenProject): Bitmap? {
     val thumbPath = remember(project) {
         project.clips.firstOrNull { it.type != MediaType.AUDIO && it.thumbnailPaths.isNotEmpty() }
             ?.thumbnailPaths?.firstOrNull()
@@ -510,6 +839,18 @@ private fun RecentProjectCard(
             }.getOrNull()
         }
     }
+    return thumbBitmap
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RecentProjectCard(
+    project: GradenProject,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    val colors = LocalGradenColors.current
+    val thumbBitmap = rememberProjectThumbnail(project)
 
     val projAspect = (project.width.coerceAtLeast(1).toFloat() / project.height.coerceAtLeast(1).toFloat())
         .coerceIn(0.45f, 2.2f)
