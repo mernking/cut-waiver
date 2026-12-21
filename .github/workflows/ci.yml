@@ -5,12 +5,16 @@ on:
     branches: [ "main", "master" ]
   pull_request:
     branches: [ "main", "master" ]
+  workflow_dispatch:
 
 jobs:
   build-and-test:
-    name: Build & Unit Test
+    name: Test, Build Release/Debug & Publish Artifacts
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
+
+    env:
+      APP_NAME: "Cut-Weaver"
 
     steps:
       - name: Checkout repository
@@ -53,5 +57,72 @@ jobs:
       - name: Run JVM unit tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon
 
-      - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon
+      - name: Prepare release signing keystore
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PW: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_PW: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$STORE_PW" ] && [ -n "$KEY_PW" ]; then
+            printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > "${RUNNER_TEMP}/release.jks"
+            echo "has_release_signing=true" >> "$GITHUB_OUTPUT"
+            echo "Using repository release signing secrets."
+          else
+            CI_STORE_PW="ci-ephemeral-store"
+            keytool -genkeypair -noprompt \
+              -keystore "${RUNNER_TEMP}/release.jks" \
+              -storepass "$CI_STORE_PW" \
+              -alias upload \
+              -keypass "$CI_STORE_PW" \
+              -keyalg RSA -keysize 2048 -validity 30 \
+              -dname "CN=Cut Weaver CI,O=Cut Weaver,C=US"
+            echo "has_release_signing=false" >> "$GITHUB_OUTPUT"
+            echo "ci_pw=${CI_STORE_PW}" >> "$GITHUB_OUTPUT"
+            echo "::notice::RELEASE_KEYSTORE_BASE64 not configured; building CI-signed release APK/AAB alongside debug APK."
+          fi
+
+      - name: Build Debug & Release APK/AAB
+        env:
+          SECRET_STORE_PW: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          SECRET_KEY_PW: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          CI_PW: ${{ steps.signing.outputs.ci_pw }}
+          HAS_RELEASE: ${{ steps.signing.outputs.has_release_signing }}
+        run: |
+          export KEYSTORE_PATH="${RUNNER_TEMP}/release.jks"
+          if [ "$HAS_RELEASE" = "true" ]; then
+            export STORE_PASSWORD="$SECRET_STORE_PW"
+            export KEY_PASSWORD="$SECRET_KEY_PW"
+          else
+            export STORE_PASSWORD="$CI_PW"
+            export KEY_PASSWORD="$CI_PW"
+          fi
+          ./gradlew :app:assembleDebug :app:assembleRelease :app:bundleRelease --no-daemon
+
+      - name: Clean up temporary release keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/release.jks"
+
+      - name: Stage build artifacts & SHA-256 checksums
+        env:
+          HAS_RELEASE: ${{ steps.signing.outputs.has_release_signing }}
+        run: |
+          mkdir -p dist
+          cp "app/build/outputs/apk/debug/app-debug.apk" "dist/${APP_NAME}-debug.apk"
+          if [ "$HAS_RELEASE" = "true" ]; then
+            cp "app/build/outputs/apk/release/app-release.apk" "dist/${APP_NAME}-release.apk"
+            cp "app/build/outputs/bundle/release/app-release.aab" "dist/${APP_NAME}-release.aab"
+          else
+            cp "app/build/outputs/apk/release/app-release.apk" "dist/${APP_NAME}-release-ci-signed.apk"
+            cp "app/build/outputs/bundle/release/app-release.aab" "dist/${APP_NAME}-release-ci-signed.aab"
+          fi
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Publish workflow build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP_NAME }}-build-${{ github.run_number }}
+          path: dist/*
+          retention-days: 30
+          if-no-files-found: error

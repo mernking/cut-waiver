@@ -4,6 +4,8 @@ on:
   push:
     tags:
       - "v*"
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       tag_name:
@@ -52,11 +54,17 @@ jobs:
           INPUT_TAG: ${{ github.event.inputs.tag_name }}
           INPUT_PRERELEASE: ${{ github.event.inputs.prerelease }}
           INPUT_DRAFT: ${{ github.event.inputs.draft }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_PRERELEASE: ${{ github.event.release.prerelease }}
         run: |
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             TAG="$INPUT_TAG"
             PRERELEASE="${INPUT_PRERELEASE:-false}"
             DRAFT="${INPUT_DRAFT:-false}"
+          elif [ "$EVENT_NAME" = "release" ]; then
+            TAG="$RELEASE_TAG"
+            PRERELEASE="${RELEASE_PRERELEASE:-false}"
+            DRAFT="false"
           else
             TAG="$REF_NAME"
             if echo "$TAG" | grep -Eq '-(alpha|beta|rc)'; then
@@ -110,7 +118,7 @@ jobs:
       - name: Run JVM unit tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon
 
-      - name: Detect release signing secrets
+      - name: Prepare release signing keystore
         id: signing
         env:
           KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
@@ -118,37 +126,43 @@ jobs:
           KEY_PW: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
           if [ -n "$KEYSTORE_B64" ] && [ -n "$STORE_PW" ] && [ -n "$KEY_PW" ]; then
+            printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > "${RUNNER_TEMP}/release.jks"
             echo "has_release_signing=true" >> "$GITHUB_OUTPUT"
             echo "Release signing secrets detected — will build signed Release APK + AAB."
           else
+            CI_STORE_PW="ci-ephemeral-store"
+            keytool -genkeypair -noprompt \
+              -keystore "${RUNNER_TEMP}/release.jks" \
+              -storepass "$CI_STORE_PW" \
+              -alias upload \
+              -keypass "$CI_STORE_PW" \
+              -keyalg RSA -keysize 2048 -validity 30 \
+              -dname "CN=Cut Weaver CI,O=Cut Weaver,C=US"
             echo "has_release_signing=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::RELEASE_KEYSTORE_BASE64 / RELEASE_STORE_PASSWORD / RELEASE_KEY_PASSWORD not configured. Building debug-signed preview APK instead."
+            echo "ci_pw=${CI_STORE_PW}" >> "$GITHUB_OUTPUT"
+            echo "::warning::RELEASE_KEYSTORE_BASE64 / RELEASE_STORE_PASSWORD / RELEASE_KEY_PASSWORD not configured. Building CI-signed release APK/AAB alongside debug preview APK."
           fi
 
-      - name: Decode release keystore
-        if: steps.signing.outputs.has_release_signing == 'true'
+      - name: Build Release APK & AAB (plus Debug preview when secrets unset)
         env:
-          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          SECRET_STORE_PW: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          SECRET_KEY_PW: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          CI_PW: ${{ steps.signing.outputs.ci_pw }}
+          HAS_RELEASE: ${{ steps.signing.outputs.has_release_signing }}
         run: |
-          printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > "${RUNNER_TEMP}/release.jks"
-          echo "Decoded release keystore to temp runner storage."
+          export KEYSTORE_PATH="${RUNNER_TEMP}/release.jks"
+          if [ "$HAS_RELEASE" = "true" ]; then
+            export STORE_PASSWORD="$SECRET_STORE_PW"
+            export KEY_PASSWORD="$SECRET_KEY_PW"
+            ./gradlew :app:assembleRelease :app:bundleRelease --no-daemon
+          else
+            export STORE_PASSWORD="$CI_PW"
+            export KEY_PASSWORD="$CI_PW"
+            ./gradlew :app:assembleRelease :app:bundleRelease :app:assembleDebug --no-daemon
+          fi
 
-      - name: Build signed Release APK & AAB
-        if: steps.signing.outputs.has_release_signing == 'true'
-        env:
-          KEYSTORE_PATH: ${{ runner.temp }}/release.jks
-          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
-        run: |
-          ./gradlew :app:assembleRelease :app:bundleRelease --no-daemon
-
-      - name: Build debug-signed preview APK (fallback)
-        if: steps.signing.outputs.has_release_signing != 'true'
-        run: |
-          ./gradlew :app:assembleDebug --no-daemon
-
-      - name: Clean up decoded release keystore
-        if: always() && steps.signing.outputs.has_release_signing == 'true'
+      - name: Clean up temporary release keystore
+        if: always()
         run: rm -f "${RUNNER_TEMP}/release.jks"
 
       - name: Stage release artifacts & SHA-256 checksums
@@ -159,15 +173,14 @@ jobs:
         run: |
           mkdir -p dist
           if [ "$HAS_RELEASE" = "true" ]; then
-            APK_SRC="app/build/outputs/apk/release/app-release.apk"
-            AAB_SRC="app/build/outputs/bundle/release/app-release.aab"
-            cp "$APK_SRC" "dist/${APP_NAME}-${TAG}-release.apk"
-            cp "$AAB_SRC" "dist/${APP_NAME}-${TAG}-release.aab"
+            cp "app/build/outputs/apk/release/app-release.apk" "dist/${APP_NAME}-${TAG}-release.apk"
+            cp "app/build/outputs/bundle/release/app-release.aab" "dist/${APP_NAME}-${TAG}-release.aab"
             echo "flavor=signed-release" >> "$GITHUB_OUTPUT"
           else
-            APK_SRC="app/build/outputs/apk/debug/app-debug.apk"
-            cp "$APK_SRC" "dist/${APP_NAME}-${TAG}-preview-debug.apk"
-            echo "flavor=debug-preview" >> "$GITHUB_OUTPUT"
+            cp "app/build/outputs/apk/release/app-release.apk" "dist/${APP_NAME}-${TAG}-release-preview.apk"
+            cp "app/build/outputs/bundle/release/app-release.aab" "dist/${APP_NAME}-${TAG}-release-preview.aab"
+            cp "app/build/outputs/apk/debug/app-debug.apk" "dist/${APP_NAME}-${TAG}-debug-preview.apk"
+            echo "flavor=preview-release" >> "$GITHUB_OUTPUT"
           fi
 
           (cd dist && sha256sum * > SHA256SUMS.txt)
@@ -176,6 +189,7 @@ jobs:
           cat dist/SHA256SUMS.txt
 
       - name: Prepare release notes body
+        if: github.event_name != 'release'
         env:
           TAG: ${{ steps.meta.outputs.tag }}
           FLAVOR: ${{ steps.artifacts.outputs.flavor }}
@@ -192,9 +206,9 @@ jobs:
             echo "---"
             echo ""
             echo "### Build Artifacts & Checksums (\`${FLAVOR}\`)"
-            if [ "$FLAVOR" = "debug-preview" ]; then
+            if [ "$FLAVOR" = "preview-release" ]; then
               echo ""
-              echo "> **Note:** This release includes a **debug-signed preview APK** because release signing secrets are not yet configured in this repository."
+              echo "> **Note:** Repository release signing secrets are not yet configured, so release binaries are signed with an ephemeral CI key (and \`debug-preview.apk\` uses the deterministic repo debug keystore for in-place upgrades)."
             fi
             echo ""
             echo '```text'
@@ -210,7 +224,17 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+      - name: Attach build files to existing GitHub Release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          fail_on_unmatched_files: true
+          files: |
+            dist/*
+
       - name: Create or update GitHub Release
+        if: github.event_name != 'release'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
@@ -219,6 +243,7 @@ jobs:
           draft: ${{ steps.meta.outputs.draft == 'true' }}
           prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
           generate_release_notes: true
-          make_latest: ${{ steps.meta.outputs.prerelease != 'true' && 'true' || 'false' }}
+          make_latest: ${{ steps.meta.outputs.prerelease != 'true' && steps.meta.outputs.draft != 'true' && 'true' || 'false' }}
+          fail_on_unmatched_files: true
           files: |
             dist/*
