@@ -99,7 +99,7 @@ class ProxyBuilder(
     /** No job starts before this time: after a codec shortage the whole queue waits, instead of failing in a row. */
     private var pausedUntil = 0L
 
-    private val dir: File = ProxyStore.dir(context.filesDir)
+    private fun dir(): File = ProxyStore.dir(com.example.engine.AppStorageManager.activeDataRoot(context))
     private val queue = ArrayDeque<Job>()
     private val main = Handler(Looper.getMainLooper())
     private var current: Transformer? = null
@@ -117,7 +117,7 @@ class ProxyBuilder(
         // longer used, so reclaim the space. Keep `.failed` sentinels for the current revision
         // so failed assets are not retried on every app launch.
         runCatching {
-            dir.listFiles()?.forEach { f ->
+            dir().listFiles()?.forEach { f ->
                 val keep = "_r${ProxyStore.REVISION}_s" in f.name ||
                     "_e${ProxyStore.PLAY_REVISION}_p" in f.name ||
                     "_seek." in f.name ||
@@ -140,7 +140,7 @@ class ProxyBuilder(
     /** True if [a] already has a proxy ready, queued, running, or permanently marked failed. */
     fun hasOrPending(a: MediaAsset): Boolean {
         val side = playShortSide(a)
-        if (ProxyStore.existing(dir, a.id, a.durationMs, ProxyStore.Kind.PLAY, side) != null) return true
+        if (ProxyStore.existing(dir(), a.id, a.durationMs, ProxyStore.Kind.PLAY, side) != null) return true
         if (isGivenUp(a.id, a.durationMs, ProxyStore.Kind.PLAY, side)) return true
         fun same(j: Job?) = j != null && j.asset.id == a.id && j.kind == ProxyStore.Kind.PLAY
         return same(currentJob) || queue.any { same(it) }
@@ -152,7 +152,7 @@ class ProxyBuilder(
      * ahead of other jobs.
      */
     fun makeSeekable(a: MediaAsset) {
-        ProxyStore.existing(dir, a.id, a.durationMs, ProxyStore.Kind.SEEKABLE, playShortSide(a))?.let {
+        ProxyStore.existing(dir(), a.id, a.durationMs, ProxyStore.Kind.SEEKABLE, playShortSide(a))?.let {
             onReady(a.id, ProxyStore.Kind.SEEKABLE, it.absolutePath)
             return
         }
@@ -163,7 +163,7 @@ class ProxyBuilder(
     }
 
     private fun enqueue(a: MediaAsset, kind: ProxyStore.Kind, clipByClip: Boolean) {
-        ProxyStore.existing(dir, a.id, a.durationMs, kind, playShortSide(a))?.let {
+        ProxyStore.existing(dir(), a.id, a.durationMs, kind, playShortSide(a))?.let {
             onReady(a.id, kind, it.absolutePath)
             return
         }
@@ -235,7 +235,7 @@ class ProxyBuilder(
 
     private fun start(job: Job) {
         val a = job.asset
-        var out = ProxyStore.fileFor(dir, a.id, a.durationMs, job.kind, playShortSide(a))
+        var out = ProxyStore.fileFor(dir(), a.id, a.durationMs, job.kind, playShortSide(a))
         val tmp = ProxyStore.tmpFor(out)
         tmp.delete()
         currentTmp = tmp
@@ -379,11 +379,11 @@ class ProxyBuilder(
 
     /** Sentinel recording that a proxy was given up on, so it is not retried every open. */
     private fun sentinelFor(job: Job): File =
-        File(dir, ProxyStore.fileFor(dir, job.asset.id, job.asset.durationMs, job.kind, playShortSide(job.asset)).name + ".failed")
+        File(dir(), ProxyStore.fileFor(dir(), job.asset.id, job.asset.durationMs, job.kind, playShortSide(job.asset)).name + ".failed")
 
     /** True when a job for this asset/kind was given up on and should not be re-queued. */
     fun isGivenUp(assetId: String, durationMs: Long, kind: ProxyStore.Kind, playShortSide: Int): Boolean =
-        File(dir, ProxyStore.fileFor(dir, assetId, durationMs, kind, playShortSide).name + ".failed").exists()
+        File(dir(), ProxyStore.fileFor(dir(), assetId, durationMs, kind, playShortSide).name + ".failed").exists()
 
     /**
      * Discards every queued or in-flight [Kind.PLAY] job whose short side differs from [keepSide],

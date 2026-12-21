@@ -44,10 +44,12 @@ import androidx.compose.material.icons.rounded.Camera
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Colorize
 import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.Contrast
+import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Diamond
 import androidx.compose.material.icons.rounded.Equalizer
@@ -63,6 +65,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SurroundSound
 import androidx.compose.material.icons.rounded.Tune
@@ -71,7 +74,10 @@ import androidx.compose.material.icons.rounded.Vignette
 import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Slider
@@ -93,6 +99,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.engine.DspAudioEngine
@@ -204,6 +211,8 @@ fun InspectorWorkspacePanel(
     onUpdateSpeedCurve: (Boolean, com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?) -> Unit = { _, _, _, _ -> },
     onSetKeyframeEase: (com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?) -> Unit = { _, _, _ -> },
     onSetTransition: (ClipTransition?, Boolean) -> Unit,
+    isCropMode: Boolean = false,
+    onToggleCropMode: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalGradenColors.current
@@ -530,6 +539,8 @@ fun InspectorWorkspacePanel(
                         clip = clip,
                         playheadMs = playheadMs,
                         autoKeyframeEnabled = autoKeyframeEnabled,
+                        isCropMode = isCropMode,
+                        onToggleCropMode = onToggleCropMode,
                         onToggleAutoKeyframe = onToggleAutoKeyframe,
                         onUpdateTransform = onUpdateTransform,
                         onToggleKeyframe = onToggleKeyframeAtPlayhead,
@@ -613,7 +624,20 @@ private fun EffectsCatalogPane(
     onOpenDetail: (EffectType) -> Unit
 ) {
     val colors = LocalGradenColors.current
-    val itemsList = EffectType.entries.filter { it.isAudioEffect == isAudio }
+    var searchQuery by remember(isAudio) { mutableStateOf("") }
+    var activeOnly by remember(isAudio) { mutableStateOf(false) }
+    val allForTab = remember(isAudio) { EffectType.entries.filter { it.isAudioEffect == isAudio } }
+    val itemsList = remember(allForTab, clip.effects, searchQuery, activeOnly) {
+        allForTab.filter { effType ->
+            val matchesActive = !activeOnly || clip.effects.any { it.type == effType && it.enabled }
+            val q = searchQuery.trim().lowercase(Locale.US)
+            val matchesQuery = q.isEmpty() ||
+                effType.displayName.lowercase(Locale.US).contains(q) ||
+                effType.description.lowercase(Locale.US).contains(q) ||
+                effType.name.lowercase(Locale.US).contains(q)
+            matchesActive && matchesQuery
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
@@ -628,29 +652,125 @@ private fun EffectsCatalogPane(
                 color = colors.textSecondary
             )
             Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(colors.card)
-                    .border(0.6.dp, colors.border, RoundedCornerShape(10.dp))
-                    .clickable(onClick = onToggleViewMode)
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                    .testTag("effects_view_mode_toggle"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Icon(
-                    imageVector = if (isGridMode) Icons.AutoMirrored.Rounded.List else Icons.Rounded.GridView,
-                    contentDescription = "Switch Grid or List",
-                    tint = accentColor,
-                    modifier = Modifier.size(15.dp)
-                )
-                Text(
-                    text = if (isGridMode) "List" else "Grid",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textPrimary
-                )
+                if (!isAudio) {
+                    val sharpActive = clip.effects.any { it.type == EffectType.SHARPEN && it.enabled }
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (sharpActive) accentColor.copy(alpha = 0.22f) else colors.card)
+                            .border(0.6.dp, if (sharpActive) accentColor else colors.border, RoundedCornerShape(10.dp))
+                            .clickable { onOpenDetail(EffectType.SHARPEN) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .testTag("effects_quick_sharpness"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoFixHigh,
+                            contentDescription = "Open Sharpness tool",
+                            tint = accentColor,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Sharpness",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (sharpActive) accentColor else colors.textPrimary
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (activeOnly) accentColor.copy(alpha = 0.22f) else colors.card)
+                        .border(0.6.dp, if (activeOnly) accentColor else colors.border, RoundedCornerShape(10.dp))
+                        .clickable { activeOnly = !activeOnly }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .testTag("effects_active_filter"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Active",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (activeOnly) accentColor else colors.textPrimary
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.card)
+                        .border(0.6.dp, colors.border, RoundedCornerShape(10.dp))
+                        .clickable(onClick = onToggleViewMode)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .testTag("effects_view_mode_toggle"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isGridMode) Icons.AutoMirrored.Rounded.List else Icons.Rounded.GridView,
+                        contentDescription = "Switch Grid or List",
+                        tint = accentColor,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = if (isGridMode) "List" else "Grid",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textPrimary
+                    )
+                }
             }
         }
+
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = {
+                Text(
+                    text = if (isAudio) "Search audio effects…" else "Search effects (Sharpness, Glow, Blur…)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textMuted
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = "Search effects",
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+            },
+            trailingIcon = if (searchQuery.isNotEmpty()) {
+                {
+                    IconButton(
+                        onClick = { searchQuery = "" },
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Clear search",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            } else null,
+            singleLine = true,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = accentColor,
+                unfocusedBorderColor = colors.borderSubtle,
+                focusedContainerColor = colors.panel,
+                unfocusedContainerColor = colors.panel,
+                focusedTextColor = colors.textPrimary,
+                unfocusedTextColor = colors.textPrimary
+            ),
+            textStyle = MaterialTheme.typography.bodySmall,
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("effects_search_input")
+        )
 
         if (isGridMode) {
             LazyVerticalGrid(
@@ -1605,6 +1725,8 @@ private fun TransformInspectorPane(
     clip: TimelineClip,
     playheadMs: Long,
     autoKeyframeEnabled: Boolean,
+    isCropMode: Boolean,
+    onToggleCropMode: () -> Unit,
     onToggleAutoKeyframe: () -> Unit,
     onUpdateTransform: (ClipTransform) -> Unit,
     onToggleKeyframe: () -> Unit,
@@ -1615,7 +1737,7 @@ private fun TransformInspectorPane(
     onUpdateSpeedCurve: (Boolean, com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?) -> Unit = { _, _, _, _ -> }
 ) {
     val colors = LocalGradenColors.current
-    val eval = TransformMath.evaluateAt(clip, playheadMs)
+    val eval = TransformMath.evaluateAt(clip, playheadMs).clampedCrop()
     val hasKfHere = TransformMath.hasKeyframeNear(clip, playheadMs)
 
     Column(
@@ -1630,7 +1752,7 @@ private fun TransformInspectorPane(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("Transform & Opacity", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
+            Text("Transform, Crop & Opacity", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 AutoKeyframeToggleButton(
                     enabled = autoKeyframeEnabled,
@@ -1731,12 +1853,14 @@ private fun TransformInspectorPane(
                     val selected = kotlin.math.abs(eval.rotationDeg - deg) < 1f
                     Box(
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(8.dp))
                             .background(if (selected) colors.textPrimary else colors.card)
                             .border(0.6.dp, colors.border, RoundedCornerShape(8.dp))
                             .clickable { onUpdateTransform(eval.copy(rotationDeg = deg)) }
                             .padding(horizontal = 12.dp, vertical = 6.dp)
-                            .testTag("rotate_pill_${deg.toInt()}")
+                            .testTag("rotate_pill_${deg.toInt()}"),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = "${deg.toInt()}°",
@@ -1745,6 +1869,209 @@ private fun TransformInspectorPane(
                         )
                     }
                 }
+            }
+        }
+
+        // Video & Image Crop Section
+        if (clip.type == MediaType.VIDEO || clip.type == MediaType.IMAGE) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.panel)
+                    .border(0.8.dp, if (isCropMode) colors.accent else colors.borderSubtle, RoundedCornerShape(14.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Crop,
+                            contentDescription = "Crop",
+                            tint = colors.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Video Crop",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.textPrimary
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (eval.hasCrop) {
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(colors.card)
+                                    .border(0.6.dp, colors.borderSubtle, RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        onUpdateTransform(
+                                            eval.copy(
+                                                cropLeft = 0f,
+                                                cropTop = 0f,
+                                                cropRight = 0f,
+                                                cropBottom = 0f
+                                            )
+                                        )
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                                    .testTag("transform_crop_reset"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("Reset", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (isCropMode) colors.accentContainer else colors.card)
+                                .border(0.8.dp, if (isCropMode) colors.accent else colors.border, RoundedCornerShape(8.dp))
+                                .clickable(onClick = onToggleCropMode)
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                .testTag("transform_crop_mode_toggle"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Crop,
+                                contentDescription = "Toggle on-screen crop handles",
+                                tint = if (isCropMode) colors.accent else colors.textPrimary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = if (isCropMode) "Done Crop" else "Drag Handles",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isCropMode) colors.accent else colors.textPrimary
+                            )
+                        }
+                    }
+                }
+
+                // Aspect crop preset pills
+                val srcW = clip.sourceWidth.coerceAtLeast(1).toFloat()
+                val srcH = clip.sourceHeight.coerceAtLeast(1).toFloat()
+                val srcAspect = srcW / srcH
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val cropPresets = listOf<Pair<String, Float?>>(
+                        "Original" to null,
+                        "16:9" to (16f / 9f),
+                        "9:16" to (9f / 16f),
+                        "1:1" to 1f,
+                        "4:5" to 0.8f,
+                        "4:3" to (4f / 3f)
+                    )
+                    cropPresets.forEach { (label, targetRatio) ->
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(colors.card)
+                                .border(0.6.dp, colors.borderSubtle, RoundedCornerShape(8.dp))
+                                .clickable {
+                                    if (targetRatio == null) {
+                                        onUpdateTransform(
+                                            eval.copy(cropLeft = 0f, cropTop = 0f, cropRight = 0f, cropBottom = 0f)
+                                        )
+                                    } else if (targetRatio > srcAspect) {
+                                        val keepH = (srcAspect / targetRatio).coerceIn(0.1f, 1f)
+                                        val trim = ((1f - keepH) * 0.5f).coerceIn(0f, 0.45f)
+                                        onUpdateTransform(
+                                            eval.copy(cropLeft = 0f, cropRight = 0f, cropTop = trim, cropBottom = trim).clampedCrop()
+                                        )
+                                    } else {
+                                        val keepW = (targetRatio / srcAspect).coerceIn(0.1f, 1f)
+                                        val trim = ((1f - keepW) * 0.5f).coerceIn(0f, 0.45f)
+                                        onUpdateTransform(
+                                            eval.copy(cropLeft = trim, cropRight = trim, cropTop = 0f, cropBottom = 0f).clampedCrop()
+                                        )
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                .testTag("crop_preset_${label.replace(":", "_")}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(text = label, style = MaterialTheme.typography.labelSmall, color = colors.textPrimary)
+                        }
+                    }
+                }
+
+                KeyframeableSliderRow(
+                    label = "Crop Left",
+                    valueText = "${(eval.cropLeft * 100).toInt()}%",
+                    value = eval.cropLeft,
+                    valueRange = 0f..0.48f,
+                    hasKeyframeHere = hasKfHere,
+                    keyframeCount = clip.keyframes.size,
+                    accentColor = colors.accent,
+                    onValueChange = { onUpdateTransform(eval.copy(cropLeft = it).clampedCrop()) },
+                    onToggleKeyframe = onToggleKeyframe,
+                    onPrevKeyframe = onPrevKeyframe,
+                    onNextKeyframe = onNextKeyframe,
+                    onResetValue = { onUpdateTransform(eval.copy(cropLeft = 0f)) },
+                    testTagPrefix = "transform_crop_left"
+                )
+                KeyframeableSliderRow(
+                    label = "Crop Right",
+                    valueText = "${(eval.cropRight * 100).toInt()}%",
+                    value = eval.cropRight,
+                    valueRange = 0f..0.48f,
+                    hasKeyframeHere = hasKfHere,
+                    keyframeCount = clip.keyframes.size,
+                    accentColor = colors.accent,
+                    onValueChange = { onUpdateTransform(eval.copy(cropRight = it).clampedCrop()) },
+                    onToggleKeyframe = onToggleKeyframe,
+                    onPrevKeyframe = onPrevKeyframe,
+                    onNextKeyframe = onNextKeyframe,
+                    onResetValue = { onUpdateTransform(eval.copy(cropRight = 0f)) },
+                    testTagPrefix = "transform_crop_right"
+                )
+                KeyframeableSliderRow(
+                    label = "Crop Top",
+                    valueText = "${(eval.cropTop * 100).toInt()}%",
+                    value = eval.cropTop,
+                    valueRange = 0f..0.48f,
+                    hasKeyframeHere = hasKfHere,
+                    keyframeCount = clip.keyframes.size,
+                    accentColor = colors.accent,
+                    onValueChange = { onUpdateTransform(eval.copy(cropTop = it).clampedCrop()) },
+                    onToggleKeyframe = onToggleKeyframe,
+                    onPrevKeyframe = onPrevKeyframe,
+                    onNextKeyframe = onNextKeyframe,
+                    onResetValue = { onUpdateTransform(eval.copy(cropTop = 0f)) },
+                    testTagPrefix = "transform_crop_top"
+                )
+                KeyframeableSliderRow(
+                    label = "Crop Bottom",
+                    valueText = "${(eval.cropBottom * 100).toInt()}%",
+                    value = eval.cropBottom,
+                    valueRange = 0f..0.48f,
+                    hasKeyframeHere = hasKfHere,
+                    keyframeCount = clip.keyframes.size,
+                    accentColor = colors.accent,
+                    onValueChange = { onUpdateTransform(eval.copy(cropBottom = it).clampedCrop()) },
+                    onToggleKeyframe = onToggleKeyframe,
+                    onPrevKeyframe = onPrevKeyframe,
+                    onNextKeyframe = onNextKeyframe,
+                    onResetValue = { onUpdateTransform(eval.copy(cropBottom = 0f)) },
+                    testTagPrefix = "transform_crop_bottom"
+                )
             }
         }
 
@@ -2814,12 +3141,17 @@ private fun effectBadgeColor(type: EffectType): Color = when (type) {
 }
 
 private fun presetsForEffect(type: EffectType): List<EffectPreset> {
-    val presets = if (type.isAudioEffect) {
-        DspAudioEngine.presetsForEffect(type).map { (name, vals) ->
+    val presets = when {
+        type.isAudioEffect -> DspAudioEngine.presetsForEffect(type).map { (name, vals) ->
             EffectPreset(name, vals.first, vals.second, vals.third)
         }
-    } else {
-        listOf(
+        type == EffectType.SHARPEN -> listOf(
+            EffectPreset("Subtle", 0.35f, 0.25f, 0.12f),
+            EffectPreset("Crisp", 0.60f, 0.42f, 0.18f),
+            EffectPreset("Detail Pop", 0.78f, 0.55f, 0.10f),
+            EffectPreset("Ultra Sharp", 0.95f, 0.72f, 0.05f)
+        )
+        else -> listOf(
             EffectPreset("Subtle", 0.30f, 0.40f, 0.30f),
             EffectPreset("Cinema", 0.58f, 0.55f, 0.45f),
             EffectPreset("Studio", 0.75f, 0.65f, 0.50f),

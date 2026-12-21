@@ -37,10 +37,13 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.VideoSettings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -50,6 +53,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -78,9 +82,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.engine.AppStorageManager
+import com.example.engine.AppStorageTarget
 import com.example.engine.OnnxModelBundle
 import com.example.engine.OnnxModelStatus
 import com.example.engine.OnnxSpeechAndMaskEngine
+import com.example.engine.StorageVolumeOption
 import androidx.compose.material.icons.rounded.Palette
 import com.example.model.AppAccentColor
 import com.example.model.AppSettings
@@ -134,11 +141,19 @@ fun SettingsScreen(
     onDeleteOnnxModels: () -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit = {},
     onSelectAccentColor: (AppAccentColor) -> Unit = {},
-    onSelectCustomAccentColor: (Long?) -> Unit = {}
+    onSelectCustomAccentColor: (Long?) -> Unit = {},
+    storageVolumes: List<StorageVolumeOption> = emptyList(),
+    activeStorageId: String = "phone_internal",
+    isMigratingStorage: Boolean = false,
+    storageMigrationProgress: Int = 0,
+    storageMigrationMessage: String? = null,
+    onRefreshStorageVolumes: () -> Unit = {},
+    onMigrateStorage: (volumeId: String, migrateExistingData: Boolean) -> Unit = { _, _ -> }
 ) {
     val colors = LocalGradenColors.current
     var selectedTab by rememberSaveable { mutableStateOf(SettingsTab.GENERAL) }
     var showCustomAccentDialog by remember { mutableStateOf(false) }
+    var pendingMigrationVolume by remember { mutableStateOf<StorageVolumeOption?>(null) }
 
     Scaffold(
         containerColor = colors.canvas,
@@ -547,6 +562,218 @@ fun SettingsScreen(
                             }
                         }
 
+                        // App Data Storage Location (Phone Storage <-> SD Card) & Live Migration
+                        SectionCard(
+                            title = "App Data Storage (Phone / SD Card)",
+                            icon = Icons.Rounded.SdStorage,
+                            tint = colors.accent
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Store projects, imported media, proxies, AI models & fonts on Phone or SD Card.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = onRefreshStorageVolumes,
+                                    enabled = !isMigratingStorage,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("settings_refresh_storage_button")
+                                ) {
+                                    Text("Refresh", style = MaterialTheme.typography.labelMedium, color = colors.accent)
+                                }
+                            }
+
+                            if (isMigratingStorage) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(colors.panel)
+                                        .border(0.8.dp, colors.accent, RoundedCornerShape(12.dp))
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "${storageMigrationMessage ?: "Migrating app data…"} ($storageMigrationProgress%)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.accent
+                                    )
+                                    LinearProgressIndicator(
+                                        progress = { (storageMigrationProgress / 100f).coerceIn(0f, 1f) },
+                                        color = colors.accent,
+                                        trackColor = colors.card,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+
+                            if (storageVolumes.isEmpty()) {
+                                Text(
+                                    text = "Detecting device storage volumes…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textMuted
+                                )
+                            } else {
+                                storageVolumes.forEach { vol ->
+                                    val isCurrent = vol.id == activeStorageId
+                                    val volIcon = if (vol.target == AppStorageTarget.SD_CARD || vol.isRemovable) {
+                                        Icons.Rounded.SdStorage
+                                    } else {
+                                        Icons.Rounded.PhoneAndroid
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (isCurrent) colors.accentContainer.copy(alpha = 0.45f) else colors.panel)
+                                            .border(
+                                                width = if (isCurrent) 1.3.dp else 0.6.dp,
+                                                color = if (isCurrent) colors.accent else colors.borderSubtle,
+                                                shape = RoundedCornerShape(12.dp)
+                                            )
+                                            .clickable(enabled = vol.isMounted && !isCurrent && !isMigratingStorage) {
+                                                pendingMigrationVolume = vol
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                                            .testTag("settings_storage_volume_${vol.id}"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = volIcon,
+                                            contentDescription = vol.label,
+                                            tint = if (isCurrent) colors.accent else if (vol.isMounted) colors.textPrimary else colors.textMuted,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = vol.label,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = if (vol.isMounted) colors.textPrimary else colors.textMuted,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                if (isCurrent) {
+                                                    Text(
+                                                        text = "ACTIVE",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                        color = colors.accent
+                                                    )
+                                                }
+                                            }
+                                            val spaceInfo = if (vol.isMounted) {
+                                                "${AppStorageManager.formatBytes(vol.freeBytes)} free · App data: ${AppStorageManager.formatBytes(vol.appUsedBytes)}"
+                                            } else {
+                                                vol.subtitle
+                                            }
+                                            Text(
+                                                text = spaceInfo,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.textSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (!isCurrent && vol.isMounted) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(colors.card)
+                                                    .border(0.7.dp, colors.accent, RoundedCornerShape(8.dp))
+                                                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.SwapHoriz,
+                                                    contentDescription = "Move to ${vol.label}",
+                                                    tint = colors.accent,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Text(
+                                                    text = "Use / Move",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.accent
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        pendingMigrationVolume?.let { targetVol ->
+                            val currentVol = storageVolumes.firstOrNull { it.id == activeStorageId }
+                            val currentUsedBytes = currentVol?.appUsedBytes ?: 0L
+                            AlertDialog(
+                                onDismissRequest = { pendingMigrationVolume = null },
+                                containerColor = colors.panel,
+                                title = {
+                                    Text("Switch Storage to ${targetVol.label}", color = colors.textPrimary)
+                                },
+                                text = {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            text = "Move your existing projects, imported clips, thumbnails, proxies, AI models, and custom fonts (${AppStorageManager.formatBytes(currentUsedBytes)}) to ${targetVol.label}, or switch for new files only?",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textSecondary
+                                        )
+                                        Text(
+                                            text = "Available on ${targetVol.label}: ${AppStorageManager.formatBytes(targetVol.freeBytes)}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colors.accent
+                                        )
+                                    }
+                                },
+                                confirmButton = {
+                                    Button(
+                                        onClick = {
+                                            pendingMigrationVolume = null
+                                            onMigrateStorage(targetVol.id, true)
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = colors.accent,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary
+                                        ),
+                                        modifier = Modifier.testTag("storage_migrate_move_confirm")
+                                    ) {
+                                        Text("Switch & Move Data")
+                                    }
+                                },
+                                dismissButton = {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        TextButton(
+                                            onClick = { pendingMigrationVolume = null },
+                                            modifier = Modifier.testTag("storage_migrate_cancel")
+                                        ) {
+                                            Text("Cancel", color = colors.textSecondary)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                pendingMigrationVolume = null
+                                                onMigrateStorage(targetVol.id, false)
+                                            },
+                                            modifier = Modifier.testTag("storage_migrate_switch_only")
+                                        ) {
+                                            Text("New Files Only", color = colors.textPrimary)
+                                        }
+                                    }
+                                }
+                            )
+                        }
+
                         // Storage Locations
                         SectionCard(title = "Storage Folders (SAF)", icon = Icons.Rounded.FolderOpen, tint = colors.clipBlue) {
                             StorageLocationRow(
@@ -562,7 +789,7 @@ fun SettingsScreen(
 
                             StorageLocationRow(
                                 icon = Icons.Rounded.Movie,
-                                title = "Exported Videos (.mp4 / .mov)",
+                                title = "Exported Videos (.mp4 / .mov / .avi / .webm / .3gp)",
                                 pathLabel = appSettings.customExportsPathLabel,
                                 hasCustomTree = appSettings.customExportsTreeUri != null,
                                 onPick = onPickExportsFolder,
@@ -811,6 +1038,62 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary
                             )
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Default Container Format",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.textSecondary
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    listOf(
+                                        ExportFormat.MP4,
+                                        ExportFormat.MOV,
+                                        ExportFormat.AVI,
+                                        ExportFormat.WEBM,
+                                        ExportFormat.THREE_GP,
+                                        ExportFormat.GIF
+                                    ).forEach { fmt ->
+                                        val isSelected = appSettings.defaultExportFormat == fmt
+                                        Box(
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (isSelected) colors.accentContainer else colors.panel)
+                                                .border(
+                                                    width = if (isSelected) 1.2.dp else 0.7.dp,
+                                                    color = if (isSelected) colors.accent else colors.borderSubtle,
+                                                    shape = RoundedCornerShape(10.dp)
+                                                )
+                                                .clickable {
+                                                    onUpdateDefaultExport(
+                                                        fmt,
+                                                        appSettings.defaultExportCodec,
+                                                        appSettings.defaultExportResolution,
+                                                        appSettings.defaultExportFps,
+                                                        appSettings.defaultMasterPlatformTarget,
+                                                        appSettings.defaultNormalizeAudio
+                                                    )
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                                .testTag("settings_default_format_${fmt.extension}"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = fmt.label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (isSelected) colors.accent else colors.textPrimary,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
 
                             SettingPillGroup(
                                 label = "Video Codec",

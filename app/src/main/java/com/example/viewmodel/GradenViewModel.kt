@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.engine.AppStorageManager
 import com.example.engine.AudioMatcherEngine
 import com.example.engine.AudioPlaybackEngine
 import com.example.engine.AudioWaveformExtractor
@@ -15,6 +16,7 @@ import com.example.render.proxy.DeviceProfiler
 import com.example.render.proxy.ProxyBuilder
 import com.example.render.proxy.ProxyStore
 import com.example.engine.MediaPipeline
+import com.example.engine.StorageVolumeOption
 import com.example.render.export.BackgroundRenderCoordinator
 import com.example.render.export.BackgroundRenderService
 import com.example.render.export.ExportEngine
@@ -177,7 +179,13 @@ data class EditorUiState(
     val cutSilenceAnalysis: TimelineEngine.CutSilenceAnalysis? = null,
     val isAnalyzingSilence: Boolean = false,
     /** Assets awaiting delete confirmation; non-null shows the media bin delete dialog. */
-    val pendingMediaDelete: PendingMediaDelete? = null
+    val pendingMediaDelete: PendingMediaDelete? = null,
+    val isCropMode: Boolean = false,
+    val storageVolumes: List<StorageVolumeOption> = emptyList(),
+    val activeStorageId: String = "phone_internal",
+    val isMigratingStorage: Boolean = false,
+    val storageMigrationProgress: Int = 0,
+    val storageMigrationMessage: String? = null
 ) {
     val showKeyframePanel: Boolean
         get() = activeInspectorTab == ActiveInspectorTab.KEYFRAMES
@@ -349,13 +357,22 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(loadingStatusMessage = "Loading workspace projects...") }
                 val (activeProj, allProjects, hwInfo, onnxStatus) = withContext(Dispatchers.IO) {
                     val starter = runCatching { MediaPipeline.ensureStarterProject(appContext) }.getOrNull()
-                    val projects = runCatching { MediaPipeline.loadAllProjects(appContext) }.getOrDefault(emptyList())
+                    val rawProjects = runCatching { MediaPipeline.loadAllProjects(appContext) }.getOrDefault(emptyList())
+                    val projects = rawProjects.map { p ->
+                        val healed = MediaPipeline.healProjectMediaDimensions(appContext, p)
+                        if (healed != p) MediaPipeline.saveProject(appContext, healed)
+                        healed
+                    }
                     val rawActiveProj = starter ?: projects.firstOrNull() ?: GradenProject(
                         name = "Untitled",
                         tracks = listOf(TimelineTrack("V1", "V1", TrackCategory.VIDEO, isAudio = false))
                     )
-                    val normalizedActive = rawActiveProj.copy(
-                        tracks = TimelineEngine.normalizeTrackOrder(rawActiveProj.tracks)
+                    val healedActive = MediaPipeline.healProjectMediaDimensions(appContext, rawActiveProj)
+                    if (healedActive != rawActiveProj) {
+                        MediaPipeline.saveProject(appContext, healedActive)
+                    }
+                    val normalizedActive = healedActive.copy(
+                        tracks = TimelineEngine.normalizeTrackOrder(healedActive.tracks)
                     )
                     val isHevcDefault = loaded.defaultExportCodec == VideoCodecOption.H265
                     val hw = MediaPipeline.detectHardwareEncoderName(isHevc = isHevcDefault)
@@ -364,6 +381,8 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                     }.getOrDefault(OnnxModelStatus())
                     Quadruple(normalizedActive, projects, hw, onnx)
                 }
+                val initialVolumes = withContext(Dispatchers.IO) { AppStorageManager.availableVolumes(appContext) }
+                val initialStorageId = withContext(Dispatchers.IO) { AppStorageManager.activeStorageId(appContext) }
                 val initialExportSettings = MediaPipeline.defaultExportSettingsFor(activeProj, loaded)
                 _uiState.update {
                     it.copy(
@@ -375,6 +394,8 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                         appSettings = loaded,
                         exportSettings = initialExportSettings,
                         onnxStatus = onnxStatus,
+                        storageVolumes = initialVolumes,
+                        activeStorageId = initialStorageId,
                         loadingStatusMessage = "Preparing audio waveforms & preview..."
                     )
                 }
@@ -832,7 +853,8 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             state.copy(
                 activeInspectorTab = nextTab,
                 selectedEffectId = null,
-                isPickingChromaColor = false
+                isPickingChromaColor = false,
+                isCropMode = if (nextTab == ActiveInspectorTab.TRANSFORM) state.isCropMode else false
             )
         }
     }
@@ -842,7 +864,18 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
                 activeInspectorTab = ActiveInspectorTab.NONE,
                 selectedEffectId = null,
-                isPickingChromaColor = false
+                isPickingChromaColor = false,
+                isCropMode = false
+            )
+        }
+    }
+
+    fun toggleCropMode(force: Boolean? = null) {
+        _uiState.update { state ->
+            val next = force ?: !state.isCropMode
+            state.copy(
+                isCropMode = next,
+                activeInspectorTab = if (next) ActiveInspectorTab.TRANSFORM else state.activeInspectorTab
             )
         }
     }
@@ -1318,6 +1351,77 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                 hwEncoderName = hwName,
                 statusToast = "Saved default export profile"
             )
+        }
+    }
+
+    fun refreshStorageVolumes() {
+        viewModelScope.launch {
+            val vols = withContext(Dispatchers.IO) { AppStorageManager.availableVolumes(appContext) }
+            val activeId = withContext(Dispatchers.IO) { AppStorageManager.activeStorageId(appContext) }
+            _uiState.update { it.copy(storageVolumes = vols, activeStorageId = activeId) }
+        }
+    }
+
+    fun migrateAppStorage(volumeId: String, migrateExistingData: Boolean = true) {
+        val currentState = _uiState.value
+        if (currentState.isMigratingStorage) return
+        val target = currentState.storageVolumes.firstOrNull { it.id == volumeId }
+            ?: AppStorageManager.availableVolumes(appContext).firstOrNull { it.id == volumeId }
+        if (target == null || !target.isMounted) {
+            _uiState.update { it.copy(statusToast = "Selected storage is not mounted.") }
+            return
+        }
+        pause()
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isMigratingStorage = true,
+                    storageMigrationProgress = 0,
+                    storageMigrationMessage = if (migrateExistingData) "Preparing data migration…" else "Switching storage location…"
+                )
+            }
+            val result = withContext(Dispatchers.IO) {
+                if (currentState.hasUnsavedChanges) {
+                    MediaPipeline.saveProject(appContext, currentState.project)
+                }
+                AppStorageManager.migrateAppData(
+                    context = appContext,
+                    targetOption = target,
+                    migrateExistingData = migrateExistingData,
+                    activeProject = _uiState.value.project,
+                    currentSettings = _uiState.value.appSettings,
+                    onProgress = { pct, msg ->
+                        _uiState.update { st ->
+                            st.copy(storageMigrationProgress = pct, storageMigrationMessage = msg)
+                        }
+                    }
+                )
+            }
+            val refreshedVolumes = withContext(Dispatchers.IO) { AppStorageManager.availableVolumes(appContext) }
+            val refreshedActiveId = withContext(Dispatchers.IO) { AppStorageManager.activeStorageId(appContext) }
+            val reloadedProjects = withContext(Dispatchers.IO) { MediaPipeline.loadAllProjects(appContext) }
+            val refreshedOnnx = withContext(Dispatchers.IO) {
+                OnnxSpeechAndMaskEngine.getStatus(appContext, (result.updatedSettings ?: _uiState.value.appSettings).selectedTranscriptionModelId)
+            }
+
+            _uiState.update { st ->
+                st.copy(
+                    project = result.updatedActiveProject ?: st.project,
+                    savedProjects = if (reloadedProjects.isNotEmpty()) reloadedProjects else st.savedProjects,
+                    appSettings = result.updatedSettings ?: st.appSettings,
+                    onnxStatus = refreshedOnnx,
+                    storageVolumes = refreshedVolumes,
+                    activeStorageId = refreshedActiveId,
+                    isMigratingStorage = false,
+                    storageMigrationProgress = if (result.success) 100 else 0,
+                    storageMigrationMessage = null,
+                    hasUnsavedChanges = if (result.success) false else st.hasUnsavedChanges,
+                    statusToast = result.message
+                )
+            }
+            if (result.success) {
+                requestRenderFrame(computeScopes = false, fastMode = false)
+            }
         }
     }
 
@@ -1818,7 +1922,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         if (deletedAssets.isNotEmpty()) {
             proxyBuilder.cancel(deletedAssets.map { it.id }.toSet())
             viewModelScope.launch(Dispatchers.IO) {
-                val dir = ProxyStore.dir(appContext.filesDir)
+                val dir = ProxyStore.dir(AppStorageManager.activeDataRoot(appContext))
                 deletedAssets.forEach { ProxyStore.deleteFor(dir, it.id, it.durationMs) }
             }
         }
@@ -1891,7 +1995,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         // Stop any proxy work for the deleted assets and remove their proxy files.
         proxyBuilder.cancel(deletedAssets.map { it.id }.toSet())
         viewModelScope.launch(Dispatchers.IO) {
-            val dir = ProxyStore.dir(appContext.filesDir)
+            val dir = ProxyStore.dir(AppStorageManager.activeDataRoot(appContext))
             deletedAssets.forEach { ProxyStore.deleteFor(dir, it.id, it.durationMs) }
         }
 
@@ -1977,7 +2081,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             .filter { it.type == MediaType.VIDEO && it.uriString.isNotBlank() }
         if (candidates.isEmpty()) return
         val known = _uiState.value.project.assets.associateBy { it.id }
-        val dir = ProxyStore.dir(appContext.filesDir)
+        val dir = ProxyStore.dir(AppStorageManager.activeDataRoot(appContext))
         for (asset in candidates) {
             val current = known[asset.id] ?: asset
             if (proxyBuilder.hasOrPending(current)) continue
@@ -3371,7 +3475,17 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         }
         viewModelScope.launch {
             try {
-                prepareProjectMediaAndPreview(target)
+                val healedTarget = withContext(Dispatchers.IO) {
+                    val healed = MediaPipeline.healProjectMediaDimensions(appContext, target)
+                    if (healed != target) MediaPipeline.saveProject(appContext, healed)
+                    healed
+                }
+                if (healedTarget != target) {
+                    _uiState.update { st ->
+                        if (st.project.id == healedTarget.id) st.copy(project = healedTarget) else st
+                    }
+                }
+                prepareProjectMediaAndPreview(healedTarget)
                 refreshMissingThumbnails()
                 ensureProxyVideosForProject()
             } finally {
@@ -3411,7 +3525,12 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                     onResult(false)
                     return@launch
                 }
-                val imported = rawImported.copy(tracks = TimelineEngine.normalizeTrackOrder(rawImported.tracks))
+                val imported = withContext(Dispatchers.IO) {
+                    val normalized = rawImported.copy(tracks = TimelineEngine.normalizeTrackOrder(rawImported.tracks))
+                    val healed = MediaPipeline.healProjectMediaDimensions(appContext, normalized)
+                    if (healed != normalized) MediaPipeline.saveProject(appContext, healed)
+                    healed
+                }
                 val all = withContext(Dispatchers.IO) { MediaPipeline.loadAllProjects(appContext) }
                 undoStack.clear()
                 redoStack.clear()

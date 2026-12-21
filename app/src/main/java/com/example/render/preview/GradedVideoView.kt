@@ -59,6 +59,10 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
     private var masks: List<ClipMask> = emptyList()
     private var localMs: Long = 0L
     private var chromaHex: Long = 0L
+    private var cropLeft: Float = 0f
+    private var cropTop: Float = 0f
+    private var cropRight: Float = 0f
+    private var cropBottom: Float = 0f
     private var lookDirty = true
 
     private class Matte(val texture: Int, val bucket: Long, val key: Int, val w: Int, val h: Int)
@@ -95,23 +99,35 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
         fx: List<FxPass>,
         masks: List<ClipMask>,
         localMs: Long,
-        chromaHex: Long
+        chromaHex: Long,
+        cropLeft: Float = 0f,
+        cropTop: Float = 0f,
+        cropRight: Float = 0f,
+        cropBottom: Float = 0f
     ) {
         val (shouldDraw, masksChanged) = synchronized(lookLock) {
             val masksDiff = this.masks != masks
             val gradeDiff = this.grade != grade
             val fxDiff = this.fx != fx
             val chromaDiff = this.chromaHex != chromaHex
+            val cropDiff = kotlin.math.abs(this.cropLeft - cropLeft) > 0.0005f ||
+                kotlin.math.abs(this.cropTop - cropTop) > 0.0005f ||
+                kotlin.math.abs(this.cropRight - cropRight) > 0.0005f ||
+                kotlin.math.abs(this.cropBottom - cropBottom) > 0.0005f
             val timeSensitive = masks.isNotEmpty() && (localMs / 100L) != (this.localMs / 100L) ||
                 fx.any { isTimeAnimatedFx(it.type) } && localMs != this.localMs
 
-            val changed = masksDiff || gradeDiff || fxDiff || chromaDiff || timeSensitive
+            val changed = masksDiff || gradeDiff || fxDiff || chromaDiff || cropDiff || timeSensitive
             if (changed) {
                 this.grade = grade
                 this.fx = fx
                 this.masks = masks
                 this.localMs = localMs
                 this.chromaHex = chromaHex
+                this.cropLeft = cropLeft
+                this.cropTop = cropTop
+                this.cropRight = cropRight
+                this.cropBottom = cropBottom
                 this.lookDirty = true
             }
             (changed && drawEnabled) to masksDiff
@@ -306,6 +322,11 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             .asFloatBuffer()
             .apply { put(GlUtil.FULL_QUAD).position(0) }
 
+        private val outQuadBuf: FloatBuffer = ByteBuffer.allocateDirect(GlUtil.FULL_QUAD.size * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+            .apply { put(GlUtil.FULL_QUAD).position(0) }
+
         private val texMatrix = FloatArray(16)
         private var hasTextureA = false
         private var hasOesFrame = false
@@ -356,18 +377,35 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             fboOrig = GlUtil.createFbo(textureOrig)
         }
 
-        private fun drawQuadCached(aPos: Int, aUv: Int) {
+        private fun updateOutQuad(cl: Float, ct: Float, cr: Float, cb: Float) {
+            val uMin = cl.coerceIn(0f, 0.48f)
+            val uMax = (1f - cr).coerceIn(uMin + 0.1f, 1f)
+            val vMin = cb.coerceIn(0f, 0.48f)
+            val vMax = (1f - ct).coerceIn(vMin + 0.1f, 1f)
+            outQuadBuf.clear()
+            outQuadBuf.put(-1f); outQuadBuf.put(-1f); outQuadBuf.put(uMin); outQuadBuf.put(vMin)
+            outQuadBuf.put( 1f); outQuadBuf.put(-1f); outQuadBuf.put(uMax); outQuadBuf.put(vMin)
+            outQuadBuf.put(-1f); outQuadBuf.put( 1f); outQuadBuf.put(uMin); outQuadBuf.put(vMax)
+            outQuadBuf.put( 1f); outQuadBuf.put( 1f); outQuadBuf.put(uMax); outQuadBuf.put(vMax)
+            outQuadBuf.position(0)
+        }
+
+        private fun drawQuadBuf(buf: FloatBuffer, aPos: Int, aUv: Int) {
             if (aPos >= 0) {
-                quadBuf.position(0)
+                buf.position(0)
                 GLES20.glEnableVertexAttribArray(aPos)
-                GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, quadBuf)
+                GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, buf)
             }
             if (aUv >= 0) {
-                quadBuf.position(2)
+                buf.position(2)
                 GLES20.glEnableVertexAttribArray(aUv)
-                GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, 16, quadBuf)
+                GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, 16, buf)
             }
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        }
+
+        private fun drawQuadCached(aPos: Int, aUv: Int) {
+            drawQuadBuf(quadBuf, aPos, aUv)
         }
 
         fun draw() {
@@ -385,6 +423,10 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             val masksSnapshot: List<ClipMask>
             val localSnapshot: Long
             val chromaSnapshot: Long
+            val cl: Float
+            val ct: Float
+            val cr: Float
+            val cb: Float
             val dirty: Boolean
             synchronized(lookLock) {
                 gradeSnapshot = grade
@@ -392,6 +434,10 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
                 masksSnapshot = masks
                 localSnapshot = localMs
                 chromaSnapshot = chromaHex
+                cl = cropLeft
+                ct = cropTop
+                cr = cropRight
+                cb = cropBottom
                 dirty = lookDirty
                 lookDirty = false
             }
@@ -399,6 +445,7 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             if (!freshFrame && !dirty) return
 
             egl.makeCurrent(window)
+            updateOutQuad(cl, ct, cr, cb)
 
             val needsShading = !gradeSnapshot.isNeutral || fxSnapshot.isNotEmpty() || masksSnapshot.isNotEmpty()
             if (!needsShading) {
@@ -413,7 +460,7 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
                     GLES20.glUniform1i(oesProg.uTex, 0)
                     GLES20.glUniformMatrix4fv(oesProg.uTexMatrix, 1, false, texMatrix, 0)
                     GLES20.glUniform1f(oesProg.uAlpha, 1f)
-                    drawQuadCached(oesProg.aPos, oesProg.aUv)
+                    drawQuadBuf(outQuadBuf, oesProg.aPos, oesProg.aUv)
                 } else {
                     GLES20.glClearColor(0f, 0f, 0f, 0f)
                     GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
@@ -490,7 +537,7 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
             GLES20.glUseProgram(blitProg.id)
             bindTex2D(curTex, 0, blitProg.uTex)
-            drawQuadCached(blitProg.aPos, blitProg.aUv)
+            drawQuadBuf(outQuadBuf, blitProg.aPos, blitProg.aUv)
 
             egl.swapBuffers(window)
         }

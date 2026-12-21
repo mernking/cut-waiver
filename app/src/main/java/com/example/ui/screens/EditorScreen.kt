@@ -256,6 +256,8 @@ fun EditorScreen(
     onUpdateWordTiming: (wordIndex: Int, newWord: String, startMs: Long?, endMs: Long?) -> Unit = { _, _, _, _ -> },
     onRegroupCaptionWords: (wordsPerClip: Int) -> Unit = {},
     onUpdateTransform: (ClipTransform) -> Unit,
+    onUpdateClipTransform: (String, ClipTransform) -> Unit = { _, _ -> },
+    onToggleCropMode: () -> Unit = {},
     onUpdateVolume: (Float) -> Unit,
     onUpdatePan: (Float) -> Unit = {},
     onToggleAudioKeyframe: () -> Unit = {},
@@ -420,6 +422,8 @@ fun EditorScreen(
                         activeInspectorTab = uiState.activeInspectorTab,
                         selectedMaskId = uiState.selectedMaskId,
                         onUpdateClipMask = onUpdateMask,
+                        isCropMode = uiState.isCropMode,
+                        onUpdateClipTransform = onUpdateClipTransform,
                         isPickingChromaColor = uiState.isPickingChromaColor,
                         onChromaColorPicked = onChromaColorPicked,
                         isPlaying = uiState.isPlaying,
@@ -518,6 +522,8 @@ fun EditorScreen(
                                         onSetKeyframeEase(inspectorClip.id, ease, pts, bez)
                                     },
                                     onSetTransition = onSetTransition,
+                                    isCropMode = uiState.isCropMode,
+                                    onToggleCropMode = onToggleCropMode,
                                     modifier = mod
                                 )
                             } else {
@@ -651,6 +657,8 @@ fun EditorScreen(
                                         activeInspectorTab = uiState.activeInspectorTab,
                                         selectedMaskId = uiState.selectedMaskId,
                                         onUpdateClipMask = onUpdateMask,
+                                        isCropMode = uiState.isCropMode,
+                                        onUpdateClipTransform = onUpdateClipTransform,
                                         isPickingChromaColor = uiState.isPickingChromaColor,
                                         onChromaColorPicked = onChromaColorPicked,
                                         isPlaying = uiState.isPlaying,

@@ -179,14 +179,17 @@ private fun TransitionCounterpartFrame(
         }
     }
     val frame = bmp ?: return
-    val tr = layer.transform
+    val tr = layer.transform.clampedCrop()
+    val croppedFrame = remember(frame, tr.cropLeft, tr.cropTop, tr.cropRight, tr.cropBottom) {
+        cropBitmapNormalized(frame, tr)
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
             .applyTransitionClip(look, active = true)
     ) {
         Image(
-            bitmap = frame.asImageBitmap(),
+            bitmap = croppedFrame.asImageBitmap(),
             contentDescription = null,
             contentScale = ContentScale.Fit,
             modifier = Modifier
@@ -204,7 +207,8 @@ private fun TransitionCounterpartFrame(
 }
 
 private enum class GizmoDragMode {
-    NONE, MOVE, SCALE, ROTATE, MASK_MOVE, MASK_RESIZE
+    NONE, MOVE, SCALE, ROTATE, MASK_MOVE, MASK_RESIZE,
+    CROP_LEFT, CROP_TOP, CROP_RIGHT, CROP_BOTTOM
 }
 
 /**
@@ -235,8 +239,43 @@ private fun TimelineVideoLane(
     bypassGradeForClipId: String?,
     modifier: Modifier = Modifier
 ) {
-    val transform = if (clip != null) TransformMath.evaluateAt(clip, playheadMs) else ClipTransform()
-    val sourceAspect = if (clip != null) clip.sourceWidth.coerceAtLeast(1).toFloat() / clip.sourceHeight.coerceAtLeast(1) else 16f / 9f
+    val transform = if (clip != null) TransformMath.evaluateAt(clip, playheadMs).clampedCrop() else ClipTransform()
+    val activeSlotPlayer = if (clip != null) lanePlayer?.invoke(track.id, activeSlot) else null
+    var playerVideoAspect by remember(activeSlotPlayer, clip?.id) { mutableStateOf<Float?>(null) }
+    androidx.compose.runtime.DisposableEffect(activeSlotPlayer) {
+        if (activeSlotPlayer == null) {
+            playerVideoAspect = null
+            onDispose { }
+        } else {
+            fun readVideoAspect(vs: androidx.media3.common.VideoSize): Float? {
+                if (vs.width <= 0 || vs.height <= 0) return null
+                return if (vs.unappliedRotationDegrees % 180 != 0) {
+                    vs.height.toFloat() / vs.width.toFloat()
+                } else {
+                    vs.width.toFloat() / vs.height.toFloat()
+                }
+            }
+            playerVideoAspect = readVideoAspect(activeSlotPlayer.videoSize)
+            val listener = object : androidx.media3.common.Player.Listener {
+                override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                    playerVideoAspect = readVideoAspect(videoSize)
+                }
+            }
+            activeSlotPlayer.addListener(listener)
+            onDispose { activeSlotPlayer.removeListener(listener) }
+        }
+    }
+    val clipRawAspect = if (clip != null) {
+        clip.sourceWidth.coerceAtLeast(1).toFloat() / clip.sourceHeight.coerceAtLeast(1)
+    } else 16f / 9f
+    val detectedBaseAspect = playerVideoAspect?.let { pAsp ->
+        if (abs(clipRawAspect - pAsp) > 0.08f) pAsp else clipRawAspect
+    } ?: clipRawAspect
+    val sourceAspect = (
+        detectedBaseAspect *
+            (1f - transform.cropLeft - transform.cropRight).coerceAtLeast(0.10f) /
+            (1f - transform.cropTop - transform.cropBottom).coerceAtLeast(0.10f)
+        ).coerceIn(0.05f, 20f)
     val projectAspect = projectWidth.coerceAtLeast(1).toFloat() / projectHeight.coerceAtLeast(1)
     val fitX = if (sourceAspect < projectAspect) sourceAspect / projectAspect else 1f
     val fitY = if (sourceAspect > projectAspect) projectAspect / sourceAspect else 1f
@@ -322,7 +361,11 @@ private fun TimelineVideoLane(
                             fx = lookLayer?.fx ?: RenderMath.fxAt(clip, playheadMs),
                             masks = lookLayer?.masks ?: RenderMath.masksAt(clip, playheadMs),
                             localMs = TransformMath.clampClipLocalMs(clip, playheadMs),
-                            chromaHex = clip.chromaKeyColorHex
+                            chromaHex = clip.chromaKeyColorHex,
+                            cropLeft = transform.cropLeft,
+                            cropTop = transform.cropTop,
+                            cropRight = transform.cropRight,
+                            cropBottom = transform.cropBottom
                         )
                     }
                 },
@@ -374,6 +417,19 @@ private fun sampleBitmapColorAt(
  * Decodes a still image for the playing-preview lane, sampled to roughly the canvas size.
  * Handles both `file://` paths and `content://` uris.
  */
+private fun cropBitmapNormalized(bmp: Bitmap, tr: ClipTransform): Bitmap {
+    val c = tr.clampedCrop()
+    if (!c.hasCrop) return bmp
+    val left = (bmp.width * c.cropLeft).toInt().coerceIn(0, (bmp.width - 2).coerceAtLeast(0))
+    val top = (bmp.height * c.cropTop).toInt().coerceIn(0, (bmp.height - 2).coerceAtLeast(0))
+    val right = (bmp.width * (1f - c.cropRight)).toInt().coerceIn(left + 1, bmp.width.coerceAtLeast(1))
+    val bottom = (bmp.height * (1f - c.cropBottom)).toInt().coerceIn(top + 1, bmp.height.coerceAtLeast(1))
+    val w = (right - left).coerceAtLeast(1)
+    val h = (bottom - top).coerceAtLeast(1)
+    if (left == 0 && top == 0 && w == bmp.width && h == bmp.height) return bmp
+    return runCatching { Bitmap.createBitmap(bmp, left, top, w, h) }.getOrDefault(bmp)
+}
+
 private fun decodeStillBitmap(context: android.content.Context, uriString: String, reqW: Int, reqH: Int): Bitmap? {
     val uri = android.net.Uri.parse(uriString)
     return runCatching {
@@ -388,13 +444,26 @@ private fun decodeStillBitmap(context: android.content.Context, uriString: Strin
         var sample = 1
         while (bounds.outWidth / sample > reqW * 2 && bounds.outHeight / sample > reqH * 2) sample *= 2
         val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
-        if (uri.scheme == "content") {
+        val decoded = if (uri.scheme == "content") {
             context.contentResolver.openInputStream(uri)?.use {
                 android.graphics.BitmapFactory.decodeStream(it, null, opts)
             }
         } else {
             android.graphics.BitmapFactory.decodeFile(uri.path ?: uriString, opts)
+        } ?: return@runCatching null
+        val ori = if (uri.scheme == "content") {
+            context.contentResolver.openInputStream(uri)?.use { ins ->
+                runCatching {
+                    android.media.ExifInterface(ins).getAttributeInt(
+                        android.media.ExifInterface.TAG_ORIENTATION,
+                        android.media.ExifInterface.ORIENTATION_NORMAL
+                    )
+                }.getOrDefault(android.media.ExifInterface.ORIENTATION_NORMAL)
+            } ?: android.media.ExifInterface.ORIENTATION_NORMAL
+        } else {
+            MediaPipeline.readExifOrientation(uri.path ?: uriString)
         }
+        MediaPipeline.applyExifOrientation(decoded, ori)
     }.getOrNull()
 }
 
@@ -415,6 +484,8 @@ fun PreviewViewport(
     activeInspectorTab: ActiveInspectorTab = ActiveInspectorTab.NONE,
     selectedMaskId: String? = null,
     onUpdateClipMask: (String, ClipMask) -> Unit = { _, _ -> },
+    isCropMode: Boolean = false,
+    onUpdateClipTransform: (String, ClipTransform) -> Unit = { _, _ -> },
     isPickingChromaColor: Boolean = false,
     onChromaColorPicked: (Long) -> Unit = {},
     isPlaying: Boolean = false,
@@ -463,6 +534,8 @@ fun PreviewViewport(
     val liveActiveMask by rememberUpdatedState(activeMask)
     val livePrimaryClip by rememberUpdatedState(primaryClip)
     val liveOnUpdateClipMask by rememberUpdatedState(onUpdateClipMask)
+    val liveIsCropMode by rememberUpdatedState(isCropMode && activeInspectorTab == ActiveInspectorTab.TRANSFORM && activeSelectedClips.size == 1)
+    val liveOnUpdateClipTransform by rememberUpdatedState(onUpdateClipTransform)
     val liveIsPickingChroma by rememberUpdatedState(isPickingChromaColor)
     val liveBitmap by rememberUpdatedState(bitmap)
     val liveOnChromaPicked by rememberUpdatedState(onChromaColorPicked)
@@ -597,7 +670,31 @@ fun PreviewViewport(
                                     val geom = hitResult.geom
                                     if (geom != null) {
                                         centerPx = Offset(geom.centerX, geom.centerY)
-                                        dragMode = when (hitResult.zone) {
+                                        val leftMid = Offset(
+                                            (geom.topLeft.first + geom.bottomLeft.first) / 2f,
+                                            (geom.topLeft.second + geom.bottomLeft.second) / 2f
+                                        )
+                                        val topMid = Offset(
+                                            (geom.topLeft.first + geom.topRight.first) / 2f,
+                                            (geom.topLeft.second + geom.topRight.second) / 2f
+                                        )
+                                        val rightMid = Offset(
+                                            (geom.topRight.first + geom.bottomRight.first) / 2f,
+                                            (geom.topRight.second + geom.bottomRight.second) / 2f
+                                        )
+                                        val bottomMid = Offset(
+                                            (geom.bottomLeft.first + geom.bottomRight.first) / 2f,
+                                            (geom.bottomLeft.second + geom.bottomRight.second) / 2f
+                                        )
+                                        dragMode = if (liveIsCropMode && hypot(downCanvas.x - leftMid.x, downCanvas.y - leftMid.y) <= handleRadiusPx) {
+                                            GizmoDragMode.CROP_LEFT
+                                        } else if (liveIsCropMode && hypot(downCanvas.x - topMid.x, downCanvas.y - topMid.y) <= handleRadiusPx) {
+                                            GizmoDragMode.CROP_TOP
+                                        } else if (liveIsCropMode && hypot(downCanvas.x - rightMid.x, downCanvas.y - rightMid.y) <= handleRadiusPx) {
+                                            GizmoDragMode.CROP_RIGHT
+                                        } else if (liveIsCropMode && hypot(downCanvas.x - bottomMid.x, downCanvas.y - bottomMid.y) <= handleRadiusPx) {
+                                            GizmoDragMode.CROP_BOTTOM
+                                        } else when (hitResult.zone) {
                                             GizmoHitZone.ROTATE_HANDLE -> {
                                                 prevAngleDeg = Math.toDegrees(
                                                     atan2(
@@ -691,6 +788,29 @@ fun PreviewViewport(
                                         if (deltaDeg < -180f) deltaDeg += 360f
                                         prevAngleDeg = curAngle
                                         liveOnApplyDelta(0f, 0f, 1f, deltaDeg)
+                                    }
+                                    GizmoDragMode.CROP_LEFT, GizmoDragMode.CROP_TOP,
+                                    GizmoDragMode.CROP_RIGHT, GizmoDragMode.CROP_BOTTOM -> {
+                                        val pClip = livePrimaryClip
+                                        if (pClip != null && deltaPos != Offset.Zero) {
+                                            val curTr = TransformMath.evaluateAt(pClip, livePlayheadMs).clampedCrop()
+                                            val g = TransformMath.computeGizmoGeometry(pClip, curTr, w, h, playheadMs = livePlayheadMs)
+                                            val rad = Math.toRadians((-curTr.rotationDeg).toDouble())
+                                            val cosA = kotlin.math.cos(rad).toFloat()
+                                            val sinA = kotlin.math.sin(rad).toFloat()
+                                            val localDx = deltaPos.x * cosA - deltaPos.y * sinA
+                                            val localDy = deltaPos.x * sinA + deltaPos.y * cosA
+                                            val fullW = ((g.halfWidth * 2f) / (1f - curTr.cropLeft - curTr.cropRight).coerceAtLeast(0.10f)).coerceAtLeast(24f)
+                                            val fullH = ((g.halfHeight * 2f) / (1f - curTr.cropTop - curTr.cropBottom).coerceAtLeast(0.10f)).coerceAtLeast(24f)
+                                            val nextTr = when (dragMode) {
+                                                GizmoDragMode.CROP_LEFT -> curTr.copy(cropLeft = (curTr.cropLeft + localDx / fullW).coerceIn(0f, (0.90f - curTr.cropRight).coerceAtMost(0.48f)))
+                                                GizmoDragMode.CROP_RIGHT -> curTr.copy(cropRight = (curTr.cropRight - localDx / fullW).coerceIn(0f, (0.90f - curTr.cropLeft).coerceAtMost(0.48f)))
+                                                GizmoDragMode.CROP_TOP -> curTr.copy(cropTop = (curTr.cropTop + localDy / fullH).coerceIn(0f, (0.90f - curTr.cropBottom).coerceAtMost(0.48f)))
+                                                GizmoDragMode.CROP_BOTTOM -> curTr.copy(cropBottom = (curTr.cropBottom - localDy / fullH).coerceIn(0f, (0.90f - curTr.cropTop).coerceAtMost(0.48f)))
+                                                else -> curTr
+                                            }.clampedCrop()
+                                            liveOnUpdateClipTransform(pClip.id, nextTr)
+                                        }
                                     }
                                     GizmoDragMode.NONE -> Unit
                                 }
@@ -836,14 +956,17 @@ fun PreviewViewport(
                                     decodeStillBitmap(context, clip.uriString, canvasSize.width.coerceAtLeast(2), canvasSize.height.coerceAtLeast(2))
                                 }
                                 if (stillBmp != null) {
-                                    val tr = TransformMath.evaluateAt(clip, playheadMs)
+                                    val tr = TransformMath.evaluateAt(clip, playheadMs).clampedCrop()
+                                    val croppedStill = remember(stillBmp, tr.cropLeft, tr.cropTop, tr.cropRight, tr.cropBottom) {
+                                        cropBitmapNormalized(stillBmp, tr)
+                                    }
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
                                             .applyTransitionClip(activeLook, active = true)
                                     ) {
                                         Image(
-                                            bitmap = stillBmp.asImageBitmap(),
+                                            bitmap = croppedStill.asImageBitmap(),
                                             contentDescription = null,
                                             contentScale = ContentScale.Fit,
                                             modifier = Modifier.fillMaxSize().graphicsLayer {
@@ -1047,6 +1170,20 @@ fun PreviewViewport(
                                 center = Offset(cx, cy),
                                 style = Stroke(width = 2.dp.toPx())
                             )
+                        }
+
+                        if (isCropMode && activeInspectorTab == ActiveInspectorTab.TRANSFORM && activeSelectedClips.size == 1) {
+                            val cropColor = Color(0xFF00E5FF)
+                            val edgeMids = listOf(
+                                Offset((geom.topLeft.first + geom.bottomLeft.first) / 2f, (geom.topLeft.second + geom.bottomLeft.second) / 2f),
+                                Offset((geom.topLeft.first + geom.topRight.first) / 2f, (geom.topLeft.second + geom.topRight.second) / 2f),
+                                Offset((geom.topRight.first + geom.bottomRight.first) / 2f, (geom.topRight.second + geom.bottomRight.second) / 2f),
+                                Offset((geom.bottomLeft.first + geom.bottomRight.first) / 2f, (geom.bottomLeft.second + geom.bottomRight.second) / 2f)
+                            )
+                            edgeMids.forEach { mid ->
+                                drawCircle(color = cropColor, radius = 7.dp.toPx(), center = mid)
+                                drawCircle(color = Color.White, radius = 7.dp.toPx(), center = mid, style = Stroke(width = 2.dp.toPx()))
+                            }
                         }
 
                         // Interactive Mask Overlay Guide when Masks Tab is active

@@ -287,7 +287,7 @@ object ProjectArchiveManager {
      */
     suspend fun importArchive(context: Context, uri: Uri): GradenProject? = withContext(Dispatchers.IO) {
         val importFolderName = "archive_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}"
-        val destDir = File(File(context.filesDir, "graden_media"), importFolderName)
+        val destDir = File(File(AppStorageManager.activeDataRoot(context), "graden_media"), importFolderName)
         val importedRaw = try {
             context.contentResolver.openInputStream(uri)?.use { stream ->
                 importArchiveFromStream(stream, destDir)

@@ -350,7 +350,10 @@ object ShaderLib {
                            texture2D(uTex, vUv + vec2(0.0, off.y)).rgb +
                            texture2D(uTex, vUv - vec2(0.0, off.y)).rgb) * 0.25;
                 vec3 diff = base.rgb - nb;
-                gl_FragColor = vec4(clamp(base.rgb + diff * (p1 * 2.4), 0.0, 1.0), base.a);
+                float edgeMag = max(abs(diff.r), max(abs(diff.g), abs(diff.b)));
+                float thr = p3 * 0.14;
+                float gate = smoothstep(thr * 0.5, thr + 0.015, edgeMag);
+                gl_FragColor = vec4(clamp(base.rgb + diff * (p1 * 2.4 * gate), 0.0, 1.0), base.a);
                 return;
             }
 

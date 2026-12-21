@@ -288,7 +288,7 @@ object OnnxSpeechAndMaskEngine {
         WHISPER_MODELS.firstOrNull { it.id == modelId } ?: WHISPER_MODELS.first()
 
     private fun modelsDir(context: Context): File =
-        File(context.filesDir, "onnx_models").apply { mkdirs() }
+        File(AppStorageManager.activeDataRoot(context), "onnx_models").apply { mkdirs() }
 
     private fun whisperModelDir(context: Context, modelId: String): File =
         File(File(modelsDir(context), "whisper"), modelId).apply { mkdirs() }

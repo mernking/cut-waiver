@@ -186,7 +186,7 @@ object SrtParserAndFontEngine {
 
     fun importCustomFontUri(context: Context, uri: Uri): CustomFontEntry? {
         return runCatching {
-            val fontsDir = File(context.filesDir, "graden_fonts").apply { mkdirs() }
+            val fontsDir = File(AppStorageManager.activeDataRoot(context), "graden_fonts").apply { mkdirs() }
             var displayName = "Custom Font"
             context.contentResolver.query(uri, null, null, null, null)?.use { c ->
                 val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
@@ -215,7 +215,7 @@ object SrtParserAndFontEngine {
     }
 
     fun listInstalledFonts(context: Context): List<CustomFontEntry> {
-        val fontsDir = File(context.filesDir, "graden_fonts")
+        val fontsDir = File(AppStorageManager.activeDataRoot(context), "graden_fonts")
         if (!fontsDir.exists()) return emptyList()
         return fontsDir.listFiles()
             ?.filter { it.isFile && (it.extension.equals("ttf", true) || it.extension.equals("otf", true)) }
@@ -236,7 +236,7 @@ object SrtParserAndFontEngine {
     }
 
     fun scanFontFolderTreeUri(context: Context, treeUri: Uri): List<CustomFontEntry> {
-        val fontsDir = File(context.filesDir, "graden_fonts").apply { mkdirs() }
+        val fontsDir = File(AppStorageManager.activeDataRoot(context), "graden_fonts").apply { mkdirs() }
         val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
             ?: return listInstalledFonts(context)
         val queue = ArrayDeque<String>().apply { add(rootDocId) }

@@ -184,7 +184,7 @@ fun ExportScreen(
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Supported real export formats (MOV remains in enum only for legacy settings deserialization).
+                // Supported real export formats
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = "Format",
@@ -199,6 +199,10 @@ fun ExportScreen(
                     ) {
                         listOf(
                             ExportFormat.MP4,
+                            ExportFormat.MOV,
+                            ExportFormat.AVI,
+                            ExportFormat.WEBM,
+                            ExportFormat.THREE_GP,
                             ExportFormat.GIF,
                             ExportFormat.M4A,
                             ExportFormat.WAV,
@@ -221,12 +225,16 @@ fun ExportScreen(
                 val isArchive = settings.format == ExportFormat.CW_ARCHIVE
 
                 val bannerText = when (settings.format) {
+                    ExportFormat.MOV -> "QuickTime MOV · Hardware H.264/H.265 video + AAC audio packaged with QuickTime metadata for pro NLEs."
+                    ExportFormat.AVI -> "RIFF AVI · Motion-JPEG video + uncompressed 16-bit PCM stereo audio for wide legacy playback."
+                    ExportFormat.WEBM -> "WebM · VP9/VP8 video + Opus/Vorbis audio optimized for web browsers and lightweight sharing."
+                    ExportFormat.THREE_GP -> "3GP · Compact H.264 AVC video + AAC audio in 3GPP mobile container."
                     ExportFormat.GIF -> "Animated GIF · Looping video only (no audio). Auto-sized up to 640 px for smooth playback and compact file size."
                     ExportFormat.M4A -> "M4A Audio Mix · Exports all audio tracks, video sound, EQ, effects, and keyframes as compact AAC audio."
                     ExportFormat.WAV -> "WAV Lossless Audio · Exports uncompressed 16-bit PCM stereo audio ideal for mastering or external DAWs."
                     ExportFormat.PNG -> "PNG Still Frame · Exports the exact graded frame at the current playhead (${formatTimecode(uiState.playheadMs, uiState.project.fps)})."
                     ExportFormat.CW_ARCHIVE -> "CW Archive (.cwarchive) · Packages this full project and ${uiState.project.assets.size} media files into one editable bundle you can share with anyone."
-                    else -> null
+                    ExportFormat.MP4 -> null
                 }
                 if (bannerText != null) {
                     Text(
@@ -278,54 +286,80 @@ fun ExportScreen(
                 }
 
                 if (!isGif && !isAudioOnly && !isPng && !isArchive) {
-                    // Codec: H.264 / H.265
-                    SettingRow(label = "Codec") {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            VideoCodecOption.entries.forEach { codec ->
-                                SegmentedPill(
-                                    label = codec.label,
-                                    selected = settings.codec == codec,
-                                    onClick = { onSelectCodec(codec) },
-                                    testTag = "export_codec_${codec.label.lowercase()}"
-                                )
+                    when (settings.format) {
+                        ExportFormat.MP4, ExportFormat.MOV -> {
+                            SettingRow(label = "Codec") {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    VideoCodecOption.entries.forEach { codec ->
+                                        SegmentedPill(
+                                            label = codec.label,
+                                            selected = settings.codec == codec,
+                                            onClick = { onSelectCodec(codec) },
+                                            testTag = "export_codec_${codec.label.lowercase()}"
+                                        )
+                                    }
+                                }
                             }
-                        }
-                    }
-
-                    // Encoder: HW Qualcomm
-                    SettingRow(label = "Encoder") {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(colors.audioGreenContainer)
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
+                            SettingRow(label = "Encoder") {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(colors.audioGreenContainer)
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = if (uiState.hwEncoderSupported) "HW" else "SW",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.audioGreen
+                                        )
+                                    }
+                                    Text(
+                                        text = uiState.hwEncoderName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.textPrimary
+                                    )
+                                }
+                            }
+                            SettingRow(label = "Bit depth") {
                                 Text(
-                                    text = if (uiState.hwEncoderSupported) "HW" else "SW",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.audioGreen
+                                    text = "8-bit",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textPrimary
                                 )
                             }
-                            Text(
-                                text = uiState.hwEncoderName,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.textPrimary
-                            )
                         }
-                    }
-
-                    // Bit depth: 8-bit only. 10-bit/HDR encode is deferred; the setting is not
-                    // offered rather than silently ignored.
-                    SettingRow(label = "Bit depth") {
-                        Text(
-                            text = "8-bit",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.textPrimary
-                        )
+                        ExportFormat.AVI -> {
+                            SettingRow(label = "Codec") {
+                                Text(
+                                    text = "Motion-JPEG · PCM 16-bit",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textPrimary
+                                )
+                            }
+                        }
+                        ExportFormat.WEBM -> {
+                            SettingRow(label = "Codec") {
+                                Text(
+                                    text = "VP9 / VP8 · Opus",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textPrimary
+                                )
+                            }
+                        }
+                        ExportFormat.THREE_GP -> {
+                            SettingRow(label = "Codec") {
+                                Text(
+                                    text = "H.264 AVC · AAC (3GPP)",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textPrimary
+                                )
+                            }
+                        }
+                        else -> Unit
                     }
                 }
 
@@ -678,8 +712,15 @@ fun ExportScreen(
                             )
                         }
                         else -> {
+                            val codecSummary = when (settings.format) {
+                                ExportFormat.AVI -> "AVI (MJPG + PCM)"
+                                ExportFormat.WEBM -> "WebM (VP9/VP8)"
+                                ExportFormat.THREE_GP -> "3GP (H.264)"
+                                ExportFormat.MOV -> "MOV (${settings.codec.label})"
+                                else -> settings.codec.label
+                            }
                             Text(
-                                text = "${settings.codec.label} · ${barW}×${barH} · ${settings.fps} fps",
+                                text = "$codecSummary · ${barW}×${barH} · ${settings.fps} fps",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = colors.textPrimary
                             )
@@ -701,6 +742,9 @@ fun ExportScreen(
 
                 val supportsBackgroundRender = settings.format == ExportFormat.MP4 ||
                     settings.format == ExportFormat.MOV ||
+                    settings.format == ExportFormat.AVI ||
+                    settings.format == ExportFormat.WEBM ||
+                    settings.format == ExportFormat.THREE_GP ||
                     settings.format == ExportFormat.GIF ||
                     settings.format == ExportFormat.M4A ||
                     settings.format == ExportFormat.WAV

@@ -287,7 +287,7 @@ class LayerPlaybackEngine(context: Context) {
         if (clip.type == MediaType.VIDEO && project.proxyEnabled) {
             val asset = cachedAssetById[clip.assetId] ?: project.assets.firstOrNull { it.id == clip.assetId }
             val onDiskPreferred = if (asset != null && preferredPlayShortSide != null) {
-                val dir = com.example.render.proxy.ProxyStore.dir(appContext.filesDir)
+                val dir = com.example.render.proxy.ProxyStore.dir(AppStorageManager.activeDataRoot(appContext))
                 com.example.render.proxy.ProxyStore.existing(
                     dir = dir,
                     assetId = asset.id,
@@ -303,7 +303,7 @@ class LayerPlaybackEngine(context: Context) {
             if (recorded != null && proxyFileUsable(recorded)) return recorded to true
 
             val onDisk = asset?.let { a ->
-                val dir = com.example.render.proxy.ProxyStore.dir(appContext.filesDir)
+                val dir = com.example.render.proxy.ProxyStore.dir(AppStorageManager.activeDataRoot(appContext))
                 val sides = (listOfNotNull(preferredPlayShortSide, com.example.render.proxy.DeviceProfiler.proxyShortSide(a.tier)) +
                     com.example.render.proxy.ProxyStore.ALL_PLAY_SHORT_SIDES).distinct()
                 sides.firstNotNullOfOrNull { side ->

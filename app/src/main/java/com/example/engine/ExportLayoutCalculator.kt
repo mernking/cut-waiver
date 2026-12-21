@@ -37,9 +37,8 @@ object ExportLayoutCalculator {
         val offsetPxX = transform.offsetX * safeExpW
         val offsetPxY = transform.offsetY * safeExpH
 
-        // Scale the clip proportionally to fit within the export canvas
-        val srcW = clip.sourceWidth.coerceAtLeast(1).toFloat()
-        val srcH = clip.sourceHeight.coerceAtLeast(1).toFloat()
+        // Scale the clip proportionally to fit within the export canvas (honoring active crop)
+        val (srcW, srcH) = transform.effectiveSize(clip.sourceWidth, clip.sourceHeight)
         val exportFitScale = minOf(safeExpW / srcW, safeExpH / srcH)
         val projFitScale = minOf(safeProjW / srcW, safeProjH / srcH).coerceAtLeast(0.0001f)
 

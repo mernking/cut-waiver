@@ -445,6 +445,8 @@ fun GradenNavHost(
                 onUpdateTransform = { transform ->
                     uiState.selectedClip?.let { viewModel.updateClipTransform(it.id, transform) }
                 },
+                onUpdateClipTransform = viewModel::updateClipTransform,
+                onToggleCropMode = { viewModel.toggleCropMode() },
                 onUpdateVolume = { vol ->
                     uiState.selectedClip?.let { viewModel.updateClipVolume(it.id, vol) }
                 },
@@ -529,11 +531,19 @@ fun GradenNavHost(
         }
 
         composable<SettingsRoute> {
+            LaunchedEffect(Unit) {
+                viewModel.refreshStorageVolumes()
+            }
             SettingsScreen(
                 appSettings = uiState.appSettings,
                 onnxStatus = uiState.onnxStatus,
                 onnxDownloadProgress = uiState.onnxDownloadProgress,
                 onnxDownloadMessage = uiState.onnxDownloadMessage,
+                storageVolumes = uiState.storageVolumes,
+                activeStorageId = uiState.activeStorageId,
+                isMigratingStorage = uiState.isMigratingStorage,
+                storageMigrationProgress = uiState.storageMigrationProgress,
+                storageMigrationMessage = uiState.storageMigrationMessage,
                 onBack = { navController.popBackStack() },
                 onSelectProxyRatio = viewModel::updateProxyRatio,
                 onSelectPreviewRatio = viewModel::updatePreviewQualityRatio,
@@ -541,6 +551,8 @@ fun GradenNavHost(
                 onResetProjectsFolder = { viewModel.updateCustomProjectsDir(null) },
                 onPickExportsFolder = { exportsFolderLauncher.launch(null) },
                 onResetExportsFolder = { viewModel.updateCustomExportsDir(null) },
+                onRefreshStorageVolumes = viewModel::refreshStorageVolumes,
+                onMigrateStorage = viewModel::migrateAppStorage,
                 onUploadCustomFont = {
                     fontFolderLauncher.launch(null)
                 },

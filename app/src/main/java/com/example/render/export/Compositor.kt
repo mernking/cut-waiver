@@ -170,17 +170,23 @@ class Compositor(
         // The quad is sized from the texture's display aspect: a 90/270 sample is rotated into place.
         val displayedW = processed.displayWidth.coerceAtLeast(1)
         val displayedH = processed.displayHeight.coerceAtLeast(1)
-        val transform = layer.transform
-        val fit = min(canvasW.toFloat() / displayedW, canvasH.toFloat() / displayedH)
+        val transform = layer.transform.clampedCrop()
+        val croppedW = (displayedW * (1f - transform.cropLeft - transform.cropRight)).coerceAtLeast(1f)
+        val croppedH = (displayedH * (1f - transform.cropTop - transform.cropBottom)).coerceAtLeast(1f)
+        val fit = min(canvasW.toFloat() / croppedW, canvasH.toFloat() / croppedH)
         val vertices = quadVertices(
-            halfW = displayedW * fit * transform.scale / 2f,
-            halfH = displayedH * fit * transform.scale / 2f,
+            halfW = croppedW * fit * transform.scale / 2f,
+            halfH = croppedH * fit * transform.scale / 2f,
             centerX = canvasW * (0.5f + transform.offsetX),
             centerY = canvasH * (0.5f + transform.offsetY),
             rotationDeg = transform.rotationDeg + processed.rotationDeg,
             // Bitmap textures have v=0 at the image top; OES/FBO textures have v=0 at the
             // image bottom. Pass flipV=true for video layers so ndcY=+1 (top) samples v=1 (top).
-            flipV = layer.media.mediaType == MediaType.VIDEO
+            flipV = layer.media.mediaType == MediaType.VIDEO,
+            uMin = transform.cropLeft,
+            vMin = transform.cropTop,
+            uMax = 1f - transform.cropRight,
+            vMax = 1f - transform.cropBottom
         )
         val target = canvasA
         clearTarget(target)
@@ -215,11 +221,15 @@ class Compositor(
                 entry.source.advance(layer.sourceTimeMs * 1000L)
                 if (!entry.source.latch()) return Processed(0, 1, 1, 0f)
                 entry.lastFrame = frameIndex
+                val residualRot = resolveResidualVideoRotation(
+                    entry.source.rotationDeg,
+                    entry.source.texMatrix
+                )
                 Processed(
-                    entry.source.oes,
-                    entry.source.rawWidth,
-                    entry.source.rawHeight,
-                    entry.source.rotationDeg.toFloat(),
+                    texture = entry.source.oes,
+                    rawWidth = entry.source.width.coerceAtLeast(1),
+                    rawHeight = entry.source.height.coerceAtLeast(1),
+                    rotationDeg = residualRot,
                     oes = true
                 )
             }
@@ -234,21 +244,37 @@ class Compositor(
         }
         if (source.texture == 0) return source
 
-        // Nothing to shade: place the decoded frame / image straight onto the canvas.
-        if (layer.fx.isEmpty() && layer.grade.isNeutral && layer.masks.isEmpty()) return source
+        // Nothing to shade and texture is already upright: draw straight onto the canvas.
+        if (layer.fx.isEmpty() && layer.grade.isNeutral && layer.masks.isEmpty() && source.rotationDeg == 0f) {
+            return source
+        }
 
-        // Shade at canvas resolution: the result is only ever drawn onto the canvas, so shading
-        // a 4K source at 2048+ wastes fill rate (and was a major export slowdown). FX texel
-        // offsets are relative, so the look matches the preview, which shades at surface size.
+        // Shade in upright display orientation at canvas-capped resolution so FX, masks, and crop UVs
+        // align identically with the preview regardless of coded sensor rotation.
         val cap = max(canvasW, canvasH).toFloat()
-        val shrink = min(1f, cap / max(source.rawWidth, source.rawHeight).coerceAtLeast(1))
-        val procW = (source.rawWidth * shrink).toInt().coerceAtLeast(2)
-        val procH = (source.rawHeight * shrink).toInt().coerceAtLeast(2)
+        val shrink = min(1f, cap / max(source.displayWidth, source.displayHeight).coerceAtLeast(1))
+        val procW = (source.displayWidth * shrink).toInt().coerceAtLeast(2)
+        val procH = (source.displayHeight * shrink).toInt().coerceAtLeast(2)
         val proc = procTargets.getOrPut("proc:${layer.clipId}:${procW}x$procH") { Target(procW, procH) }
 
         clearTarget(proc)
         if (source.oes) {
-            drawOes(source.texture, proc, GlUtil.FULL_QUAD, sourceFor(layer.clipId)?.texMatrix, 1f)
+            val initVerts = if (source.rotationDeg == 0f) {
+                GlUtil.FULL_QUAD
+            } else {
+                val swapsAxes = (kotlin.math.round(source.rotationDeg).toInt() % 180) != 0
+                computeQuadVertices(
+                    halfW = (if (swapsAxes) procH else procW) / 2f,
+                    halfH = (if (swapsAxes) procW else procH) / 2f,
+                    centerX = procW / 2f,
+                    centerY = procH / 2f,
+                    rotationDeg = source.rotationDeg,
+                    canvasW = procW,
+                    canvasH = procH,
+                    flipV = true
+                )
+            }
+            drawOes(source.texture, proc, initVerts, sourceFor(layer.clipId)?.texMatrix, 1f)
         } else {
             drawTexture2D(source.texture, proc, GlUtil.FULL_QUAD, 1f, premultiply = false)
         }
@@ -320,7 +346,7 @@ class Compositor(
         }
 
         aiBitmap?.recycle()
-        return Processed(current, procW, procH, source.rotationDeg, fromOes = source.oes)
+        return Processed(current, procW, procH, 0f, fromOes = source.oes)
     }
 
     /**
@@ -367,7 +393,7 @@ class Compositor(
         return if (current === base) spare else base
     }
 
-    /** A drawable layer texture: [rawWidth]/[rawHeight] are the texture's own pixel size. */
+    /** A drawable layer texture: [rawWidth]/[rawHeight] are already in display orientation. */
     private data class Processed(
         val texture: Int,
         val rawWidth: Int,
@@ -377,10 +403,8 @@ class Compositor(
         /** True when the pixels ultimately came from a decoder OES texture (needs V flip). */
         val fromOes: Boolean = false
     ) {
-        val displayWidth: Int
-            get() = if (rotationDeg.toInt() % 180 == 0) rawWidth else rawHeight
-        val displayHeight: Int
-            get() = if (rotationDeg.toInt() % 180 == 0) rawHeight else rawWidth
+        val displayWidth: Int get() = rawWidth
+        val displayHeight: Int get() = rawHeight
     }
 
     // ------------------------------------------------------------------ sources
@@ -432,10 +456,22 @@ class Compositor(
         return runCatching<Bitmap?> {
             val uri = Uri.parse(path)
             if (uri.scheme == "content") {
-                context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                val raw = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                    ?: return@runCatching null
+                val ori = context.contentResolver.openInputStream(uri)?.use { ins ->
+                    runCatching {
+                        android.media.ExifInterface(ins).getAttributeInt(
+                            android.media.ExifInterface.TAG_ORIENTATION,
+                            android.media.ExifInterface.ORIENTATION_NORMAL
+                        )
+                    }.getOrDefault(android.media.ExifInterface.ORIENTATION_NORMAL)
+                } ?: android.media.ExifInterface.ORIENTATION_NORMAL
+                com.example.engine.MediaPipeline.applyExifOrientation(raw, ori)
             } else {
                 val file = if (uri.scheme == "file") File(uri.path!!) else File(path)
-                BitmapFactory.decodeFile(file.absolutePath)
+                val raw = BitmapFactory.decodeFile(file.absolutePath) ?: return@runCatching null
+                val ori = com.example.engine.MediaPipeline.readExifOrientation(file.absolutePath)
+                com.example.engine.MediaPipeline.applyExifOrientation(raw, ori)
             }
         }.getOrNull()
     }
@@ -731,7 +767,11 @@ class Compositor(
         centerX: Float,
         centerY: Float,
         rotationDeg: Float,
-        flipV: Boolean = false
+        flipV: Boolean = false,
+        uMin: Float = 0f,
+        vMin: Float = 0f,
+        uMax: Float = 1f,
+        vMax: Float = 1f
     ): FloatArray = computeQuadVertices(
         halfW = halfW,
         halfH = halfH,
@@ -740,7 +780,11 @@ class Compositor(
         rotationDeg = rotationDeg,
         canvasW = canvasW,
         canvasH = canvasH,
-        flipV = flipV
+        flipV = flipV,
+        uMin = uMin,
+        vMin = vMin,
+        uMax = uMax,
+        vMax = vMax
     )
 
     companion object {
@@ -757,7 +801,11 @@ class Compositor(
             rotationDeg: Float,
             canvasW: Int,
             canvasH: Int,
-            flipV: Boolean = false
+            flipV: Boolean = false,
+            uMin: Float = 0f,
+            vMin: Float = 0f,
+            uMax: Float = 1f,
+            vMax: Float = 1f
         ): FloatArray {
             val rad = Math.toRadians(rotationDeg.toDouble())
             val c = cos(rad).toFloat()
@@ -768,10 +816,12 @@ class Compositor(
                 floatArrayOf(0f, 1f), floatArrayOf(1f, 1f)
             )
             for (index in 0 until 4) {
-                val u = corners[index][0]
+                val nx = corners[index][0]
                 val cy = corners[index][1]
-                val v = if (flipV) 1f - cy else cy
-                val x = (u - 0.5f) * halfW * 2f
+                val u = uMin + nx * (uMax - uMin)
+                val rawV = vMin + cy * (vMax - vMin)
+                val v = if (flipV) 1f - rawV else rawV
+                val x = (nx - 0.5f) * halfW * 2f
                 val y = (cy - 0.5f) * halfH * 2f
                 val rx = x * c - y * s
                 val ry = x * s + y * c
@@ -783,6 +833,36 @@ class Compositor(
                 out[index * 4 + 3] = v
             }
             return out
+        }
+
+        /**
+         * Determines whether [SurfaceTexture.getTransformMatrix] ([texMatrix]) has already applied
+         * the container's [sourceRotationDeg] metadata. Android hardware/platform MediaCodec decoders
+         * push BufferQueue rotation into `texMatrix`; adding [sourceRotationDeg] again in the
+         * compositor quad would double-rotate and distort the exported clip.
+         */
+        internal fun resolveResidualVideoRotation(sourceRotationDeg: Int, texMatrix: FloatArray?): Float {
+            val norm = ((sourceRotationDeg % 360) + 360) % 360
+            if (norm == 0) return 0f
+            if (texMatrix == null || texMatrix.size < 16) return norm.toFloat()
+            val m0 = texMatrix[0]
+            val m1 = texMatrix[1]
+            val m4 = texMatrix[4]
+            val m5 = texMatrix[5]
+            return when (norm) {
+                90, 270 -> {
+                    val matrixRotated90 = kotlin.math.abs(m1) > 0.5f && kotlin.math.abs(m4) > 0.5f
+                    if (matrixRotated90) 0f else norm.toFloat()
+                }
+                180 -> {
+                    val matrixRotated180 = m0 < -0.5f && m5 > 0.5f && kotlin.math.abs(m1) < 0.25f
+                    if (matrixRotated180) 0f else 180f
+                }
+                else -> {
+                    val unrotatedFlip = m0 > 0.5f && m5 < -0.5f && kotlin.math.abs(m1) < 0.25f
+                    if (unrotatedFlip) norm.toFloat() else 0f
+                }
+            }
         }
     }
 

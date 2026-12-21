@@ -70,8 +70,12 @@ object TransformMath {
                     offsetY = lerp(a.offsetY, b.offsetY, t),
                     scale = lerp(a.scale, b.scale, t),
                     rotationDeg = lerp(a.rotationDeg, b.rotationDeg, t),
-                    opacity = lerp(a.opacity, b.opacity, t).coerceIn(0f, 1f)
-                )
+                    opacity = lerp(a.opacity, b.opacity, t).coerceIn(0f, 1f),
+                    cropLeft = lerp(a.cropLeft, b.cropLeft, t).coerceIn(0f, 0.48f),
+                    cropTop = lerp(a.cropTop, b.cropTop, t).coerceIn(0f, 0.48f),
+                    cropRight = lerp(a.cropRight, b.cropRight, t).coerceIn(0f, 0.48f),
+                    cropBottom = lerp(a.cropBottom, b.cropBottom, t).coerceIn(0f, 0.48f)
+                ).clampedCrop()
             }
         }
         return clip.transform
@@ -571,13 +575,18 @@ object TransformMath {
         val localMs = (timelineMs - clip.startTimeMs).coerceIn(0L, clip.durationMs)
         val existingIdx = clip.keyframes.indexOfFirst { abs(it.timeOffsetMs - localMs) <= snapMs }
         val existing = if (existingIdx >= 0) clip.keyframes[existingIdx] else null
+        val clamped = transform.clampedCrop()
         val newKf = ClipKeyframe(
             timeOffsetMs = existing?.timeOffsetMs ?: localMs,
-            offsetX = transform.offsetX,
-            offsetY = transform.offsetY,
-            scale = transform.scale,
-            rotationDeg = transform.rotationDeg,
-            opacity = transform.opacity,
+            offsetX = clamped.offsetX,
+            offsetY = clamped.offsetY,
+            scale = clamped.scale,
+            rotationDeg = clamped.rotationDeg,
+            opacity = clamped.opacity,
+            cropLeft = clamped.cropLeft,
+            cropTop = clamped.cropTop,
+            cropRight = clamped.cropRight,
+            cropBottom = clamped.cropBottom,
             ease = existing?.ease ?: KeyframeEase.LINEAR,
             curvePoints = existing?.curvePoints,
             bezier = existing?.bezier
@@ -760,8 +769,7 @@ object TransformMath {
                 (canvasWidth * normW).coerceAtLeast(36f) to (canvasHeight * normH).coerceAtLeast(24f)
             }
             else -> {
-                val srcW = clip.sourceWidth.coerceAtLeast(1).toFloat()
-                val srcH = clip.sourceHeight.coerceAtLeast(1).toFloat()
+                val (srcW, srcH) = transform.effectiveSize(clip.sourceWidth, clip.sourceHeight)
                 val fitScale = minOf(canvasWidth / srcW, canvasHeight / srcH)
                 (srcW * fitScale) to (srcH * fitScale)
             }

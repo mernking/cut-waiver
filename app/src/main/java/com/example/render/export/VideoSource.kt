@@ -90,11 +90,20 @@ class VideoSource(
         extractor.selectTrack(track)
         val format = extractor.getTrackFormat(track)
 
-        rotationDeg = if (format.containsKey(MediaFormat.KEY_ROTATION)) {
+        val rawRot = if (format.containsKey(MediaFormat.KEY_ROTATION)) {
             format.getInteger(MediaFormat.KEY_ROTATION)
         } else 0
-        val frameW = format.getInteger(MediaFormat.KEY_WIDTH)
-        val frameH = format.getInteger(MediaFormat.KEY_HEIGHT)
+        rotationDeg = ((rawRot % 360) + 360) % 360
+        val codedW = format.getInteger(MediaFormat.KEY_WIDTH)
+        val codedH = format.getInteger(MediaFormat.KEY_HEIGHT)
+        val cropW = if (format.containsKey("crop-left") && format.containsKey("crop-right")) {
+            format.getInteger("crop-right") - format.getInteger("crop-left") + 1
+        } else 0
+        val cropH = if (format.containsKey("crop-top") && format.containsKey("crop-bottom")) {
+            format.getInteger("crop-bottom") - format.getInteger("crop-top") + 1
+        } else 0
+        val frameW = if (cropW in 2..codedW) cropW else codedW
+        val frameH = if (cropH in 2..codedH) cropH else codedH
         rawWidth = frameW
         rawHeight = frameH
         width = if (rotationDeg % 180 == 0) frameW else frameH

@@ -129,6 +129,9 @@ data class AppSettings(
 enum class ExportFormat(val label: String, val extension: String) {
     MP4("MP4", "mp4"),
     MOV("MOV", "mov"),
+    AVI("AVI", "avi"),
+    WEBM("WebM", "webm"),
+    THREE_GP("3GP", "3gp"),
     GIF("GIF", "gif"),
     M4A("M4A", "m4a"),
     WAV("WAV", "wav"),
@@ -357,7 +360,7 @@ enum class EffectType(
     FILM_GRAIN("Film Grain", "35mm photochemical texture and micro-contrast.", false, "Strength", "Grain Size", "Shadow"),
     CHROMATIC("Chromatic Shift", "RGB prism fringe separation along edges.", false, "Shift", "Angle", "Falloff"),
     ZOOM_DRIFT("Drift Zoom", "Dynamic optical push-in modulated by range.", false, "Zoom", "Ease", "Offset"),
-    SHARPEN("Sharpen", "Crisp local unsharp micro-contrast detail.", false, "Amount", "Radius", "Threshold"),
+    SHARPEN("Sharpness", "Crisp local edge micro-contrast & detail enhancement.", false, "Amount", "Radius", "Threshold"),
     CHROMA_KEY("Chroma Key", "Remove green/blue/picked screen with spill suppression.", false, "Key Mix", "Tolerance", "Edge Spill"),
     GLITCH_VHS("Glitch / VHS", "RGB scanline displacement & analog tape jitter.", false, "Glitch", "Scanline", "Jitter"),
     RADIAL_BLUR("Radial Blur", "Dynamic optical zoom blur radiating from center.", false, "Amount", "Focus", "Softness"),
@@ -4012,8 +4015,40 @@ data class ClipTransform(
     val offsetY: Float = 0f,
     val scale: Float = 1.0f,
     val rotationDeg: Float = 0f,
-    val opacity: Float = 1.0f
-)
+    val opacity: Float = 1.0f,
+    val cropLeft: Float = 0f,
+    val cropTop: Float = 0f,
+    val cropRight: Float = 0f,
+    val cropBottom: Float = 0f
+) {
+    val hasCrop: Boolean
+        get() = cropLeft > 0.001f || cropTop > 0.001f || cropRight > 0.001f || cropBottom > 0.001f
+
+    fun clampedCrop(): ClipTransform {
+        var cl = cropLeft.coerceIn(0f, 0.48f)
+        var cr = cropRight.coerceIn(0f, 0.48f)
+        if (cl + cr > 0.90f) {
+            val s = 0.90f / (cl + cr)
+            cl *= s
+            cr *= s
+        }
+        var ct = cropTop.coerceIn(0f, 0.48f)
+        var cb = cropBottom.coerceIn(0f, 0.48f)
+        if (ct + cb > 0.90f) {
+            val s = 0.90f / (ct + cb)
+            ct *= s
+            cb *= s
+        }
+        return copy(cropLeft = cl, cropTop = ct, cropRight = cr, cropBottom = cb)
+    }
+
+    fun effectiveSize(srcWidth: Int, srcHeight: Int): Pair<Float, Float> {
+        val c = clampedCrop()
+        val w = srcWidth.coerceAtLeast(1).toFloat() * (1f - c.cropLeft - c.cropRight).coerceAtLeast(0.10f)
+        val h = srcHeight.coerceAtLeast(1).toFloat() * (1f - c.cropTop - c.cropBottom).coerceAtLeast(0.10f)
+        return w to h
+    }
+}
 
 /**
  * How a value travels from one keyframe to the next.
@@ -4093,6 +4128,10 @@ data class ClipKeyframe(
     val scale: Float = 1.0f,
     val rotationDeg: Float = 0f,
     val opacity: Float = 1.0f,
+    val cropLeft: Float = 0f,
+    val cropTop: Float = 0f,
+    val cropRight: Float = 0f,
+    val cropBottom: Float = 0f,
     /** Ease kind for the segment from this keyframe to the next. */
     val ease: KeyframeEase = KeyframeEase.LINEAR,
     /** Hand-shaped curve for the segment; when set, it wins over [ease]. */
@@ -4105,7 +4144,11 @@ data class ClipKeyframe(
         offsetY = offsetY,
         scale = scale,
         rotationDeg = rotationDeg,
-        opacity = opacity
+        opacity = opacity,
+        cropLeft = cropLeft,
+        cropTop = cropTop,
+        cropRight = cropRight,
+        cropBottom = cropBottom
     )
 }
 

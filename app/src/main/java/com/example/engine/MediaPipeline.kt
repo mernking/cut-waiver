@@ -17,6 +17,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.ImageFormat
 import android.graphics.PixelFormat
+import android.media.ExifInterface
 import android.media.ImageReader
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -380,16 +381,16 @@ object MediaPipeline {
     }
 
     private fun projectsDir(context: Context): File =
-        File(context.filesDir, "graden_projects").apply { mkdirs() }
+        File(AppStorageManager.activeDataRoot(context), "graden_projects").apply { mkdirs() }
 
     private fun thumbsDir(context: Context): File =
-        File(context.filesDir, "graden_thumbs").apply { mkdirs() }
+        File(AppStorageManager.activeDataRoot(context), "graden_thumbs").apply { mkdirs() }
 
     private fun mediaDir(context: Context): File =
-        File(context.filesDir, "graden_media").apply { mkdirs() }
+        File(AppStorageManager.activeDataRoot(context), "graden_media").apply { mkdirs() }
 
     private fun proxyDir(context: Context): File =
-        File(context.filesDir, "graden_proxies").apply { mkdirs() }
+        File(AppStorageManager.activeDataRoot(context), "graden_proxies").apply { mkdirs() }
 
     fun serializeProjectJson(project: GradenProject): String =
         json.encodeToString(project)
@@ -744,7 +745,7 @@ object MediaPipeline {
         val displayHint = queryDisplayName(context, uri)
         val extHint = displayHint?.substringAfterLast('.', "")?.lowercase().orEmpty()
         val type = forcedType ?: when {
-            mime.startsWith("video") || extHint in setOf("mp4", "mov", "mkv", "webm", "m4v", "3gp") -> MediaType.VIDEO
+            mime.startsWith("video") || extHint in setOf("mp4", "mov", "mkv", "webm", "m4v", "3gp", "avi") -> MediaType.VIDEO
             mime.startsWith("audio") || extHint in setOf("mp3", "wav", "m4a", "aac", "ogg", "flac", "opus") -> MediaType.AUDIO
             else -> MediaType.IMAGE
         }
@@ -818,14 +819,25 @@ object MediaPipeline {
                 retriever.setDataSource(destFile.absolutePath)
                 durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                     ?.toLongOrNull()?.coerceAtLeast(500L) ?: 5000L
-                width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
                     ?.toIntOrNull() ?: 1920
-                height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
                     ?.toIntOrNull() ?: 1080
+                val rotDeg = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+                    ?.toIntOrNull() ?: 0
+                val (dispW, dispH) = resolveDisplayVideoDimensions(rawW, rawH, rotDeg)
+                width = dispW
+                height = dispH
                 hasAudio = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)
                     ?.equals("yes", ignoreCase = true) == true
                 val bmp = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 if (bmp != null) {
+                    if (bmp.width > 0 && bmp.height > 0 &&
+                        ((bmp.width > bmp.height) != (width > height))
+                    ) {
+                        width = bmp.width
+                        height = bmp.height
+                    }
                     val thumbFile = File(thumbsDir(context), "${assetId}_0.jpg")
                     saveScaledJpeg(bmp, thumbFile, 200)
                     thumbPath = thumbFile.absolutePath
@@ -867,8 +879,12 @@ object MediaPipeline {
             }
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(destFile.absolutePath, opts)
-            if (opts.outWidth > 0) width = opts.outWidth
-            if (opts.outHeight > 0) height = opts.outHeight
+            if (opts.outWidth > 0 && opts.outHeight > 0) {
+                val exifOri = readExifOrientation(destFile.absolutePath)
+                val (dispW, dispH) = resolveExifDisplayDimensions(opts.outWidth, opts.outHeight, exifOri)
+                width = dispW
+                height = dispH
+            }
             val bmp = decodeScaledBitmap(destFile.absolutePath, 420, 420)
                 ?: if (isGifFile) {
                     GifCodec.decode(destFile, maxFrames = 1)?.frames?.firstOrNull()?.let { f ->
@@ -919,7 +935,7 @@ object MediaPipeline {
         }
         // Filmstrip frames come from the single short-GOP PLAY proxy when one exists (fast
         // keyframe seeks, zero B-frames), falling back to the legacy SCRUB proxy or original.
-        val proxyDir = com.example.render.proxy.ProxyStore.dir(context.filesDir)
+        val proxyDir = com.example.render.proxy.ProxyStore.dir(AppStorageManager.activeDataRoot(context))
         val fastProxy = com.example.render.proxy.ProxyStore.ALL_PLAY_SHORT_SIDES.firstNotNullOfOrNull { side ->
             com.example.render.proxy.ProxyStore.existing(
                 dir = proxyDir,
@@ -1369,7 +1385,8 @@ object MediaPipeline {
         padPx: Int = 12
     ): VisibleScissorBounds? {
         if (bmpW <= 0 || bmpH <= 0 || canvasW <= 0 || canvasH <= 0) return null
-        val fitScale = minOf(canvasW.toFloat() / bmpW, canvasH.toFloat() / bmpH)
+        val (cw, ch) = transform.effectiveSize(bmpW, bmpH)
+        val fitScale = minOf(canvasW.toFloat() / cw, canvasH.toFloat() / ch)
         val totalScale = (fitScale * transform.scale).coerceAtLeast(0.001f)
         val cx = canvasW * (0.5f + transform.offsetX)
         val cy = canvasH * (0.5f + transform.offsetY)
@@ -1378,13 +1395,17 @@ object MediaPipeline {
         val sinA = sin(rad).toFloat()
 
         // Quick rotated AABB check against viewport [0..canvasW, 0..canvasH]
-        val hw = (bmpW * totalScale) * 0.5f
-        val hh = (bmpH * totalScale) * 0.5f
+        val hw = (cw * totalScale) * 0.5f
+        val hh = (ch * totalScale) * 0.5f
         val aabbHalfW = hw * abs(cosA) + hh * abs(sinA)
         val aabbHalfH = hw * abs(sinA) + hh * abs(cosA)
         if (cx + aabbHalfW < 0f || cx - aabbHalfW > canvasW || cy + aabbHalfH < 0f || cy - aabbHalfH > canvasH) {
             return null
         }
+
+        val c = transform.clampedCrop()
+        val cropLeftPx = bmpW * c.cropLeft
+        val cropTopPx = bmpH * c.cropTop
 
         // Map the 4 viewport corners back into local bitmap pixel space (with inverse rotation & scale)
         var minX = Float.POSITIVE_INFINITY
@@ -1398,8 +1419,8 @@ object MediaPipeline {
             val dy = cornersY[i] - cy
             val rx = dx * cosA + dy * sinA
             val ry = -dx * sinA + dy * cosA
-            val bx = rx / totalScale + bmpW * 0.5f
-            val by = ry / totalScale + bmpH * 0.5f
+            val bx = rx / totalScale + cw * 0.5f + cropLeftPx
+            val by = ry / totalScale + ch * 0.5f + cropTopPx
             if (bx < minX) minX = bx
             if (bx > maxX) maxX = bx
             if (by < minY) minY = by
@@ -1614,7 +1635,17 @@ object MediaPipeline {
             alpha = (transform.opacity.coerceIn(0f, 1f) * 255).toInt()
             this.colorFilter = colorFilter
         }
-        val fitScale = minOf(canvasW.toFloat() / bmp.width, canvasH.toFloat() / bmp.height)
+        val c = transform.clampedCrop()
+        val srcLeft = (bmp.width * c.cropLeft).toInt().coerceIn(0, (bmp.width - 1).coerceAtLeast(0))
+        val srcTop = (bmp.height * c.cropTop).toInt().coerceIn(0, (bmp.height - 1).coerceAtLeast(0))
+        val srcRight = (bmp.width * (1f - c.cropRight)).toInt().coerceIn(srcLeft + 1, bmp.width.coerceAtLeast(1))
+        val srcBottom = (bmp.height * (1f - c.cropBottom)).toInt().coerceIn(srcTop + 1, bmp.height.coerceAtLeast(1))
+        val cw = (srcRight - srcLeft).toFloat().coerceAtLeast(1f)
+        val ch = (srcBottom - srcTop).toFloat().coerceAtLeast(1f)
+        val srcRect = Rect(srcLeft, srcTop, srcRight, srcBottom)
+        val dstRect = RectF(-cw / 2f, -ch / 2f, cw / 2f, ch / 2f)
+
+        val fitScale = minOf(canvasW.toFloat() / cw, canvasH.toFloat() / ch)
         val cx = canvasW * (0.5f + transform.offsetX)
         val cy = canvasH * (0.5f + transform.offsetY)
 
@@ -1623,23 +1654,23 @@ object MediaPipeline {
             rotate(transform.rotationDeg)
             scale(fitScale * transform.scale, fitScale * transform.scale)
             if (chromaticAmt > 0.05f) {
-                val shift = (bmp.width * 0.025f * chromaticAmt)
+                val shift = (cw * 0.025f * chromaticAmt)
                 val ghostPaint = Paint(paint).apply {
                     alpha = (paint.alpha * 0.35f).toInt()
                 }
-                drawBitmap(bmp, -bmp.width / 2f - shift, -bmp.height / 2f, ghostPaint)
-                drawBitmap(bmp, -bmp.width / 2f + shift, -bmp.height / 2f, ghostPaint)
+                drawBitmap(bmp, srcRect, RectF(-cw / 2f - shift, -ch / 2f, cw / 2f - shift, ch / 2f), ghostPaint)
+                drawBitmap(bmp, srcRect, RectF(-cw / 2f + shift, -ch / 2f, cw / 2f + shift, ch / 2f), ghostPaint)
             }
-            drawBitmap(bmp, -bmp.width / 2f, -bmp.height / 2f, paint)
+            drawBitmap(bmp, srcRect, dstRect, paint)
             if (glowAmt > 0.05f) {
                 val gPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     shader = RadialGradient(
-                        0f, 0f, maxOf(bmp.width, bmp.height) * 0.55f,
+                        0f, 0f, maxOf(cw, ch) * 0.55f,
                         intArrayOf(Color.argb((glowAmt * 70).toInt().coerceIn(0, 90), 255, 224, 178), Color.TRANSPARENT),
                         floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
                     )
                 }
-                drawRect(-bmp.width / 2f, -bmp.height / 2f, bmp.width / 2f, bmp.height / 2f, gPaint)
+                drawRect(-cw / 2f, -ch / 2f, cw / 2f, ch / 2f, gPaint)
             }
             if (grainAmt > 0.05f) {
                 val rng = Random((playheadMs / 33L) * 7919L + bmp.width)
@@ -1647,8 +1678,8 @@ object MediaPipeline {
                     strokeWidth = 1.6f
                 }
                 val dotCount = (110 * grainAmt).toInt().coerceIn(12, 160)
-                val hw = bmp.width / 2f
-                val hh = bmp.height / 2f
+                val hw = cw / 2f
+                val hh = ch / 2f
                 for (i in 0 until dotCount) {
                     val gx = (rng.nextFloat() * 2f - 1f) * hw
                     val gy = (rng.nextFloat() * 2f - 1f) * hh
@@ -1663,7 +1694,7 @@ object MediaPipeline {
                 }
             }
             if (vignetteAmt > 0.05f) {
-                val radius = maxOf(bmp.width, bmp.height) * 0.65f
+                val radius = maxOf(cw, ch) * 0.65f
                 val vigPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     shader = RadialGradient(
                         0f,
@@ -1674,7 +1705,7 @@ object MediaPipeline {
                         Shader.TileMode.CLAMP
                     )
                 }
-                drawRect(-bmp.width / 2f, -bmp.height / 2f, bmp.width / 2f, bmp.height / 2f, vigPaint)
+                drawRect(-cw / 2f, -ch / 2f, cw / 2f, ch / 2f, vigPaint)
             }
         }
     }
@@ -1714,7 +1745,7 @@ object MediaPipeline {
                 .also { frameCache.put(key, it) }
         }
 
-        val proxyDir = com.example.render.proxy.ProxyStore.dir(ctx.filesDir)
+        val proxyDir = com.example.render.proxy.ProxyStore.dir(AppStorageManager.activeDataRoot(ctx))
         val proxyVideoPath = if (proxyMode) {
             val recorded = clip.proxyUriString?.takeIf { it.isNotBlank() }?.let { raw ->
                 val pp = Uri.parse(raw).path
@@ -3016,6 +3047,10 @@ object MediaPipeline {
 
     private fun mimeTypeForExport(file: File): String = when (file.extension.lowercase()) {
         "mp4" -> "video/mp4"
+        "mov" -> "video/quicktime"
+        "avi" -> "video/x-msvideo"
+        "webm" -> "video/webm"
+        "3gp" -> "video/3gpp"
         "gif" -> "image/gif"
         "png" -> "image/png"
         "jpg", "jpeg" -> "image/jpeg"
@@ -3092,7 +3127,117 @@ object MediaPipeline {
             sample *= 2
         }
         val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-        return BitmapFactory.decodeFile(path, decodeOpts)
+        val raw = BitmapFactory.decodeFile(path, decodeOpts) ?: return null
+        return applyExifOrientation(raw, readExifOrientation(path))
+    }
+
+    internal fun resolveDisplayVideoDimensions(rawW: Int, rawH: Int, rotationDeg: Int): Pair<Int, Int> {
+        val safeW = rawW.coerceAtLeast(1)
+        val safeH = rawH.coerceAtLeast(1)
+        val normRot = ((rotationDeg % 360) + 360) % 360
+        return if (normRot == 90 || normRot == 270) safeH to safeW else safeW to safeH
+    }
+
+    internal fun resolveExifDisplayDimensions(rawW: Int, rawH: Int, orientation: Int): Pair<Int, Int> {
+        val safeW = rawW.coerceAtLeast(1)
+        val safeH = rawH.coerceAtLeast(1)
+        val swaps = orientation == ExifInterface.ORIENTATION_ROTATE_90 ||
+            orientation == ExifInterface.ORIENTATION_ROTATE_270 ||
+            orientation == ExifInterface.ORIENTATION_TRANSPOSE ||
+            orientation == ExifInterface.ORIENTATION_TRANSVERSE
+        return if (swaps) safeH to safeW else safeW to safeH
+    }
+
+    internal fun readExifOrientation(path: String): Int = runCatching {
+        ExifInterface(path).getAttributeInt(
+            ExifInterface.TAG_ORIENTATION,
+            ExifInterface.ORIENTATION_NORMAL
+        )
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+    internal fun applyExifOrientation(bmp: Bitmap, orientation: Int): Bitmap {
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> {
+                matrix.setRotate(180f); matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.setRotate(90f); matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.setRotate(-90f); matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(-90f)
+            else -> return bmp
+        }
+        val rotated = runCatching {
+            Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
+        }.getOrNull() ?: return bmp
+        if (rotated !== bmp) bmp.recycle()
+        return rotated
+    }
+
+    /**
+     * Repairs saved portrait videos/photos whose stored [MediaAsset.width]/[height] or
+     * [TimelineClip.sourceWidth]/[sourceHeight] predated rotation/EXIF awareness.
+     */
+    fun healProjectMediaDimensions(context: Context, project: GradenProject): GradenProject {
+        val fixedByAssetId = HashMap<String, Pair<Int, Int>>()
+        val updatedAssets = project.assets.map { asset ->
+            if (asset.type != MediaType.VIDEO && asset.type != MediaType.IMAGE) return@map asset
+            val path = Uri.parse(asset.uriString).path?.takeIf { File(it).exists() } ?: return@map asset
+            val pair = probeDisplayDimensionsForPath(path, asset.type) ?: return@map asset
+            if (pair.first != asset.width || pair.second != asset.height) {
+                fixedByAssetId[asset.id] = pair
+                asset.copy(width = pair.first, height = pair.second)
+            } else {
+                fixedByAssetId[asset.id] = pair
+                asset
+            }
+        }
+        var clipsChanged = false
+        val updatedClips = project.clips.map { clip ->
+            if (clip.type != MediaType.VIDEO && clip.type != MediaType.IMAGE) return@map clip
+            val pair = fixedByAssetId[clip.assetId] ?: run {
+                val path = Uri.parse(clip.uriString).path?.takeIf { File(it).exists() }
+                if (path != null) probeDisplayDimensionsForPath(path, clip.type) else null
+            } ?: return@map clip
+            if (pair.first != clip.sourceWidth || pair.second != clip.sourceHeight) {
+                clipsChanged = true
+                clip.copy(sourceWidth = pair.first, sourceHeight = pair.second)
+            } else clip
+        }
+        return if (updatedAssets != project.assets || clipsChanged) {
+            project.copy(assets = updatedAssets, clips = updatedClips)
+        } else project
+    }
+
+    private fun probeDisplayDimensionsForPath(path: String, type: MediaType): Pair<Int, Int>? {
+        return if (type == MediaType.VIDEO) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(path)
+                val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
+                val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
+                val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                if (rawW != null && rawH != null && rawW > 0 && rawH > 0) {
+                    resolveDisplayVideoDimensions(rawW, rawH, rot)
+                } else null
+            } catch (_: Throwable) {
+                null
+            } finally {
+                runCatching { retriever.release() }
+            }
+        } else {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, opts)
+            if (opts.outWidth > 0 && opts.outHeight > 0) {
+                resolveExifDisplayDimensions(opts.outWidth, opts.outHeight, readExifOrientation(path))
+            } else null
+        }
     }
 
     internal fun queryDisplayName(context: Context, uri: Uri): String? {
