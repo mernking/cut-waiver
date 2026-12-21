@@ -16,11 +16,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
@@ -50,13 +50,8 @@ jobs:
             echo "Generated fallback debug.keystore"
           fi
 
-      - name: Run core JVM unit tests
-        run: |
-          ./gradlew :app:testDebugUnitTest \
-            --tests "com.example.GradenCoreTddTest" \
-            --tests "com.example.ProxyStoreTest" \
-            --tests "com.example.TransitionAndBackgroundRenderTest" \
-            --no-daemon
+      - name: Run JVM unit tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
 
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --no-daemon

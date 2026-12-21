@@ -35,7 +35,7 @@ jobs:
     timeout-minutes: 35
 
     env:
-      JAVA_VERSION: "17"
+      JAVA_VERSION: "21"
       APP_NAME: "Cut-Weaver"
 
     steps:
@@ -107,12 +107,8 @@ jobs:
             echo "Generated fallback debug.keystore"
           fi
 
-      - name: Run core JVM unit tests
-        run: |
-          ./gradlew :app:testDebugUnitTest \
-            --tests "com.example.GradenCoreTddTest" \
-            --tests "com.example.ProxyStoreTest" \
-            --no-daemon
+      - name: Run JVM unit tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
 
       - name: Detect release signing secrets
         id: signing
