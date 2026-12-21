@@ -1,11 +1,14 @@
 package com.example
 
 import com.example.engine.AppStorageManager
+import com.example.engine.BundledFontCatalog
+import com.example.engine.BundledFontCategory
 import com.example.engine.ExportLayoutCalculator
 import com.example.engine.MediaPipeline
 import com.example.engine.TransformMath
 import com.example.model.ClipKeyframe
 import com.example.model.ClipTransform
+import com.example.model.CustomFontEntry
 import com.example.model.EffectType
 import com.example.model.ExportFormat
 import com.example.model.KeyframeEase
@@ -313,5 +316,30 @@ class NewFeaturesAndFixesTest {
         assertEquals(180f, Compositor.resolveResidualVideoRotation(180, vFlipOnly), 1e-4f)
         assertEquals(45f, Compositor.resolveResidualVideoRotation(45, vFlipOnly), 1e-4f)
         assertEquals(0f, Compositor.resolveResidualVideoRotation(45, rotated90Matrix), 1e-4f)
+    }
+
+    @Test
+    fun `bundled commercial font catalog provides diverse font genres with unique resource keys`() {
+        val fonts = BundledFontCatalog.fonts
+        assertTrue(fonts.size >= 40)
+        assertEquals(fonts.size, fonts.map { it.name.lowercase() }.distinct().size)
+        assertEquals(fonts.size, fonts.map { it.resKey }.distinct().size)
+        assertEquals(fonts.size, fonts.map { it.resId }.distinct().size)
+
+        val categories = fonts.map { it.category }.toSet()
+        assertTrue(BundledFontCategory.DISPLAY in categories)
+        assertTrue(BundledFontCategory.SANS in categories)
+        assertTrue(BundledFontCategory.SERIF in categories)
+        assertTrue(BundledFontCategory.SCRIPT in categories)
+        assertTrue(BundledFontCategory.MONO in categories)
+
+        val bebas = BundledFontCatalog.findByName("Bebas Neue")
+        assertEquals("res://font/bebas_neue", bebas?.uriPath)
+        assertEquals(bebas, BundledFontCatalog.findByPath("res://font/bebas_neue"))
+        assertEquals(BundledFontCategory.DISPLAY, BundledFontCatalog.categoryFor(bebas!!.toCustomFontEntry()))
+
+        assertEquals(BundledFontCategory.SERIF, BundledFontCatalog.categoryFor(CustomFontEntry("System Serif", "")))
+        assertEquals(BundledFontCategory.MONO, BundledFontCatalog.categoryFor(CustomFontEntry("System Mono", "")))
+        assertEquals(BundledFontCategory.CUSTOM, BundledFontCatalog.categoryFor(CustomFontEntry("MyCustom.ttf", "/tmp/MyCustom.ttf")))
     }
 }

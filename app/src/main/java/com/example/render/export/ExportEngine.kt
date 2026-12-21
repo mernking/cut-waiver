@@ -54,6 +54,7 @@ class ExportEngine(private val context: Context) {
         onStatus: (ExportStatus) -> Unit
     ): () -> Unit {
         cancelled = false
+        com.example.engine.SrtParserAndFontEngine.init(context)
 
         val outDir = File(
             context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir,

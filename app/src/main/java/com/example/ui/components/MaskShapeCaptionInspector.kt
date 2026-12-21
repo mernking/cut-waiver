@@ -41,6 +41,8 @@ import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Diamond
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FontDownload
@@ -76,7 +78,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -85,6 +89,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.engine.BundledFontCatalog
+import com.example.engine.BundledFontCategory
 import com.example.engine.ShapeAndMaskEngine
 import com.example.engine.SrtParserAndFontEngine
 import com.example.engine.TransformMath
@@ -512,6 +518,11 @@ fun TextStyleInspectorPane(
     onRegroupCaptionWords: (wordsPerClip: Int) -> Unit = {}
 ) {
     val colors = LocalGradenColors.current
+    val context = LocalContext.current
+    remember(context) {
+        SrtParserAndFontEngine.init(context)
+        true
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -541,25 +552,102 @@ fun TextStyleInspectorPane(
             )
         }
 
-        // Animated Caption Style Preview Cards (mirrors TransitionMiniature UX)
-        Text(
-            text = "Caption Styles (${CaptionStylePreset.entries.size}) · Live Preview",
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.textMuted
-        )
+        // Animated Caption Style Preview Cards (4 shown initially; More expands all)
+        var showAllCaptionPresets by remember { mutableStateOf(false) }
+        val allCaptionPresets = remember { CaptionStylePreset.entries }
+        val collapsedPresets = remember(clip.textStylePreset) {
+            val base4 = allCaptionPresets.take(4)
+            if (clip.textStylePreset in base4) base4 else (base4.take(3) + clip.textStylePreset)
+        }
+        val extraPresetCount = (allCaptionPresets.size - 4).coerceAtLeast(0)
+
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            CaptionStylePreset.entries.forEach { preset ->
-                CaptionStylePreviewCard(
-                    preset = preset,
-                    selected = clip.textStylePreset == preset,
-                    onClick = { onUpdateTextStyle(preset, null, null, null, null, null, null, null, null, null) },
-                    testTag = "caption_preset_${preset.name.lowercase()}"
-                )
+            Text(
+                text = "Caption Styles (${allCaptionPresets.size}) · Live Preview",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (extraPresetCount > 0) {
+                Row(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (showAllCaptionPresets) colors.accentContainer.copy(alpha = 0.45f) else colors.cardHigh)
+                        .border(
+                            0.7.dp,
+                            if (showAllCaptionPresets) colors.accent else colors.border,
+                            RoundedCornerShape(10.dp)
+                        )
+                        .clickable { showAllCaptionPresets = !showAllCaptionPresets }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .testTag("caption_presets_more_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        imageVector = if (showAllCaptionPresets) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (showAllCaptionPresets) "Show fewer caption styles" else "Show more caption styles",
+                        tint = if (showAllCaptionPresets) colors.accent else colors.textPrimary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = if (showAllCaptionPresets) "Less" else "More ($extraPresetCount)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (showAllCaptionPresets) colors.accent else colors.textPrimary
+                    )
+                }
+            }
+        }
+
+        if (!showAllCaptionPresets) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                collapsedPresets.forEach { preset ->
+                    CaptionStylePreviewCard(
+                        preset = preset,
+                        selected = clip.textStylePreset == preset,
+                        onClick = { onUpdateTextStyle(preset, null, null, null, null, null, null, null, null, null) },
+                        testTag = "caption_preset_${preset.name.lowercase()}"
+                    )
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("caption_presets_expanded_grid"),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                allCaptionPresets.chunked(3).forEach { rowPresets ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        rowPresets.forEach { preset ->
+                            CaptionStylePreviewCard(
+                                preset = preset,
+                                selected = clip.textStylePreset == preset,
+                                onClick = { onUpdateTextStyle(preset, null, null, null, null, null, null, null, null, null) },
+                                modifier = Modifier.weight(1f),
+                                testTag = "caption_preset_${preset.name.lowercase()}"
+                            )
+                        }
+                        repeat(3 - rowPresets.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
             }
         }
 
@@ -705,7 +793,11 @@ fun TextStyleInspectorPane(
                 CustomFontEntry("System Mono", "")
             )
         }
-        val allFonts = remember(uploadedFonts) { builtinFonts + uploadedFonts }
+        val bundledFonts = remember { BundledFontCatalog.customFontEntries }
+        val allFonts = remember(uploadedFonts) {
+            (builtinFonts + bundledFonts + uploadedFonts)
+                .distinctBy { "${it.name.lowercase()}::${it.filePath}" }
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -723,6 +815,7 @@ fun TextStyleInspectorPane(
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(10.dp))
                         .background(colors.cardHigh)
                         .border(0.7.dp, colors.border, RoundedCornerShape(10.dp))
@@ -733,10 +826,11 @@ fun TextStyleInspectorPane(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(Icons.Rounded.GridView, contentDescription = "All Fonts", tint = colors.textPrimary, modifier = Modifier.size(13.dp))
-                    Text("All Fonts (${allFonts.size})", style = MaterialTheme.typography.labelSmall, color = colors.textPrimary)
+                    Text("More (${allFonts.size})", style = MaterialTheme.typography.labelSmall, color = colors.textPrimary)
                 }
                 Row(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(10.dp))
                         .background(colors.cardHigh)
                         .border(0.7.dp, colors.accent, RoundedCornerShape(10.dp))
@@ -764,7 +858,7 @@ fun TextStyleInspectorPane(
                 val isSelected = if (isBuiltIn) {
                     clip.fontName == font.name && clip.fontFilePath.isNullOrBlank()
                 } else {
-                    clip.fontFilePath == font.filePath
+                    clip.fontFilePath == font.filePath || (clip.fontFilePath.isNullOrBlank() && clip.fontName.equals(font.name, ignoreCase = true))
                 }
                 FontSpecimenCard(
                     font = font,
@@ -776,7 +870,7 @@ fun TextStyleInspectorPane(
                     testTag = if (isBuiltIn) {
                         "font_sys_${font.name.lowercase().replace(' ', '_')}"
                     } else {
-                        "font_custom_${font.name.lowercase()}"
+                        "font_custom_${font.name.lowercase().replace(' ', '_')}"
                     }
                 )
             }
@@ -849,6 +943,7 @@ private fun CaptionStylePreviewCard(
     preset: CaptionStylePreset,
     selected: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier.width(114.dp),
     testTag: String
 ) {
     val colors = LocalGradenColors.current
@@ -898,8 +993,7 @@ private fun CaptionStylePreviewCard(
     }
 
     Column(
-        modifier = Modifier
-            .width(114.dp)
+        modifier = modifier
             .clip(RoundedCornerShape(10.dp))
             .background(if (selected) colors.accentContainer.copy(alpha = 0.45f) else colors.card)
             .border(
@@ -1111,12 +1205,21 @@ private fun SwatchRow(
 
 @Composable
 private fun rememberComposeFontFamily(font: CustomFontEntry): FontFamily {
+    val context = LocalContext.current
     return remember(font.filePath, font.name) {
-        if (font.filePath.isNotBlank()) {
-            val tf = SrtParserAndFontEngine.loadTypefaceForUi(font.filePath, font.name)
-            if (tf != null) FontFamily(tf) else FontFamily.SansSerif
-        } else {
-            when (font.name) {
+        val bundled = BundledFontCatalog.findByPath(font.filePath) ?: BundledFontCatalog.findByName(font.name)
+        when {
+            bundled != null -> FontFamily(
+                Font(bundled.resId, FontWeight.Normal),
+                Font(bundled.resId, FontWeight.Medium),
+                Font(bundled.resId, FontWeight.SemiBold),
+                Font(bundled.resId, FontWeight.Bold)
+            )
+            font.filePath.isNotBlank() -> {
+                val tf = SrtParserAndFontEngine.loadTypefaceForUi(font.filePath, font.name, context)
+                if (tf != null) FontFamily(tf) else FontFamily.SansSerif
+            }
+            else -> when (font.name) {
                 "System Serif" -> FontFamily.Serif
                 "System Mono" -> FontFamily.Monospace
                 else -> FontFamily.SansSerif
@@ -1135,11 +1238,17 @@ private fun FontSpecimenCard(
 ) {
     val colors = LocalGradenColors.current
     val composeFont = rememberComposeFontFamily(font)
-    val fontWeight = if (font.name.contains("Bold", ignoreCase = true)) FontWeight.Bold else FontWeight.Medium
+    val isBundled = BundledFontCatalog.findByPath(font.filePath) != null
+    val fontWeight = when {
+        isBundled -> FontWeight.Normal
+        font.name.contains("Bold", ignoreCase = true) -> FontWeight.Bold
+        else -> FontWeight.Medium
+    }
+    val category = remember(font) { BundledFontCatalog.categoryFor(font) }
 
     Column(
         modifier = Modifier
-            .then(if (compact) Modifier.width(86.dp) else Modifier.fillMaxWidth())
+            .then(if (compact) Modifier.width(92.dp) else Modifier.fillMaxWidth())
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) colors.cardHigh else colors.panel)
             .border(
@@ -1148,17 +1257,17 @@ private fun FontSpecimenCard(
                 shape = RoundedCornerShape(12.dp)
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = if (compact) 8.dp else 10.dp, vertical = if (compact) 8.dp else 14.dp)
+            .padding(horizontal = if (compact) 8.dp else 10.dp, vertical = if (compact) 8.dp else 12.dp)
             .testTag(testTag),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp)
+        verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 6.dp)
     ) {
         Text(
             text = "Aa",
             fontFamily = composeFont,
             fontWeight = fontWeight,
-            fontSize = if (compact) 26.sp else 38.sp,
-            lineHeight = if (compact) 30.sp else 42.sp,
+            fontSize = if (compact) 26.sp else 36.sp,
+            lineHeight = if (compact) 30.sp else 40.sp,
             color = if (selected) colors.accent else Color.White,
             textAlign = TextAlign.Center
         )
@@ -1170,6 +1279,14 @@ private fun FontSpecimenCard(
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center
         )
+        if (!compact) {
+            Text(
+                text = category.label,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                color = colors.textMuted,
+                maxLines = 1
+            )
+        }
     }
 }
 
@@ -1185,10 +1302,21 @@ private fun AllFontsPickerModal(
     val colors = LocalGradenColors.current
     var searchQuery by remember { mutableStateOf("") }
     var showSearch by remember { mutableStateOf(false) }
+    var selectedCategory by remember { mutableStateOf(BundledFontCategory.ALL) }
 
-    val filtered = remember(fonts, searchQuery) {
-        if (searchQuery.isBlank()) fonts
-        else fonts.filter { it.name.contains(searchQuery.trim(), ignoreCase = true) }
+    val availableCategories = remember(fonts) {
+        val hasCustom = fonts.any { BundledFontCatalog.categoryFor(it) == BundledFontCategory.CUSTOM }
+        BundledFontCategory.entries.filter { it != BundledFontCategory.CUSTOM || hasCustom }
+    }
+
+    val filtered = remember(fonts, searchQuery, selectedCategory) {
+        fonts.filter { font ->
+            val matchesCat = selectedCategory == BundledFontCategory.ALL ||
+                BundledFontCatalog.categoryFor(font) == selectedCategory
+            val matchesQuery = searchQuery.isBlank() ||
+                font.name.contains(searchQuery.trim(), ignoreCase = true)
+            matchesCat && matchesQuery
+        }
     }
 
     Dialog(
@@ -1221,7 +1349,7 @@ private fun AllFontsPickerModal(
                         Icon(Icons.Rounded.Search, contentDescription = "Search Fonts", tint = colors.textPrimary)
                     }
                     Text(
-                        text = "All Fonts",
+                        text = "All Fonts (${filtered.size})",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.textPrimary
                     )
@@ -1231,6 +1359,7 @@ private fun AllFontsPickerModal(
                     ) {
                         Row(
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(colors.card)
                                 .border(0.7.dp, colors.accent, RoundedCornerShape(10.dp))
@@ -1254,6 +1383,44 @@ private fun AllFontsPickerModal(
                     }
                 }
 
+                // Category Filter Strip
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.panel.copy(alpha = 0.7f))
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    availableCategories.forEach { category ->
+                        val isCatSel = selectedCategory == category
+                        Row(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isCatSel) colors.accentContainer else colors.card)
+                                .border(
+                                    0.8.dp,
+                                    if (isCatSel) colors.accent else colors.borderSubtle,
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .clickable { selectedCategory = category }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                .testTag("all_fonts_cat_${category.name.lowercase()}"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = category.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (isCatSel) FontWeight.SemiBold else FontWeight.Medium
+                                ),
+                                color = if (isCatSel) colors.accent else colors.textPrimary
+                            )
+                        }
+                    }
+                }
+
                 if (showSearch) {
                     OutlinedTextField(
                         value = searchQuery,
@@ -1269,6 +1436,7 @@ private fun AllFontsPickerModal(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .testTag("all_fonts_search_input")
                     )
                 }
 
@@ -1284,7 +1452,7 @@ private fun AllFontsPickerModal(
                         val isSelected = if (isBuiltIn) {
                             selectedFontName == font.name && selectedFontPath.isNullOrBlank()
                         } else {
-                            selectedFontPath == font.filePath
+                            selectedFontPath == font.filePath || (selectedFontPath.isNullOrBlank() && selectedFontName.equals(font.name, ignoreCase = true))
                         }
                         FontSpecimenCard(
                             font = font,

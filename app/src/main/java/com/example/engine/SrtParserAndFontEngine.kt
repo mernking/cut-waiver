@@ -12,6 +12,7 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import androidx.core.content.res.ResourcesCompat
 import com.example.model.CaptionStylePreset
 import com.example.model.CaptionWordTiming
 import com.example.model.CustomFontEntry
@@ -31,7 +32,15 @@ import kotlin.math.min
  */
 object SrtParserAndFontEngine {
 
+    @Volatile
+    private var appContext: Context? = null
     private val typefaceCache = ConcurrentHashMap<String, Typeface>()
+
+    fun init(context: Context) {
+        if (appContext == null) {
+            appContext = context.applicationContext ?: context
+        }
+    }
 
     fun computeWordTimings(text: String, durationMs: Long): List<CaptionWordTiming> {
         val words = text.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
@@ -185,6 +194,7 @@ object SrtParserAndFontEngine {
     }
 
     fun importCustomFontUri(context: Context, uri: Uri): CustomFontEntry? {
+        init(context)
         return runCatching {
             val fontsDir = File(AppStorageManager.activeDataRoot(context), "graden_fonts").apply { mkdirs() }
             var displayName = "Custom Font"
@@ -215,6 +225,7 @@ object SrtParserAndFontEngine {
     }
 
     fun listInstalledFonts(context: Context): List<CustomFontEntry> {
+        init(context)
         val fontsDir = File(AppStorageManager.activeDataRoot(context), "graden_fonts")
         if (!fontsDir.exists()) return emptyList()
         return fontsDir.listFiles()
@@ -236,6 +247,7 @@ object SrtParserAndFontEngine {
     }
 
     fun scanFontFolderTreeUri(context: Context, treeUri: Uri): List<CustomFontEntry> {
+        init(context)
         val fontsDir = File(AppStorageManager.activeDataRoot(context), "graden_fonts").apply { mkdirs() }
         val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
             ?: return listInstalledFonts(context)
@@ -292,19 +304,45 @@ object SrtParserAndFontEngine {
         return listInstalledFonts(context)
     }
 
-    fun loadTypefaceForUi(filePath: String?, fontName: String = "System Bold"): Typeface? {
+    private fun loadTypefaceFromPathOrCatalog(filePath: String?, fontName: String): Typeface? {
         if (!filePath.isNullOrBlank()) {
-            val cached = typefaceCache[filePath]
-            if (cached != null) return cached
-            val loaded = runCatching {
+            typefaceCache[filePath]?.let { return it }
+            BundledFontCatalog.findByPath(filePath)?.let { spec ->
+                val ctx = appContext
+                if (ctx != null) {
+                    val loaded = runCatching { ResourcesCompat.getFont(ctx, spec.resId) }.getOrNull()
+                    if (loaded != null) {
+                        typefaceCache[filePath] = loaded
+                        return loaded
+                    }
+                }
+            }
+            val fromDisk = runCatching {
                 val f = File(filePath)
                 if (f.exists()) Typeface.createFromFile(f).also { typefaceCache[filePath] = it } else null
             }.getOrNull()
-            if (loaded != null) return loaded
+            if (fromDisk != null) return fromDisk
         }
+        BundledFontCatalog.findByName(fontName)?.let { spec ->
+            typefaceCache[spec.uriPath]?.let { return it }
+            val ctx = appContext
+            if (ctx != null) {
+                val loaded = runCatching { ResourcesCompat.getFont(ctx, spec.resId) }.getOrNull()
+                if (loaded != null) {
+                    typefaceCache[spec.uriPath] = loaded
+                    return loaded
+                }
+            }
+        }
+        return null
+    }
+
+    fun loadTypefaceForUi(filePath: String?, fontName: String = "System Bold", context: Context? = null): Typeface? {
+        if (context != null) init(context)
+        loadTypefaceFromPathOrCatalog(filePath, fontName)?.let { return it }
         return when (fontName.lowercase()) {
-            "serif", "editorial serif" -> Typeface.SERIF
-            "monospace", "typewriter" -> Typeface.MONOSPACE
+            "serif", "editorial serif", "system serif" -> Typeface.SERIF
+            "monospace", "typewriter", "system mono" -> Typeface.MONOSPACE
             else -> Typeface.SANS_SERIF
         }
     }
@@ -341,17 +379,12 @@ object SrtParserAndFontEngine {
             clip.textIsItalic -> Typeface.ITALIC
             else -> Typeface.NORMAL
         }
-        val path = clip.fontFilePath
-        if (!path.isNullOrBlank()) {
-            val cached = typefaceCache[path] ?: runCatching {
-                val f = File(path)
-                if (f.exists()) Typeface.createFromFile(f).also { typefaceCache[path] = it } else null
-            }.getOrNull()
-            if (cached != null) return Typeface.create(cached, style)
+        loadTypefaceFromPathOrCatalog(clip.fontFilePath, clip.fontName)?.let { loaded ->
+            return Typeface.create(loaded, style)
         }
         val base = when (clip.fontName.lowercase()) {
-            "serif", "editorial serif" -> Typeface.SERIF
-            "monospace", "typewriter" -> Typeface.MONOSPACE
+            "serif", "editorial serif", "system serif" -> Typeface.SERIF
+            "monospace", "typewriter", "system mono" -> Typeface.MONOSPACE
             else -> Typeface.SANS_SERIF
         }
         return Typeface.create(base, style)
@@ -400,10 +433,11 @@ object SrtParserAndFontEngine {
             else -> 1.0f
         }
         val textSizePx = (44f * refScale * clip.textScale.coerceIn(0.45f, 3.0f) * sizeBoost).coerceAtLeast(14f)
+        val usesDefaultSystemFont = clip.fontFilePath.isNullOrBlank() && clip.fontName.startsWith("System", ignoreCase = true)
         val tf = when (preset) {
-            CaptionStylePreset.SERIF_CINEMA -> Typeface.create(Typeface.SERIF, Typeface.NORMAL)
-            CaptionStylePreset.EDITORIAL_SERIF -> Typeface.create(Typeface.SERIF, Typeface.BOLD_ITALIC)
-            CaptionStylePreset.TYPEWRITER_DOC -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            CaptionStylePreset.SERIF_CINEMA -> if (usesDefaultSystemFont) Typeface.create(Typeface.SERIF, Typeface.NORMAL) else resolveTypeface(clip)
+            CaptionStylePreset.EDITORIAL_SERIF -> if (usesDefaultSystemFont) Typeface.create(Typeface.SERIF, Typeface.BOLD_ITALIC) else resolveTypeface(clip)
+            CaptionStylePreset.TYPEWRITER_DOC -> if (usesDefaultSystemFont) Typeface.create(Typeface.MONOSPACE, Typeface.BOLD) else resolveTypeface(clip)
             CaptionStylePreset.HORMOZI_BOLD,
             CaptionStylePreset.HORMOZI_BOX,
             CaptionStylePreset.MRBEAST_POP,

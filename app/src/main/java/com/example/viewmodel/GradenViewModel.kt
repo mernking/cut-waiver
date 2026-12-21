@@ -331,6 +331,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     private var cancelExportFn: (() -> Unit)? = null
 
     init {
+        SrtParserAndFontEngine.init(appContext)
         audioEngine.init(appContext)
         startConflatedVideoRenderer()
         startAutoSaveLoop()
