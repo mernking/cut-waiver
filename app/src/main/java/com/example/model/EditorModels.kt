@@ -33,7 +33,7 @@ enum class ColorSubTab {
 
 @Serializable
 enum class ActiveInspectorTab {
-    NONE, EFFECTS, TRANSFORM, KEYFRAMES, TRANSITION, AUDIO_MIX, MASKS, SHAPE, TEXT_STYLE
+    NONE, EFFECTS, TRANSFORM, KEYFRAMES, INTERPOLATION, TRANSITION, AUDIO_MIX, MASKS, SHAPE, TEXT_STYLE
 }
 
 @Serializable
@@ -4351,3 +4351,30 @@ sealed interface ExportStatus {
     data class Completed(val outputPath: String, val fileSizeBytes: Long, val durationMs: Long) : ExportStatus
     data class Failed(val message: String) : ExportStatus
 }
+
+@Serializable
+enum class RenderJobStatus(val label: String) {
+    QUEUED("Queued"),
+    RENDERING("Rendering"),
+    COMPLETED("Completed"),
+    FAILED("Failed"),
+    CANCELLED("Cancelled")
+}
+
+@Serializable
+data class RenderQueueItem(
+    val id: String = UUID.randomUUID().toString(),
+    val projectId: String,
+    val projectName: String,
+    val projectSnapshot: GradenProject,
+    val settings: ExportSettings = ExportSettings(),
+    val status: RenderJobStatus = RenderJobStatus.QUEUED,
+    val progressPercent: Int = 0,
+    val stageLabel: String = "Queued",
+    val estimatedRemainingMs: Long? = null,
+    val outputPath: String? = null,
+    val fileSizeBytes: Long = 0L,
+    val durationMs: Long = 0L,
+    val errorMessage: String? = null,
+    val createdAtMs: Long = System.currentTimeMillis()
+)

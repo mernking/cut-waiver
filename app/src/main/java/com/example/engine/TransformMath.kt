@@ -512,11 +512,15 @@ object TransformMath {
         val clamped2 = secondaryParam.coerceIn(0f, 1f)
         val clamped3 = tertiaryParam.coerceIn(0f, 1f)
         val existingIdx = effect.keyframes.indexOfFirst { abs(it.timeOffsetMs - clampedMs) <= KEYFRAME_SNAP_MS }
+        val existing = if (existingIdx >= 0) effect.keyframes[existingIdx] else null
         val newKf = EffectKeyframe(
-            timeOffsetMs = if (existingIdx >= 0) effect.keyframes[existingIdx].timeOffsetMs else clampedMs,
+            timeOffsetMs = existing?.timeOffsetMs ?: clampedMs,
             intensity = clamped1,
             secondaryParam = clamped2,
-            tertiaryParam = clamped3
+            tertiaryParam = clamped3,
+            ease = existing?.ease ?: KeyframeEase.LINEAR,
+            curvePoints = existing?.curvePoints,
+            bezier = existing?.bezier
         )
         val updated = if (existingIdx >= 0) {
             effect.keyframes.toMutableList().apply { set(existingIdx, newKf) }
@@ -639,6 +643,50 @@ object TransformMath {
             if (kf.timeOffsetMs == startTimeOffsetMs) {
                 kf.copy(ease = ease, curvePoints = curvePoints, bezier = bezier)
             } else kf
+        }
+    )
+
+    /**
+     * The effect keyframe segment containing timeline time [timelineMs] for [clip] and [effect].
+     * Strictly scoped to [ClipEffect.keyframes], never touching clip-level transform keyframes.
+     */
+    fun effectSegmentAt(
+        clip: TimelineClip,
+        effect: ClipEffect,
+        timelineMs: Long
+    ): Pair<EffectKeyframe, EffectKeyframe>? {
+        val kfs = effect.keyframes.sortedBy { it.timeOffsetMs }
+        if (kfs.size < 2) return null
+        val localMs = (timelineMs - clip.startTimeMs).coerceIn(0L, clip.durationMs)
+        for (i in 0 until kfs.size - 1) {
+            if (localMs in kfs[i].timeOffsetMs until kfs[i + 1].timeOffsetMs) {
+                return kfs[i] to kfs[i + 1]
+            }
+        }
+        return null
+    }
+
+    /**
+     * Re-eases a single [EffectKeyframe] inside the target [effectId] ONLY, leaving general
+     * clip transform keyframes and all other effects untouched.
+     */
+    fun withEffectSegmentEase(
+        clip: TimelineClip,
+        effectId: String,
+        startTimeOffsetMs: Long,
+        ease: KeyframeEase,
+        curvePoints: List<KeyCurvePoint>?,
+        bezier: CubicBezier? = null
+    ): TimelineClip = clip.copy(
+        effects = clip.effects.map { eff ->
+            if (eff.id != effectId) eff
+            else eff.copy(
+                keyframes = eff.keyframes.map { kf ->
+                    if (kf.timeOffsetMs == startTimeOffsetMs) {
+                        kf.copy(ease = ease, curvePoints = curvePoints, bezier = bezier)
+                    } else kf
+                }
+            )
         }
     )
 

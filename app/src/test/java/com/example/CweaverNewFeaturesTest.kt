@@ -1,0 +1,387 @@
+package com.example
+
+import android.app.Application
+import android.graphics.Color
+import androidx.test.core.app.ApplicationProvider
+import com.example.engine.AiReframeEngine
+import com.example.engine.ReframeApplyMode
+import com.example.engine.ReframeAspectTarget
+import com.example.engine.ReframeSmoothness
+import com.example.engine.SmartBrollEngine
+import com.example.engine.SrtParserAndFontEngine
+import com.example.engine.TransformMath
+import com.example.model.CaptionStylePreset
+import com.example.model.ClipEffect
+import com.example.model.ClipKeyframe
+import com.example.model.CubicBezier
+import com.example.model.EffectKeyframe
+import com.example.model.EffectType
+import com.example.model.ExportSettings
+import com.example.model.KeyframeEase
+import com.example.model.MediaAsset
+import com.example.model.MediaType
+import com.example.model.RenderJobStatus
+import com.example.model.TextAlignMode
+import com.example.model.TimelineClip
+import com.example.viewmodel.GradenViewModel
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class CweaverNewFeaturesTest {
+
+    @Test
+    fun `per-effect keyframe easing stays strictly isolated from general transform and other effects`() {
+        val effA = ClipEffect(
+            id = "eff_a",
+            type = EffectType.GLOW,
+            keyframes = listOf(
+                EffectKeyframe(timeOffsetMs = 0L, intensity = 0.2f, ease = KeyframeEase.LINEAR),
+                EffectKeyframe(timeOffsetMs = 2000L, intensity = 0.9f, ease = KeyframeEase.LINEAR)
+            )
+        )
+        val effB = ClipEffect(
+            id = "eff_b",
+            type = EffectType.SHARPEN,
+            keyframes = listOf(
+                EffectKeyframe(timeOffsetMs = 0L, intensity = 0.1f, ease = KeyframeEase.LINEAR),
+                EffectKeyframe(timeOffsetMs = 2000L, intensity = 0.8f, ease = KeyframeEase.LINEAR)
+            )
+        )
+        val clip = TimelineClip(
+            id = "clip_1",
+            assetId = "asset_1",
+            trackId = "v1",
+            name = "Test",
+            type = MediaType.VIDEO,
+            uriString = "",
+            startTimeMs = 0L,
+            durationMs = 3000L,
+            sourceDurationMs = 3000L,
+            keyframes = listOf(
+                ClipKeyframe(timeOffsetMs = 0L, ease = KeyframeEase.LINEAR),
+                ClipKeyframe(timeOffsetMs = 2000L, scale = 1.4f, ease = KeyframeEase.LINEAR)
+            ),
+            effects = listOf(effA, effB)
+        )
+
+        val customBezier = CubicBezier(0.25f, 0.9f, 0.35f, 1.0f)
+        val afterEffEase = TransformMath.withEffectSegmentEase(
+            clip = clip,
+            effectId = "eff_a",
+            startTimeOffsetMs = 0L,
+            ease = KeyframeEase.CUSTOM,
+            curvePoints = null,
+            bezier = customBezier
+        )
+
+        // Target effect A updated
+        val updatedA = afterEffEase.effects.first { it.id == "eff_a" }
+        assertEquals(KeyframeEase.CUSTOM, updatedA.keyframes[0].ease)
+        assertEquals(customBezier, updatedA.keyframes[0].bezier)
+
+        // Effect B untouched
+        val untouchedB = afterEffEase.effects.first { it.id == "eff_b" }
+        assertEquals(KeyframeEase.LINEAR, untouchedB.keyframes[0].ease)
+
+        // General transform keyframes untouched
+        assertEquals(KeyframeEase.LINEAR, afterEffEase.keyframes[0].ease)
+
+        // Updating general transform easing leaves effect A & B untouched
+        val afterGeneralEase = TransformMath.withSegmentEase(
+            clip = afterEffEase,
+            startTimeOffsetMs = 0L,
+            ease = KeyframeEase.BOUNCE,
+            curvePoints = null,
+            bezier = null
+        )
+        assertEquals(KeyframeEase.BOUNCE, afterGeneralEase.keyframes[0].ease)
+        assertEquals(KeyframeEase.CUSTOM, afterGeneralEase.effects.first { it.id == "eff_a" }.keyframes[0].ease)
+        assertEquals(KeyframeEase.LINEAR, afterGeneralEase.effects.first { it.id == "eff_b" }.keyframes[0].ease)
+    }
+
+    @Test
+    fun `effectSegmentAt finds the active segment inside an effect only`() {
+        val eff = ClipEffect(
+            id = "eff_blur",
+            type = EffectType.DRIFT_BLUR,
+            keyframes = listOf(
+                EffectKeyframe(timeOffsetMs = 500L, intensity = 0.0f),
+                EffectKeyframe(timeOffsetMs = 1500L, intensity = 1.0f),
+                EffectKeyframe(timeOffsetMs = 2500L, intensity = 0.2f)
+            )
+        )
+        val clip = TimelineClip(
+            id = "c",
+            assetId = "a",
+            trackId = "v1",
+            name = "Clip",
+            type = MediaType.VIDEO,
+            uriString = "",
+            startTimeMs = 1000L,
+            durationMs = 3000L,
+            sourceDurationMs = 3000L,
+            effects = listOf(eff)
+        )
+
+        val seg1 = TransformMath.effectSegmentAt(clip, eff, 1800L) // local 800ms
+        assertNotNull(seg1)
+        assertEquals(500L, seg1!!.first.timeOffsetMs)
+        assertEquals(1500L, seg1.second.timeOffsetMs)
+
+        val seg2 = TransformMath.effectSegmentAt(clip, eff, 2800L) // local 1800ms
+        assertNotNull(seg2)
+        assertEquals(1500L, seg2!!.first.timeOffsetMs)
+        assertEquals(2500L, seg2.second.timeOffsetMs)
+    }
+
+    @Test
+    fun `upsertEffectKeyframe preserves existing ease curve data when updating intensity`() {
+        val eff = ClipEffect(
+            id = "eff_x",
+            type = EffectType.GLOW,
+            rangeStartMs = 0L,
+            rangeEndMs = 2000L,
+            keyframes = listOf(
+                EffectKeyframe(
+                    timeOffsetMs = 1000L,
+                    intensity = 0.3f,
+                    ease = KeyframeEase.BOUNCE,
+                    bezier = CubicBezier(0.2f, 0.8f, 0.3f, 1.2f)
+                )
+            )
+        )
+        val updated = TransformMath.upsertEffectKeyframe(
+            effect = eff,
+            localMs = 1000L,
+            intensity = 0.75f,
+            secondaryParam = 0.5f,
+            tertiaryParam = 0.5f
+        )
+        assertEquals(1, updated.keyframes.size)
+        assertEquals(0.75f, updated.keyframes[0].intensity, 1e-4f)
+        assertEquals(KeyframeEase.BOUNCE, updated.keyframes[0].ease)
+        assertNotNull(updated.keyframes[0].bezier)
+    }
+
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test
+    fun `caption rendering handles None transparent colors and custom outline safely`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        SrtParserAndFontEngine.init(app)
+
+        val clipNoneAll = TimelineClip(
+            id = "cap_none",
+            assetId = "",
+            trackId = "t1",
+            name = "None Test",
+            type = MediaType.CAPTION,
+            uriString = "",
+            startTimeMs = 0L,
+            durationMs = 2000L,
+            sourceDurationMs = 2000L,
+            textContent = "HELLO WORLD",
+            textStylePreset = CaptionStylePreset.HORMOZI_BOX,
+            textColorHex = 0x00000000L,
+            textBgColorHex = 0x00000000L,
+            textHighlightColorHex = 0x00000000L,
+            textOutlineColorHex = 0x00000000L
+        )
+        val bmpEmpty = SrtParserAndFontEngine.renderYouTubeCaptionBitmap(clipNoneAll, 500L, 320, 120)
+        assertEquals(320, bmpEmpty.width)
+        assertEquals(120, bmpEmpty.height)
+        // With fill, bg, highlight, and outline all set to None (alpha = 0), bitmap should be transparent
+        var nonTransparentCount = 0
+        for (y in 0 until bmpEmpty.height step 2) {
+            for (x in 0 until bmpEmpty.width step 2) {
+                if (Color.alpha(bmpEmpty.getPixel(x, y)) > 0) nonTransparentCount++
+            }
+        }
+        assertEquals(0, nonTransparentCount)
+        bmpEmpty.recycle()
+
+        val clipCustomOutline = clipNoneAll.copy(
+            textColorHex = 0xFFFFFFFFL,
+            textOutlineColorHex = 0xFFFF0055L
+        )
+        val bmpStyled = SrtParserAndFontEngine.renderYouTubeCaptionBitmap(clipCustomOutline, 500L, 320, 120)
+        var drawnPixels = 0
+        for (y in 0 until bmpStyled.height step 2) {
+            for (x in 0 until bmpStyled.width step 2) {
+                if (Color.alpha(bmpStyled.getPixel(x, y)) > 0) drawnPixels++
+            }
+        }
+        assertTrue("Expected styled caption with custom outline to draw pixels", drawnPixels > 0)
+        bmpStyled.recycle()
+    }
+
+    @Test
+    fun `AiReframeEngine computes weighted subject centroid and builds Pan and Crop keyframes`() {
+        val w = 20
+        val h = 20
+        val matte = FloatArray(w * h)
+        // Bright subject concentrated on the right side (x in 13..18, y in 6..12)
+        for (y in 6..12) {
+            for (x in 13..18) {
+                matte[y * w + x] = 0.95f
+            }
+        }
+        val (cx, cy) = AiReframeEngine.computeSubjectCentroid(matte, w, h)
+        assertTrue("Expected centroid on right half, got $cx", cx > 0.65f)
+        assertTrue("Expected centroid near middle vertically, got $cy", cy in 0.3f..0.6f)
+
+        val rawSamples = listOf(
+            0L to (0.72f to 0.45f),
+            1000L to (0.76f to 0.46f),
+            2000L to (0.80f to 0.45f)
+        )
+
+        val panResult = AiReframeEngine.buildReframeKeyframes(
+            sourceWidth = 1920,
+            sourceHeight = 1080,
+            clipDurationMs = 2000L,
+            rawSamples = rawSamples,
+            target = ReframeAspectTarget.VERTICAL_9_16,
+            smoothness = ReframeSmoothness.BALANCED,
+            applyMode = ReframeApplyMode.PAN_AND_FILL
+        )
+        assertEquals(3, panResult.keyframes.size)
+        assertTrue("Pan-and-fill should zoom in for 16:9 -> 9:16", panResult.keyframes.first().scale > 1.5f)
+        assertTrue("Subject on right should produce negative offsetX to center", panResult.keyframes.first().offsetX < 0f)
+        assertEquals(KeyframeEase.SMOOTH, panResult.keyframes.first().ease)
+
+        val cropResult = AiReframeEngine.buildReframeKeyframes(
+            sourceWidth = 1920,
+            sourceHeight = 1080,
+            clipDurationMs = 2000L,
+            rawSamples = rawSamples,
+            target = ReframeAspectTarget.VERTICAL_9_16,
+            smoothness = ReframeSmoothness.CINEMATIC,
+            applyMode = ReframeApplyMode.CROP_FRAME
+        )
+        assertEquals(3, cropResult.keyframes.size)
+        val firstCrop = cropResult.keyframes.first()
+        assertEquals(1f, firstCrop.scale, 1e-4f)
+        assertTrue("Subject on right should trim more from left than right", firstCrop.cropLeft > firstCrop.cropRight)
+    }
+
+    @Test
+    fun `SmartBrollEngine ranks caption-matching unused media highest`() {
+        val assets = listOf(
+            MediaAsset(id = "a_used", name = "generic_clip.mp4", uriString = "file:///1.mp4", type = MediaType.VIDEO, durationMs = 4000L),
+            MediaAsset(id = "a_unused", name = "street_city.mp4", uriString = "file:///2.mp4", type = MediaType.VIDEO, durationMs = 4000L),
+            MediaAsset(id = "a_match", name = "coffee_espresso.mp4", uriString = "file:///3.mp4", type = MediaType.VIDEO, durationMs = 3500L)
+        )
+        val clips = listOf(
+            TimelineClip(id = "c1", assetId = "a_used", trackId = "v1", name = "Main", type = MediaType.VIDEO, uriString = "", startTimeMs = 0L, durationMs = 5000L, sourceDurationMs = 5000L),
+            TimelineClip(id = "cap1", assetId = "", trackId = "t1", name = "Cap", type = MediaType.CAPTION, uriString = "", startTimeMs = 0L, durationMs = 3000L, sourceDurationMs = 3000L, textContent = "Brewing fresh coffee every morning")
+        )
+
+        val suggestions = SmartBrollEngine.suggestCutaways(assets, clips, clips.first(), 1500L)
+        assertEquals(3, suggestions.size)
+        assertEquals("a_match", suggestions[0].asset.id)
+        assertTrue(suggestions[0].reason.contains("coffee", ignoreCase = true))
+        assertEquals("a_unused", suggestions[1].asset.id)
+        assertEquals("a_used", suggestions[2].asset.id)
+    }
+
+    @Test
+    fun `ViewModel syncs caption style to same track only and supports batch text editing`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = GradenViewModel(app)
+        vm.createNewProject("Caption Test", com.example.model.SocialAspectPreset.LANDSCAPE_16_9, 30)
+
+        vm.addOrUpdateTextOverlay("First line", 0xFFFFFFFFL)
+        val cap1Id = vm.uiState.value.selectedClipId!!
+        val trackId = vm.uiState.value.selectedClip!!.trackId
+        vm.addCaptionLineOnTrack(trackId, cap1Id)
+        val cap2 = vm.uiState.value.project.clips.first { it.id != cap1Id && it.trackId == trackId }
+
+        vm.updateClipTextStyle(
+            clipId = cap1Id,
+            preset = CaptionStylePreset.NEON_GLOW,
+            textScale = 1.65f,
+            align = TextAlignMode.LEFT,
+            isBold = false,
+            isItalic = true,
+            textColorHex = 0xFF00FFEE,
+            bgColorHex = 0x00000000L,
+            highlightColorHex = 0xFFFFAA00L,
+            outlineColorHex = 0xFF220044L
+        )
+        vm.syncCaptionStyleToTrack(cap1Id)
+
+        val updatedCap2 = vm.uiState.value.project.clips.first { it.id == cap2.id }
+        assertEquals(CaptionStylePreset.NEON_GLOW, updatedCap2.textStylePreset)
+        assertEquals(1.65f, updatedCap2.textScale, 1e-4f)
+        assertEquals(TextAlignMode.LEFT, updatedCap2.textAlign)
+        assertFalse(updatedCap2.textIsBold)
+        assertTrue(updatedCap2.textIsItalic)
+        assertEquals(0xFF00FFEE, updatedCap2.textColorHex)
+        assertEquals(0x00000000L, updatedCap2.textBgColorHex)
+        assertEquals(0xFFFFAA00L, updatedCap2.textHighlightColorHex)
+        assertEquals(0xFF220044L, updatedCap2.textOutlineColorHex)
+
+        // Batch edit both captions simultaneously
+        vm.updateCaptionsBatch(mapOf(cap1Id to "Updated one", cap2.id to "Updated two"))
+        assertEquals("Updated one", vm.uiState.value.project.clips.first { it.id == cap1Id }.textContent)
+        assertEquals("Updated two", vm.uiState.value.project.clips.first { it.id == cap2.id }.textContent)
+    }
+
+    @Test
+    fun `ViewModel voice isolation applies real DSP audio effects and dismissing render toast preserves queue`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = GradenViewModel(app)
+        vm.createNewProject("Queue & AI Test", com.example.model.SocialAspectPreset.LANDSCAPE_16_9, 30)
+        val projectId = vm.uiState.value.project.id
+
+        // Add a caption clip to verify voice isolation can attach DSP effects to any target clip id
+        vm.addOrUpdateTextOverlay("Dialogue sample", 0xFFFFFFFFL)
+        val clipId = vm.uiState.value.selectedClipId!!
+        vm.applyVoiceIsolationAndDenoise(
+            clipId = clipId,
+            isolationEnabled = true,
+            isolationStrength = 0.8f,
+            isolationClarity = 0.6f,
+            isolationFloor = 0.25f,
+            denoiseEnabled = true,
+            denoiseAmount = 0.7f,
+            denoiseSensitivity = 0.5f,
+            denoiseTone = 0.4f,
+            noiseGateEnabled = true,
+            noiseGateThreshold = 0.3f
+        )
+        val fxTypes = vm.uiState.value.project.clips.first { it.id == clipId }.effects.map { it.type }.toSet()
+        assertTrue(EffectType.VOICE_ISOLATION in fxTypes)
+        assertTrue(EffectType.NOISE_REDUCTION in fxTypes)
+        assertTrue(EffectType.NOISE_GATE in fxTypes)
+
+        // Enqueue render job, verify toast shows, dismiss toast -> job stays in queue!
+        vm.enqueueProjectsForRender(listOf(projectId), ExportSettings())
+        val stateAfterEnqueue = vm.uiState.value
+        assertTrue(stateAfterEnqueue.renderQueue.isNotEmpty())
+        assertTrue(stateAfterEnqueue.isRenderToastVisible)
+        val jobId = stateAfterEnqueue.renderQueue.first().id
+
+        vm.dismissRenderToast()
+        val stateAfterDismiss = vm.uiState.value
+        assertFalse(stateAfterDismiss.isRenderToastVisible)
+        assertTrue(
+            "Dismissing toast must NOT remove queued/rendering job",
+            stateAfterDismiss.renderQueue.any { it.id == jobId && it.status != RenderJobStatus.CANCELLED }
+        )
+
+        // Cancel & clean up job so background coroutines don't linger
+        vm.cancelRenderQueueJob(jobId)
+        vm.clearCompletedRenderJobs()
+        assertNotEquals(jobId, vm.uiState.value.renderQueue.firstOrNull()?.id)
+    }
+}

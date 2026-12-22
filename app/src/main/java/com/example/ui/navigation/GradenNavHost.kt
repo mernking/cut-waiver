@@ -56,6 +56,13 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.QueuePlayNext
 import com.example.engine.formatBytesHuman
 import com.example.model.ExportStatus
 import com.example.model.MediaType
@@ -65,10 +72,12 @@ import com.example.ui.screens.EditorScreen
 import com.example.ui.screens.ExportScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.MasteringScreen
+import com.example.ui.screens.RenderQueueScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.GradenTheme
 import com.example.ui.theme.LocalGradenColors
 import com.example.viewmodel.GradenViewModel
+import kotlinx.coroutines.delay
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -88,6 +97,9 @@ object SettingsRoute
 
 @Serializable
 object MasteringRoute
+
+@Serializable
+object RenderQueueRoute
 
 @Composable
 fun GradenNavHost(
@@ -224,6 +236,8 @@ fun GradenNavHost(
                 showNewProjectDialog = uiState.showNewProjectDialog,
                 appSettings = uiState.appSettings,
                 statusToast = uiState.statusToast,
+                activeRenderCount = uiState.activeRenderJobCount,
+                onOpenRenderQueue = { navController.navigate(RenderQueueRoute) { launchSingleTop = true } },
                 onSetShowNewProjectDialog = viewModel::setShowNewProjectDialog,
                 onOpenSettings = { navController.navigate(SettingsRoute) { launchSingleTop = true } },
                 onCreateProject = { name, aspect, fps ->
@@ -249,6 +263,21 @@ fun GradenNavHost(
                 onDuplicateProject = viewModel::duplicateProject,
                 onDeleteProject = viewModel::deleteProject,
                 onClearToast = viewModel::clearToast
+            )
+        }
+
+        composable<RenderQueueRoute> {
+            RenderQueueScreen(
+                projects = uiState.savedProjects,
+                renderQueue = uiState.renderQueue,
+                defaultExportSettings = uiState.exportSettings,
+                onBack = { navController.popBackStack() },
+                onEnqueueProjects = viewModel::enqueueProjectsForRender,
+                onCancelJob = viewModel::cancelRenderQueueJob,
+                onRemoveJob = viewModel::removeRenderQueueJob,
+                onRetryJob = viewModel::retryRenderQueueJob,
+                onMoveJob = viewModel::moveRenderQueueJob,
+                onClearCompleted = viewModel::clearCompletedRenderJobs
             )
         }
 
@@ -526,7 +555,39 @@ fun GradenNavHost(
                 onOpenSettings = { navController.navigate(SettingsRoute) { launchSingleTop = true } },
                 onUpdateProxyRatio = viewModel::updateProxyRatio,
                 onUpdatePreviewRatio = viewModel::updatePreviewQualityRatio,
-                onClearToast = viewModel::clearToast
+                onClearToast = viewModel::clearToast,
+                onOpenTtsDialog = viewModel::openTtsDialog,
+                onDismissTtsDialog = viewModel::dismissTtsDialog,
+                onRefreshTtsVoices = viewModel::refreshTtsVoices,
+                onInstallTtsVoices = viewModel::openSystemTtsVoiceInstaller,
+                onPreviewTtsVoice = viewModel::previewTtsVoice,
+                onStopTtsPreview = viewModel::stopTtsPreview,
+                onSynthesizeTts = viewModel::synthesizeTtsToTimeline,
+                onOpenAutoReframe = viewModel::openAutoReframeDialog,
+                onDismissAutoReframe = viewModel::dismissAutoReframeDialog,
+                onApplyAutoReframe = viewModel::applyAutoReframe,
+                onOpenVoiceIsolate = viewModel::openVoiceIsolateDialog,
+                onDismissVoiceIsolate = viewModel::dismissVoiceIsolateDialog,
+                onApplyVoiceIsolate = viewModel::applyVoiceIsolationAndDenoise,
+                onOpenSmartBroll = viewModel::openSmartBrollDialog,
+                onDismissSmartBroll = viewModel::dismissSmartBrollDialog,
+                onInsertBrollAsset = viewModel::insertBrollAsset,
+                onSelectInterpTarget = viewModel::selectInterpolationTarget,
+                onSetEffectKeyframeEase = viewModel::setEffectKeyframeEaseAtPlayhead,
+                onUpdateOutlineColor = { hex ->
+                    uiState.selectedClip?.let {
+                        viewModel.updateClipTextStyle(clipId = it.id, outlineColorHex = hex)
+                    }
+                },
+                onSyncCaptionStyleToTrack = viewModel::syncCaptionStyleToTrack,
+                onOpenBatchCaptionEditor = viewModel::openBatchCaptionEditor,
+                onDismissBatchCaptionEditor = viewModel::dismissBatchCaptionEditor,
+                onUpdateCaptionsBatch = viewModel::updateCaptionsBatch,
+                onSplitCaptionInHalf = viewModel::splitCaptionClipInHalf,
+                onAddCaptionLineAfter = { trackId, afterId ->
+                    viewModel.addCaptionLineOnTrack(trackId, afterId)
+                },
+                onDeleteCaptionClip = viewModel::deleteCaptionClip
             )
         }
 
@@ -679,25 +740,33 @@ fun GradenNavHost(
         }
         }
 
-        val inExportScreen = currentBackStackEntry?.destination?.hasRoute<ExportRoute>() == true
-        val bgStatus = uiState.exportStatus
-        if (uiState.isBackgroundRendering && !inExportScreen && bgStatus !is ExportStatus.Idle) {
-            BackgroundRenderBanner(
-                projectName = uiState.project.name,
-                formatLabel = uiState.exportSettings.format.label,
-                status = bgStatus,
-                onOpenExport = { navController.navigate(ExportRoute) { launchSingleTop = true } },
-                onCancelOrDismiss = {
-                    if (bgStatus is ExportStatus.Rendering) {
-                        viewModel.cancelExport()
-                    } else {
-                        viewModel.dismissExportStatus()
-                    }
+        val inRenderQueueScreen = currentBackStackEntry?.destination?.hasRoute<RenderQueueRoute>() == true
+        val toastMsg = uiState.renderToastMessage
+        LaunchedEffect(uiState.renderToastTick, uiState.isRenderToastVisible) {
+            if (uiState.isRenderToastVisible && !toastMsg.isNullOrBlank()) {
+                delay(if (uiState.renderToastIsError) 5500L else 3800L)
+                viewModel.dismissRenderToast()
+            }
+        }
+        AnimatedVisibility(
+            visible = uiState.isRenderToastVisible && !toastMsg.isNullOrBlank() && !inRenderQueueScreen,
+            enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+        ) {
+            DismissibleRenderToast(
+                message = toastMsg.orEmpty(),
+                isError = uiState.renderToastIsError,
+                isDone = uiState.renderToastIsDone,
+                activeCount = uiState.activeRenderJobCount,
+                onOpenQueue = {
+                    viewModel.dismissRenderToast()
+                    navController.navigate(RenderQueueRoute) { launchSingleTop = true }
                 },
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                onDismiss = viewModel::dismissRenderToast
             )
         }
 
@@ -752,120 +821,82 @@ fun GradenNavHost(
 }
 
 @Composable
-private fun BackgroundRenderBanner(
-    projectName: String,
-    formatLabel: String,
-    status: ExportStatus,
-    onOpenExport: () -> Unit,
-    onCancelOrDismiss: () -> Unit,
+private fun DismissibleRenderToast(
+    message: String,
+    isError: Boolean,
+    isDone: Boolean,
+    activeCount: Int,
+    onOpenQueue: () -> Unit,
+    onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalGradenColors.current
-    Column(
+    val borderColor = when {
+        isError -> colors.error
+        isDone -> colors.audioGreen
+        else -> colors.accent
+    }
+    Row(
         modifier = modifier
             .widthIn(max = 460.dp)
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(colors.panel.copy(alpha = 0.96f))
-            .border(
-                width = 0.9.dp,
-                color = when (status) {
-                    is ExportStatus.Completed -> colors.audioGreen
-                    is ExportStatus.Failed -> colors.error
-                    else -> colors.accent
-                },
-                shape = RoundedCornerShape(14.dp)
-            )
-            .clickable(onClick = onOpenExport)
+            .background(colors.panel.copy(alpha = 0.97f))
+            .border(width = 0.9.dp, color = borderColor, shape = RoundedCornerShape(14.dp))
+            .clickable(onClick = onOpenQueue)
             .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp)
-            .testTag("background_render_banner"),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .testTag("background_render_toast"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            when (status) {
-                is ExportStatus.Rendering -> {
-                    CircularProgressIndicator(
-                        progress = { (status.progressPercent / 100f).coerceIn(0f, 1f) },
-                        color = colors.accent,
-                        trackColor = colors.card,
-                        strokeWidth = 2.5.dp,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                is ExportStatus.Completed -> {
-                    Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = "Export Complete",
-                        tint = colors.audioGreen,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                is ExportStatus.Failed -> {
-                    Icon(
-                        imageVector = Icons.Rounded.ErrorOutline,
-                        contentDescription = "Export Failed",
-                        tint = colors.error,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                ExportStatus.Idle -> Unit
-            }
-
-            Column(modifier = Modifier.weight(1f)) {
-                val headline = when (status) {
-                    is ExportStatus.Rendering -> "Background Render · ${status.progressPercent}% ($formatLabel)"
-                    is ExportStatus.Completed -> "$projectName exported (${formatBytesHuman(status.fileSizeBytes)})"
-                    is ExportStatus.Failed -> "Background render failed"
-                    ExportStatus.Idle -> ""
-                }
-                val detail = when (status) {
-                    is ExportStatus.Rendering -> status.stageLabel
-                    is ExportStatus.Completed -> "Tap to view export details"
-                    is ExportStatus.Failed -> status.message
-                    ExportStatus.Idle -> ""
-                }
-                Text(
-                    text = headline,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.textPrimary,
-                    maxLines = 1
-                )
-                Text(
-                    text = detail,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textSecondary,
-                    maxLines = 1
-                )
-            }
-
-            IconButton(
-                onClick = onCancelOrDismiss,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("background_render_dismiss_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = if (status is ExportStatus.Rendering) "Cancel background render" else "Dismiss export status",
-                    tint = colors.textSecondary,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
+        when {
+            isError -> Icon(
+                imageVector = Icons.Rounded.ErrorOutline,
+                contentDescription = "Render failed",
+                tint = colors.error,
+                modifier = Modifier.size(20.dp)
+            )
+            isDone -> Icon(
+                imageVector = Icons.Rounded.CheckCircle,
+                contentDescription = "Render finished",
+                tint = colors.audioGreen,
+                modifier = Modifier.size(20.dp)
+            )
+            else -> Icon(
+                imageVector = Icons.Rounded.QueuePlayNext,
+                contentDescription = "Background render running",
+                tint = colors.accent,
+                modifier = Modifier.size(20.dp)
+            )
         }
-        if (status is ExportStatus.Rendering) {
-            LinearProgressIndicator(
-                progress = { (status.progressPercent / 100f).coerceIn(0f, 1f) },
-                color = colors.accent,
-                trackColor = colors.card,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(end = 8.dp)
-                    .height(3.dp)
-                    .clip(RoundedCornerShape(2.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.textPrimary,
+                maxLines = 2
+            )
+            Text(
+                text = if (activeCount > 0) "$activeCount active/queued · Tap to open Render Queue"
+                else "Tap to open Render Queue",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textSecondary,
+                maxLines = 1
+            )
+        }
+
+        IconButton(
+            onClick = onDismiss,
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("background_render_toast_dismiss")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Dismiss notification (render continues in background)",
+                tint = colors.textSecondary,
+                modifier = Modifier.size(18.dp)
             )
         }
     }

@@ -38,6 +38,8 @@ import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ClosedCaption
+import androidx.compose.material.icons.rounded.ColorLens
+import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Diamond
 import androidx.compose.material.icons.rounded.Edit
@@ -48,6 +50,7 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FontDownload
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -515,7 +518,10 @@ fun TextStyleInspectorPane(
         fontFilePath: String?
     ) -> Unit,
     onUpdateWordTiming: (wordIndex: Int, newWord: String, startMs: Long?, endMs: Long?) -> Unit = { _, _, _, _ -> },
-    onRegroupCaptionWords: (wordsPerClip: Int) -> Unit = {}
+    onRegroupCaptionWords: (wordsPerClip: Int) -> Unit = {},
+    onUpdateOutlineColor: (Long) -> Unit = {},
+    onSyncStyleToTrack: () -> Unit = {},
+    onOpenBatchCaptionEditor: () -> Unit = {}
 ) {
     val colors = LocalGradenColors.current
     val context = LocalContext.current
@@ -529,7 +535,7 @@ fun TextStyleInspectorPane(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Quick Actions: Edit Copy / Import .srt
+        // Quick Actions: Edit Copy / Batch Edit / Sync Track / Import .srt
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -551,9 +557,30 @@ fun TextStyleInspectorPane(
                 testTag = "text_style_import_srt"
             )
         }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            ActionMiniPill(
+                icon = Icons.Rounded.ClosedCaption,
+                label = "Batch Edit",
+                tint = colors.textPurple,
+                onClick = onOpenBatchCaptionEditor,
+                modifier = Modifier.weight(1f),
+                testTag = "text_style_batch_edit"
+            )
+            ActionMiniPill(
+                icon = Icons.Rounded.Sync,
+                label = "Sync Track",
+                tint = colors.audioGreen,
+                onClick = onSyncStyleToTrack,
+                modifier = Modifier.weight(1f),
+                testTag = "text_style_sync_track"
+            )
+        }
 
-        // Animated Caption Style Preview Cards (4 shown initially; More expands all)
-        var showAllCaptionPresets by remember { mutableStateOf(false) }
+        // Animated Caption Style Preview Cards (4 shown inline; More opens full-screen modal like All Fonts)
+        var showAllCaptionPresetsModal by remember { mutableStateOf(false) }
         val allCaptionPresets = remember { CaptionStylePreset.entries }
         val collapsedPresets = remember(clip.textStylePreset) {
             val base4 = allCaptionPresets.take(4)
@@ -579,76 +606,54 @@ fun TextStyleInspectorPane(
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(10.dp))
-                        .background(if (showAllCaptionPresets) colors.accentContainer.copy(alpha = 0.45f) else colors.cardHigh)
-                        .border(
-                            0.7.dp,
-                            if (showAllCaptionPresets) colors.accent else colors.border,
-                            RoundedCornerShape(10.dp)
-                        )
-                        .clickable { showAllCaptionPresets = !showAllCaptionPresets }
+                        .background(colors.cardHigh)
+                        .border(0.7.dp, colors.border, RoundedCornerShape(10.dp))
+                        .clickable { showAllCaptionPresetsModal = true }
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                         .testTag("caption_presets_more_button"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Icon(
-                        imageVector = if (showAllCaptionPresets) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = if (showAllCaptionPresets) "Show fewer caption styles" else "Show more caption styles",
-                        tint = if (showAllCaptionPresets) colors.accent else colors.textPrimary,
+                        imageVector = Icons.Rounded.GridView,
+                        contentDescription = "Open all caption presets",
+                        tint = colors.textPrimary,
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
-                        text = if (showAllCaptionPresets) "Less" else "More ($extraPresetCount)",
+                        text = "More ($extraPresetCount)",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (showAllCaptionPresets) colors.accent else colors.textPrimary
+                        color = colors.textPrimary
                     )
                 }
             }
         }
 
-        if (!showAllCaptionPresets) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                collapsedPresets.forEach { preset ->
-                    CaptionStylePreviewCard(
-                        preset = preset,
-                        selected = clip.textStylePreset == preset,
-                        onClick = { onUpdateTextStyle(preset, null, null, null, null, null, null, null, null, null) },
-                        testTag = "caption_preset_${preset.name.lowercase()}"
-                    )
-                }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            collapsedPresets.forEach { preset ->
+                CaptionStylePreviewCard(
+                    preset = preset,
+                    selected = clip.textStylePreset == preset,
+                    onClick = { onUpdateTextStyle(preset, null, null, null, null, null, null, null, null, null) },
+                    testTag = "caption_preset_${preset.name.lowercase()}"
+                )
             }
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("caption_presets_expanded_grid"),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                allCaptionPresets.chunked(3).forEach { rowPresets ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        rowPresets.forEach { preset ->
-                            CaptionStylePreviewCard(
-                                preset = preset,
-                                selected = clip.textStylePreset == preset,
-                                onClick = { onUpdateTextStyle(preset, null, null, null, null, null, null, null, null, null) },
-                                modifier = Modifier.weight(1f),
-                                testTag = "caption_preset_${preset.name.lowercase()}"
-                            )
-                        }
-                        repeat(3 - rowPresets.size) {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
-                    }
-                }
-            }
+        }
+
+        if (showAllCaptionPresetsModal) {
+            AllCaptionPresetsModal(
+                selectedPreset = clip.textStylePreset,
+                onSelectPreset = { preset ->
+                    onUpdateTextStyle(preset, null, null, null, null, null, null, null, null, null)
+                    showAllCaptionPresetsModal = false
+                },
+                onDismiss = { showAllCaptionPresetsModal = false }
+            )
         }
 
         // Word-Level Timing Editor & Regroup Control for captions
@@ -924,15 +929,19 @@ fun TextStyleInspectorPane(
             onUpdateTextStyle(null, it, null, null, null, null, null, null, null, null)
         }
 
-        val textSwatches = listOf(0xFFFFFFFFL, 0xFFFFD600L, 0xFFFF9100L, 0xFF38BDF8L, 0xFF22C55EL, 0xFFEF4444L, 0xFF111111L)
-        val bgSwatches = listOf(0xB40C0C10L, 0xEE000000L, 0xD91E293BL, 0xCCF97316L, 0xCCFFFFFFL, 0x00000000L)
-        SwatchRow("Text Color", textSwatches, clip.textColorHex, colors.textPurple) { hex ->
+        val textSwatches = listOf(0x00000000L, 0xFFFFFFFFL, 0xFFFFD600L, 0xFFFF9100L, 0xFF38BDF8L, 0xFF22C55EL, 0xFFEF4444L, 0xFF111111L)
+        val bgSwatches = listOf(0x00000000L, 0xB40C0C10L, 0xEE000000L, 0xD91E293BL, 0xCCF97316L, 0xCCFFFFFFL)
+        val outlineSwatches = listOf(0x00000000L, 0xFF000000L, 0xFFFFFFFFL, 0xFFFFD600L, 0xFFEF4444L, 0xFF38BDF8L)
+        SwatchRow("Text Color", textSwatches, clip.textColorHex, colors.textPurple, allowCustom = true, testTagPrefix = "color_text") { hex ->
             onUpdateTextStyle(null, null, null, null, null, hex, null, null, null, null)
         }
-        SwatchRow("Box / Backdrop", bgSwatches, clip.textBgColorHex, colors.textPurple) { hex ->
+        SwatchRow("Box / Backdrop", bgSwatches, clip.textBgColorHex, colors.textPurple, allowCustom = true, testTagPrefix = "color_bg") { hex ->
             onUpdateTextStyle(null, null, null, null, null, null, hex, null, null, null)
         }
-        SwatchRow("Word Highlight", textSwatches, clip.textHighlightColorHex, colors.accent) { hex ->
+        SwatchRow("Outline Color", outlineSwatches, clip.textOutlineColorHex, colors.accent, allowCustom = true, testTagPrefix = "color_outline") { hex ->
+            onUpdateOutlineColor(hex)
+        }
+        SwatchRow("Word Highlight", textSwatches, clip.textHighlightColorHex, colors.accent, allowCustom = true, testTagPrefix = "color_highlight") { hex ->
             onUpdateTextStyle(null, null, null, null, null, null, null, hex, null, null)
         }
     }
@@ -1178,29 +1187,186 @@ private fun SwatchRow(
     swatches: List<Long>,
     selectedHex: Long,
     accent: Color,
+    allowCustom: Boolean = false,
+    testTagPrefix: String = "swatch",
     onSelect: (Long) -> Unit
 ) {
     val colors = LocalGradenColors.current
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
-        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+    var showCustomPicker by remember { mutableStateOf(false) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+            val hexBadge = if (selectedHex == 0x00000000L) "None"
+            else String.format(Locale.US, "#%06X", (selectedHex.toInt() and 0xFFFFFF))
+            Text(hexBadge, style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             swatches.forEach { hex ->
+                val isNone = hex == 0x00000000L
                 val isSel = selectedHex == hex
                 Box(
                     modifier = Modifier
-                        .size(22.dp)
+                        .minimumInteractiveComponentSize()
+                        .size(28.dp)
                         .clip(CircleShape)
-                        .background(Color(hex))
-                        .border(if (isSel) 2.dp else 0.6.dp, if (isSel) accent else colors.border, CircleShape)
+                        .background(if (isNone) colors.cardHigh else Color(hex))
+                        .border(if (isSel) 2.2.dp else 0.8.dp, if (isSel) accent else colors.border, CircleShape)
                         .clickable { onSelect(hex) }
-                )
+                        .testTag("${testTagPrefix}_${if (isNone) "none" else String.format(Locale.US, "%06x", hex.toInt() and 0xFFFFFF)}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isNone) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "None (Transparent)",
+                            tint = if (isSel) accent else colors.textSecondary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
+            if (allowCustom) {
+                Row(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(colors.cardHigh)
+                        .border(0.8.dp, accent.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                        .clickable { showCustomPicker = true }
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                        .testTag("${testTagPrefix}_custom"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(Icons.Rounded.ColorLens, contentDescription = "Custom color", tint = accent, modifier = Modifier.size(14.dp))
+                    Text("Custom", style = MaterialTheme.typography.labelSmall, color = accent)
+                }
             }
         }
     }
+
+    if (showCustomPicker) {
+        CustomColorPickerDialog(
+            title = "Custom $label",
+            initialHex = selectedHex,
+            onDismiss = { showCustomPicker = false },
+            onSelect = { chosen ->
+                onSelect(chosen)
+                showCustomPicker = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun CustomColorPickerDialog(
+    title: String,
+    initialHex: Long,
+    onDismiss: () -> Unit,
+    onSelect: (Long) -> Unit
+) {
+    val colors = LocalGradenColors.current
+    val init = initialHex.toInt()
+    var r by remember { mutableIntStateOf(android.graphics.Color.red(init)) }
+    var g by remember { mutableIntStateOf(android.graphics.Color.green(init)) }
+    var b by remember { mutableIntStateOf(android.graphics.Color.blue(init)) }
+    var a by remember { mutableIntStateOf(if (initialHex == 0L) 255 else android.graphics.Color.alpha(init)) }
+    var hexText by remember {
+        mutableStateOf(String.format(Locale.US, "%02X%02X%02X%02X", a, r, g, b))
+    }
+    val previewColor = Color(android.graphics.Color.argb(a, r, g, b))
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.panel,
+        title = { Text(title, color = colors.textPrimary) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(previewColor)
+                            .border(1.dp, colors.border, RoundedCornerShape(10.dp))
+                    )
+                    OutlinedTextField(
+                        value = hexText,
+                        onValueChange = { raw ->
+                            val clean = raw.uppercase(Locale.US).filter { it in '0'..'9' || it in 'A'..'F' }.take(8)
+                            hexText = clean
+                            if (clean.length == 6 || clean.length == 8) {
+                                val parsed = clean.toLongOrNull(16)
+                                if (parsed != null) {
+                                    if (clean.length == 6) {
+                                        a = 255
+                                        r = ((parsed shr 16) and 0xFF).toInt()
+                                        g = ((parsed shr 8) and 0xFF).toInt()
+                                        b = (parsed and 0xFF).toInt()
+                                    } else {
+                                        a = ((parsed shr 24) and 0xFF).toInt()
+                                        r = ((parsed shr 16) and 0xFF).toInt()
+                                        g = ((parsed shr 8) and 0xFF).toInt()
+                                        b = (parsed and 0xFF).toInt()
+                                    }
+                                }
+                            }
+                        },
+                        label = { Text("Hex (RRGGBB or AARRGGBB)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("custom_color_hex_input")
+                    )
+                }
+                val syncHex = {
+                    hexText = String.format(Locale.US, "%02X%02X%02X%02X", a, r, g, b)
+                }
+                CompactSlider("Red", "$r", r.toFloat(), 0f..255f, Color(0xFFEF4444)) { r = it.roundToInt(); syncHex() }
+                CompactSlider("Green", "$g", g.toFloat(), 0f..255f, Color(0xFF22C55E)) { g = it.roundToInt(); syncHex() }
+                CompactSlider("Blue", "$b", b.toFloat(), 0f..255f, Color(0xFF3B82F6)) { b = it.roundToInt(); syncHex() }
+                CompactSlider("Opacity", "${(a * 100 / 255)}%", a.toFloat(), 0f..255f, colors.accent) { a = it.roundToInt(); syncHex() }
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(
+                    onClick = { onSelect(0x00000000L) },
+                    modifier = Modifier.testTag("custom_color_none_button")
+                ) {
+                    Text("None", color = colors.textSecondary)
+                }
+                Button(
+                    onClick = {
+                        val packed = android.graphics.Color.argb(a, r, g, b).toLong() and 0xFFFFFFFFL
+                        onSelect(packed)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = MaterialTheme.colorScheme.onPrimary),
+                    modifier = Modifier.testTag("custom_color_apply_button")
+                ) {
+                    Text("Apply")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = colors.textSecondary)
+            }
+        }
+    )
 }
 
 @Composable
@@ -1467,4 +1633,255 @@ private fun AllFontsPickerModal(
         }
     }
 }
+
+@Composable
+fun AllCaptionPresetsModal(
+    selectedPreset: CaptionStylePreset,
+    onSelectPreset: (CaptionStylePreset) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalGradenColors.current
+    var searchQuery by remember { mutableStateOf("") }
+    var showSearch by remember { mutableStateOf(false) }
+
+    val filtered = remember(searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) CaptionStylePreset.entries
+        else CaptionStylePreset.entries.filter { it.displayName.contains(q, ignoreCase = true) }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = colors.canvas,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("all_caption_presets_modal")
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.panel)
+                        .border(0.5.dp, colors.borderSubtle)
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    IconButton(
+                        onClick = { showSearch = !showSearch },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("all_caption_presets_search_toggle")
+                    ) {
+                        Icon(Icons.Rounded.Search, contentDescription = "Search presets", tint = colors.textPrimary)
+                    }
+                    Text(
+                        text = "Caption Presets (${filtered.size})",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textPrimary
+                    )
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("all_caption_presets_close")
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close presets", tint = colors.textPrimary)
+                    }
+                }
+
+                if (showSearch) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Search caption styles...", color = colors.textMuted) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.accent,
+                            unfocusedBorderColor = colors.border,
+                            focusedTextColor = colors.textPrimary,
+                            unfocusedTextColor = colors.textPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .testTag("all_caption_presets_search_input")
+                    )
+                }
+
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    contentPadding = PaddingValues(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                ) {
+                    items(filtered, key = { it.name }) { preset ->
+                        CaptionStylePreviewCard(
+                            preset = preset,
+                            selected = selectedPreset == preset,
+                            onClick = { onSelectPreset(preset) },
+                            modifier = Modifier.fillMaxWidth(),
+                            testTag = "all_caption_preset_card_${preset.name.lowercase()}"
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun BatchCaptionEditorModal(
+    captions: List<TimelineClip>,
+    activeClipId: String?,
+    onJumpToClip: (TimelineClip) -> Unit,
+    onSplitClip: (String) -> Unit,
+    onAddCaptionAfter: (String) -> Unit,
+    onDeleteClip: (String) -> Unit,
+    onSaveBatch: (Map<String, String>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalGradenColors.current
+    val sorted = remember(captions) { captions.sortedBy { it.startTimeMs } }
+    val draftMap = remember(sorted.map { it.id }) {
+        androidx.compose.runtime.mutableStateMapOf<String, String>().apply {
+            sorted.forEach { put(it.id, it.textContent.ifBlank { it.name }) }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = colors.canvas,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("batch_caption_editor_modal")
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.panel)
+                        .border(0.5.dp, colors.borderSubtle)
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.minimumInteractiveComponentSize().testTag("batch_caption_close")
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close batch caption editor", tint = colors.textPrimary)
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "Batch Caption Editor",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.textPrimary
+                        )
+                        Text(
+                            text = "${sorted.size} caption${if (sorted.size == 1) "" else "s"} on track",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary
+                        )
+                    }
+                    Button(
+                        onClick = { onSaveBatch(draftMap.toMap()) },
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = MaterialTheme.colorScheme.onPrimary),
+                        modifier = Modifier.minimumInteractiveComponentSize().testTag("batch_caption_save")
+                    ) {
+                        Text("Save All")
+                    }
+                }
+
+                if (sorted.isEmpty()) {
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Text("No captions on this track yet.", color = colors.textSecondary)
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        sorted.forEachIndexed { idx, cap ->
+                            val isCurrent = cap.id == activeClipId
+                            val textVal = draftMap[cap.id] ?: cap.textContent
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (isCurrent) colors.accentContainer.copy(alpha = 0.28f) else colors.card)
+                                    .border(
+                                        if (isCurrent) 1.2.dp else 0.7.dp,
+                                        if (isCurrent) colors.accent else colors.borderSubtle,
+                                        RoundedCornerShape(12.dp)
+                                    )
+                                    .padding(10.dp)
+                                    .testTag("batch_caption_row_$idx"),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "#${idx + 1} · ${formatDurationShort(cap.startTimeMs)} – ${formatDurationShort(cap.endTimeMs)}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (isCurrent) colors.accent else colors.textSecondary,
+                                        modifier = Modifier.clickable { onJumpToClip(cap) }
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        IconButton(
+                                            onClick = { onSplitClip(cap.id) },
+                                            modifier = Modifier.minimumInteractiveComponentSize().testTag("batch_caption_split_$idx")
+                                        ) {
+                                            Icon(Icons.Rounded.ContentCut, contentDescription = "Split caption", tint = colors.clipBlue, modifier = Modifier.size(16.dp))
+                                        }
+                                        IconButton(
+                                            onClick = { onAddCaptionAfter(cap.id) },
+                                            modifier = Modifier.minimumInteractiveComponentSize().testTag("batch_caption_add_$idx")
+                                        ) {
+                                            Icon(Icons.Rounded.Add, contentDescription = "Add caption line", tint = colors.audioGreen, modifier = Modifier.size(16.dp))
+                                        }
+                                        IconButton(
+                                            onClick = { onDeleteClip(cap.id) },
+                                            modifier = Modifier.minimumInteractiveComponentSize().testTag("batch_caption_delete_$idx")
+                                        ) {
+                                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete caption", tint = colors.error, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = textVal,
+                                    onValueChange = { draftMap[cap.id] = it },
+                                    singleLine = false,
+                                    maxLines = 3,
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = colors.accent,
+                                        unfocusedBorderColor = colors.border,
+                                        focusedTextColor = colors.textPrimary,
+                                        unfocusedTextColor = colors.textPrimary
+                                    ),
+                                    modifier = Modifier.fillMaxWidth().testTag("batch_caption_input_$idx")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 

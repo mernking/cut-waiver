@@ -210,6 +210,18 @@ fun InspectorWorkspacePanel(
     onCycleSpeed: () -> Unit,
     onUpdateSpeedCurve: (Boolean, com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?) -> Unit = { _, _, _, _ -> },
     onSetKeyframeEase: (com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?) -> Unit = { _, _, _ -> },
+    selectedInterpTargetId: String = "__GENERAL__",
+    onSelectInterpTarget: (String) -> Unit = {},
+    onSetEffectKeyframeEase: (
+        effectId: String,
+        ease: com.example.model.KeyframeEase,
+        curvePoints: List<com.example.model.KeyCurvePoint>?,
+        bezier: com.example.model.CubicBezier?,
+        explicitStartOffsetMs: Long?
+    ) -> Unit = { _, _, _, _, _ -> },
+    onUpdateOutlineColor: (Long) -> Unit = {},
+    onSyncStyleToTrack: () -> Unit = {},
+    onOpenBatchCaptionEditor: () -> Unit = {},
     onSetTransition: (ClipTransition?, Boolean) -> Unit,
     isCropMode: Boolean = false,
     onToggleCropMode: () -> Unit = {},
@@ -356,10 +368,10 @@ fun InspectorWorkspacePanel(
                     }
                     SegmentedPill(
                         label = label,
-                        selected = activeTab != ActiveInspectorTab.TRANSITION && audioSubTab == tab,
+                        selected = activeTab != ActiveInspectorTab.TRANSITION && activeTab != ActiveInspectorTab.INTERPOLATION && audioSubTab == tab,
                         accentColor = colors.audioGreen,
                         onClick = {
-                            if (activeTab == ActiveInspectorTab.TRANSITION) {
+                            if (activeTab == ActiveInspectorTab.TRANSITION || activeTab == ActiveInspectorTab.INTERPOLATION) {
                                 onSelectTab(ActiveInspectorTab.AUDIO_MIX)
                             }
                             onSelectAudioSubTab(tab)
@@ -368,6 +380,18 @@ fun InspectorWorkspacePanel(
                         testTag = "audio_subtab_${tab.name.lowercase()}"
                     )
                 }
+                SegmentedPill(
+                    label = "Interp",
+                    selected = activeTab == ActiveInspectorTab.INTERPOLATION,
+                    accentColor = colors.accent,
+                    onClick = {
+                        if (activeTab != ActiveInspectorTab.INTERPOLATION) {
+                            onSelectTab(ActiveInspectorTab.INTERPOLATION)
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    testTag = "audio_subtab_interp"
+                )
                 SegmentedPill(
                     label = "Trans",
                     selected = activeTab == ActiveInspectorTab.TRANSITION,
@@ -395,6 +419,7 @@ fun InspectorWorkspacePanel(
                     add(ActiveInspectorTab.MASKS to "Masks")
                     add(ActiveInspectorTab.TRANSFORM to "Xform")
                     add(ActiveInspectorTab.KEYFRAMES to "Key")
+                    add(ActiveInspectorTab.INTERPOLATION to "Interp")
                     add(ActiveInspectorTab.TRANSITION to "Trans")
                 }
                 visualTabs.forEach { (tab, label) ->
@@ -431,7 +456,19 @@ fun InspectorWorkspacePanel(
         // Main Settings Workspace Body
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (showAudioWorkspace) {
-                if (activeTab == ActiveInspectorTab.TRANSITION) {
+                if (activeTab == ActiveInspectorTab.INTERPOLATION) {
+                    InterpolationInspectorPane(
+                        clip = clip,
+                        playheadMs = playheadMs,
+                        selectedTargetId = selectedInterpTargetId,
+                        selectedEffectId = selectedEffectId,
+                        accentColor = colors.audioGreen,
+                        onSelectTarget = onSelectInterpTarget,
+                        onSeek = onSeek,
+                        onSetGeneralEase = onSetKeyframeEase,
+                        onSetEffectEase = onSetEffectKeyframeEase
+                    )
+                } else if (activeTab == ActiveInspectorTab.TRANSITION) {
                     GLTransitionInspectorPane(
                         clip = clip,
                         isGridMode = isGridMode,
@@ -533,7 +570,10 @@ fun InspectorWorkspacePanel(
                         onUploadCustomFontClick = onUploadCustomFontClick,
                         onUpdateTextStyle = onUpdateTextStyle,
                         onUpdateWordTiming = onUpdateWordTiming,
-                        onRegroupCaptionWords = onRegroupCaptionWords
+                        onRegroupCaptionWords = onRegroupCaptionWords,
+                        onUpdateOutlineColor = onUpdateOutlineColor,
+                        onSyncStyleToTrack = onSyncStyleToTrack,
+                        onOpenBatchCaptionEditor = onOpenBatchCaptionEditor
                     )
                     ActiveInspectorTab.TRANSFORM -> TransformInspectorPane(
                         clip = clip,
@@ -563,6 +603,17 @@ fun InspectorWorkspacePanel(
                         onSetKeyframeEase = onSetKeyframeEase,
                         onCycleSpeed = onCycleSpeed,
                         onUpdateSpeedCurve = onUpdateSpeedCurve
+                    )
+                    ActiveInspectorTab.INTERPOLATION -> InterpolationInspectorPane(
+                        clip = clip,
+                        playheadMs = playheadMs,
+                        selectedTargetId = selectedInterpTargetId,
+                        selectedEffectId = selectedEffectId,
+                        accentColor = colors.accent,
+                        onSelectTarget = onSelectInterpTarget,
+                        onSeek = onSeek,
+                        onSetGeneralEase = onSetKeyframeEase,
+                        onSetEffectEase = onSetEffectKeyframeEase
                     )
                     ActiveInspectorTab.TRANSITION -> GLTransitionInspectorPane(
                         clip = clip,
@@ -607,6 +658,351 @@ fun InspectorWorkspacePanel(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InterpolationInspectorPane(
+    clip: TimelineClip,
+    playheadMs: Long,
+    selectedTargetId: String,
+    selectedEffectId: String?,
+    accentColor: Color,
+    onSelectTarget: (String) -> Unit,
+    onSeek: (Long) -> Unit,
+    onSetGeneralEase: (
+        com.example.model.KeyframeEase,
+        List<com.example.model.KeyCurvePoint>?,
+        com.example.model.CubicBezier?
+    ) -> Unit,
+    onSetEffectEase: (
+        effectId: String,
+        ease: com.example.model.KeyframeEase,
+        curvePoints: List<com.example.model.KeyCurvePoint>?,
+        bezier: com.example.model.CubicBezier?,
+        explicitStartOffsetMs: Long?
+    ) -> Unit
+) {
+    val colors = LocalGradenColors.current
+    val keyframedEffects = remember(clip.effects) {
+        clip.effects.filter { it.keyframes.isNotEmpty() }
+    }
+
+    val effectiveTargetId = remember(selectedTargetId, selectedEffectId, keyframedEffects) {
+        when {
+            selectedTargetId == "__GENERAL__" -> "__GENERAL__"
+            keyframedEffects.any { it.id == selectedTargetId } -> selectedTargetId
+            selectedEffectId != null && keyframedEffects.any { it.id == selectedEffectId } -> selectedEffectId
+            else -> "__GENERAL__"
+        }
+    }
+    val activeEffect = remember(effectiveTargetId, keyframedEffects) {
+        if (effectiveTargetId == "__GENERAL__") null
+        else keyframedEffects.firstOrNull { it.id == effectiveTargetId }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.panel)
+                .border(0.6.dp, colors.borderSubtle, RoundedCornerShape(12.dp))
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Keyframe Interpolation Target",
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.textPrimary
+            )
+            Text(
+                text = "Effect curves stay strictly isolated from general transform easing.",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textSecondary
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                SegmentedPill(
+                    label = "General (${clip.keyframes.size})",
+                    selected = effectiveTargetId == "__GENERAL__",
+                    accentColor = accentColor,
+                    onClick = { onSelectTarget("__GENERAL__") },
+                    testTag = "interp_target_general"
+                )
+                keyframedEffects.forEach { eff ->
+                    SegmentedPill(
+                        label = "${eff.type.displayName} (${eff.keyframes.size})",
+                        selected = effectiveTargetId == eff.id,
+                        accentColor = effectBadgeColor(eff.type),
+                        onClick = { onSelectTarget(eff.id) },
+                        testTag = "interp_target_${eff.id}"
+                    )
+                }
+            }
+
+            if (keyframedEffects.isEmpty()) {
+                Text(
+                    text = "Tip: Add keyframes inside any visual or audio effect to customize its own interpolation curve independently.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textMuted
+                )
+            }
+        }
+
+        if (activeEffect != null) {
+            val effAccent = effectBadgeColor(activeEffect.type)
+            val sortedKfs = remember(activeEffect.keyframes) {
+                activeEffect.keyframes.sortedBy { it.timeOffsetMs }
+            }
+            if (sortedKfs.size < 2) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.panel)
+                        .border(0.6.dp, colors.borderSubtle, RoundedCornerShape(12.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "${activeEffect.type.displayName} needs at least 2 keyframes",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = "Currently ${sortedKfs.size} keyframe. Scrub to another time and add a second keyframe in ${activeEffect.type.displayName} to shape the curve between them.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                }
+            } else {
+                val playheadSeg = TransformMath.effectSegmentAt(clip, activeEffect, playheadMs)
+                var chosenStartMs by remember(activeEffect.id, sortedKfs.map { it.timeOffsetMs }, playheadSeg?.first?.timeOffsetMs) {
+                    mutableStateOf(playheadSeg?.first?.timeOffsetMs ?: sortedKfs.first().timeOffsetMs)
+                }
+                val segIndex = sortedKfs.indexOfFirst { it.timeOffsetMs == chosenStartMs }
+                    .let { if (it in 0 until sortedKfs.lastIndex) it else 0 }
+                val segStart = sortedKfs[segIndex]
+                val segEnd = sortedKfs[segIndex + 1]
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.panel)
+                        .border(0.8.dp, effAccent.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${activeEffect.type.displayName} Curve (Isolated)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = effAccent
+                            )
+                            Text(
+                                text = "Segment ${segIndex + 1}/${sortedKfs.lastIndex} · ${formatDurationShort(segStart.timeOffsetMs)} → ${formatDurationShort(segEnd.timeOffsetMs)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            IconButton(
+                                onClick = {
+                                    val prevIdx = (segIndex - 1).coerceAtLeast(0)
+                                    val targetKf = sortedKfs[prevIdx]
+                                    chosenStartMs = targetKf.timeOffsetMs
+                                    onSeek(clip.startTimeMs + targetKf.timeOffsetMs)
+                                },
+                                enabled = segIndex > 0,
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("interp_eff_prev_seg")
+                            ) {
+                                Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous segment", tint = if (segIndex > 0) colors.textPrimary else colors.textMuted)
+                            }
+                            IconButton(
+                                onClick = {
+                                    val nextIdx = (segIndex + 1).coerceAtMost(sortedKfs.lastIndex - 1)
+                                    val targetKf = sortedKfs[nextIdx]
+                                    chosenStartMs = targetKf.timeOffsetMs
+                                    onSeek(clip.startTimeMs + targetKf.timeOffsetMs)
+                                },
+                                enabled = segIndex < sortedKfs.lastIndex - 1,
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("interp_eff_next_seg")
+                            ) {
+                                Icon(Icons.Rounded.ChevronRight, contentDescription = "Next segment", tint = if (segIndex < sortedKfs.lastIndex - 1) colors.textPrimary else colors.textMuted)
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        for (i in 0 until sortedKfs.lastIndex) {
+                            val a = sortedKfs[i]
+                            val b = sortedKfs[i + 1]
+                            SegmentedPill(
+                                label = "${formatDurationShort(a.timeOffsetMs)}–${formatDurationShort(b.timeOffsetMs)}",
+                                selected = i == segIndex,
+                                accentColor = effAccent,
+                                onClick = {
+                                    chosenStartMs = a.timeOffsetMs
+                                    onSeek(clip.startTimeMs + a.timeOffsetMs)
+                                },
+                                testTag = "interp_eff_seg_$i"
+                            )
+                        }
+                    }
+
+                    CurveCatalogAndBezierEditor(
+                        ease = segStart.ease,
+                        curvePoints = segStart.curvePoints,
+                        bezier = segStart.bezier,
+                        accentColor = effAccent,
+                        enabled = true,
+                        onApply = { ease, pts, bez ->
+                            onSetEffectEase(activeEffect.id, ease, pts, bez, segStart.timeOffsetMs)
+                        },
+                        testTagPrefix = "interp_effect_curve"
+                    )
+                }
+            }
+        } else {
+            val sortedKfs = remember(clip.keyframes) {
+                clip.keyframes.sortedBy { it.timeOffsetMs }
+            }
+            if (sortedKfs.size < 2) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.panel)
+                        .border(0.6.dp, colors.borderSubtle, RoundedCornerShape(12.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "General (Transform) needs at least 2 keyframes",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = "Add two or more transform keyframes on this clip (in Xform or Key), or pick a keyframed effect above.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                }
+            } else {
+                val seg = TransformMath.segmentAt(clip, playheadMs) ?: (sortedKfs[0] to sortedKfs[1])
+                val segIndex = sortedKfs.indexOfFirst { it.timeOffsetMs == seg.first.timeOffsetMs }.coerceAtLeast(0)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.panel)
+                        .border(0.8.dp, accentColor.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "General Transform Curve",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = accentColor
+                            )
+                            Text(
+                                text = "Segment ${segIndex + 1}/${sortedKfs.lastIndex} · ${formatDurationShort(seg.first.timeOffsetMs)} → ${formatDurationShort(seg.second.timeOffsetMs)} · Does not change effect curves",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            IconButton(
+                                onClick = {
+                                    val prevIdx = (segIndex - 1).coerceAtLeast(0)
+                                    onSeek(clip.startTimeMs + sortedKfs[prevIdx].timeOffsetMs + 1L)
+                                },
+                                enabled = segIndex > 0,
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("interp_gen_prev_seg")
+                            ) {
+                                Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous segment", tint = if (segIndex > 0) colors.textPrimary else colors.textMuted)
+                            }
+                            IconButton(
+                                onClick = {
+                                    val nextIdx = (segIndex + 1).coerceAtMost(sortedKfs.lastIndex - 1)
+                                    onSeek(clip.startTimeMs + sortedKfs[nextIdx].timeOffsetMs + 1L)
+                                },
+                                enabled = segIndex < sortedKfs.lastIndex - 1,
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("interp_gen_next_seg")
+                            ) {
+                                Icon(Icons.Rounded.ChevronRight, contentDescription = "Next segment", tint = if (segIndex < sortedKfs.lastIndex - 1) colors.textPrimary else colors.textMuted)
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        for (i in 0 until sortedKfs.lastIndex) {
+                            val a = sortedKfs[i]
+                            val b = sortedKfs[i + 1]
+                            SegmentedPill(
+                                label = "${formatDurationShort(a.timeOffsetMs)}–${formatDurationShort(b.timeOffsetMs)}",
+                                selected = i == segIndex,
+                                accentColor = accentColor,
+                                onClick = {
+                                    val mid = a.timeOffsetMs + ((b.timeOffsetMs - a.timeOffsetMs) / 2L).coerceAtLeast(1L)
+                                    onSeek(clip.startTimeMs + mid)
+                                },
+                                testTag = "interp_gen_seg_$i"
+                            )
+                        }
+                    }
+
+                    CurveCatalogAndBezierEditor(
+                        ease = seg.first.ease,
+                        curvePoints = seg.first.curvePoints,
+                        bezier = seg.first.bezier,
+                        accentColor = accentColor,
+                        enabled = true,
+                        onApply = { ease, pts, bez ->
+                            if (TransformMath.segmentAt(clip, playheadMs) == null) {
+                                onSeek(clip.startTimeMs + seg.first.timeOffsetMs)
+                            }
+                            onSetGeneralEase(ease, pts, bez)
+                        },
+                        testTagPrefix = "interp_general_curve"
+                    )
                 }
             }
         }

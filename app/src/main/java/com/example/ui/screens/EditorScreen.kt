@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VideoFile
@@ -112,6 +113,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.example.engine.AudioWaveformExtractor
 import com.example.engine.OnnxSpeechAndMaskEngine
+import com.example.engine.ReframeApplyMode
+import com.example.engine.ReframeAspectTarget
+import com.example.engine.ReframeSmoothness
+import com.example.engine.SmartBrollEngine
 import com.example.engine.formatDurationShort
 import com.example.model.ActiveInspectorTab
 import com.example.model.AudioInspectorSubTab
@@ -132,6 +137,10 @@ import com.example.model.SocialAspectPreset
 import com.example.model.TextAlignMode
 import com.example.model.TimelineClip
 import com.example.model.TrackCategory
+import com.example.ui.components.AiAutoReframeDialog
+import com.example.ui.components.AiSmartBrollDialog
+import com.example.ui.components.AiVoiceIsolationStudioDialog
+import com.example.ui.components.BatchCaptionEditorModal
 import com.example.ui.components.InspectorWorkspacePanel
 import com.example.ui.components.MediaBinPanel
 import com.example.ui.components.MultiTrackTimeline
@@ -140,6 +149,7 @@ import com.example.ui.components.PreviewViewport
 import com.example.ui.components.ContextualBottomToolbar
 import com.example.ui.components.TimelineDropMetrics
 import com.example.ui.components.TransportBar
+import com.example.ui.components.TtsAndVoiceRoomDialog
 import com.example.render.RenderProject
 import com.example.ui.theme.LocalGradenColors
 import com.example.viewmodel.EditorUiState
@@ -309,7 +319,33 @@ fun EditorScreen(
     onUpdatePreviewRatio: (PreviewQualityRatio) -> Unit = {},
     onClearToast: () -> Unit,
     onDismissPendingMediaDelete: () -> Unit = {},
-    onConfirmPendingMediaDelete: () -> Unit = {}
+    onConfirmPendingMediaDelete: () -> Unit = {},
+    onOpenTtsDialog: () -> Unit = {},
+    onDismissTtsDialog: () -> Unit = {},
+    onRefreshTtsVoices: () -> Unit = {},
+    onInstallTtsVoices: () -> Unit = {},
+    onPreviewTtsVoice: (String?, String, Float, Float) -> Unit = { _, _, _, _ -> },
+    onStopTtsPreview: () -> Unit = {},
+    onSynthesizeTts: (String, String?, String, Float, Float, Boolean) -> Unit = { _, _, _, _, _, _ -> },
+    onOpenAutoReframe: (String) -> Unit = {},
+    onDismissAutoReframe: () -> Unit = {},
+    onApplyAutoReframe: (String, ReframeAspectTarget, ReframeSmoothness, ReframeApplyMode, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onOpenVoiceIsolate: (String) -> Unit = {},
+    onDismissVoiceIsolate: () -> Unit = {},
+    onApplyVoiceIsolate: (String, Boolean, Float, Float, Float, Boolean, Float, Float, Float, Boolean, Float) -> Unit = { _, _, _, _, _, _, _, _, _, _, _ -> },
+    onOpenSmartBroll: (String) -> Unit = {},
+    onDismissSmartBroll: () -> Unit = {},
+    onInsertBrollAsset: (MediaAsset, Long) -> Unit = { _, _ -> },
+    onSelectInterpTarget: (String) -> Unit = {},
+    onSetEffectKeyframeEase: (String, String, com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?, Long?) -> Unit = { _, _, _, _, _, _ -> },
+    onUpdateOutlineColor: (Long) -> Unit = {},
+    onSyncCaptionStyleToTrack: (String) -> Unit = {},
+    onOpenBatchCaptionEditor: () -> Unit = {},
+    onDismissBatchCaptionEditor: () -> Unit = {},
+    onUpdateCaptionsBatch: (Map<String, String>) -> Unit = {},
+    onSplitCaptionInHalf: (String) -> Unit = {},
+    onAddCaptionLineAfter: (String, String) -> Unit = { _, _ -> },
+    onDeleteCaptionClip: (String) -> Unit = {}
 ) {
     val colors = LocalGradenColors.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -400,6 +436,7 @@ fun EditorScreen(
                         onDeleteClick = onDeleteClip,
                         onTranscribeClipClick = { clipId -> onOpenTranscribeDialog(clipId) },
                         onOpenAiToolsClick = onOpenAiTools,
+                        onOpenTtsClick = onOpenTtsDialog,
                         onAudioSyncClick = onAudioSyncSelectedClips,
                         onDeselectClick = { onSelectClip(null, false) }
                     )
@@ -521,6 +558,14 @@ fun EditorScreen(
                                     onSetKeyframeEase = { ease, pts, bez ->
                                         onSetKeyframeEase(inspectorClip.id, ease, pts, bez)
                                     },
+                                    selectedInterpTargetId = uiState.selectedInterpTargetId,
+                                    onSelectInterpTarget = onSelectInterpTarget,
+                                    onSetEffectKeyframeEase = { effId, ease, pts, bez, startMs ->
+                                        onSetEffectKeyframeEase(inspectorClip.id, effId, ease, pts, bez, startMs)
+                                    },
+                                    onUpdateOutlineColor = onUpdateOutlineColor,
+                                    onSyncStyleToTrack = { onSyncCaptionStyleToTrack(inspectorClip.id) },
+                                    onOpenBatchCaptionEditor = onOpenBatchCaptionEditor,
                                     onSetTransition = onSetTransition,
                                     isCropMode = uiState.isCropMode,
                                     onToggleCropMode = onToggleCropMode,
@@ -1575,31 +1620,46 @@ fun EditorScreen(
                             icon = Icons.Rounded.Mic,
                             title = "AI Voice Isolate Studio",
                             subtitle = "Separate dialogue cleanly from background noise & music",
-                            tint = colors.accent,
-                            enabled = true,
-                            badge = "Soon",
-                            testTag = "ai_tool_placeholder_voice_isolate",
-                            onClick = { onPlaceholderAiTool("AI Voice Isolate Studio") }
+                            tint = colors.audioGreen,
+                            enabled = isAv,
+                            badge = if (isAv) "Ready" else "Audio/Video",
+                            testTag = "ai_tool_voice_isolate",
+                            onClick = { onOpenVoiceIsolate(targetClip.id) }
                         )
-                        AiToolActionRow(
-                            icon = Icons.Rounded.CropFree,
-                            title = "AI Auto Reframe",
-                            subtitle = "Track speaker motion for 9:16, 1:1 & 16:9 exports",
-                            tint = colors.accent,
-                            enabled = true,
-                            badge = "Soon",
-                            testTag = "ai_tool_placeholder_auto_reframe",
-                            onClick = { onPlaceholderAiTool("AI Auto Reframe") }
-                        )
+                        if (isVisual) {
+                            AiToolActionRow(
+                                icon = Icons.Rounded.CropFree,
+                                title = "AI Auto Reframe",
+                                subtitle = "Track speaker motion for 9:16, 1:1 & 16:9 exports",
+                                tint = colors.clipBlue,
+                                enabled = true,
+                                badge = "Ready",
+                                testTag = "ai_tool_auto_reframe",
+                                onClick = { onOpenAutoReframe(targetClip.id) }
+                            )
+                        }
                         AiToolActionRow(
                             icon = Icons.Rounded.Movie,
                             title = "AI Smart B-Roll Suggest",
                             subtitle = "Match cutaway moments directly from your Media Bin",
+                            tint = colors.textPurple,
+                            enabled = true,
+                            badge = "Ready",
+                            testTag = "ai_tool_smart_broll",
+                            onClick = { onOpenSmartBroll(targetClip.id) }
+                        )
+                        AiToolActionRow(
+                            icon = Icons.Rounded.RecordVoiceOver,
+                            title = "AI Text-to-Speech & Voices",
+                            subtitle = "Generate narration & browse downloadable voice packs",
                             tint = colors.accent,
                             enabled = true,
-                            badge = "Soon",
-                            testTag = "ai_tool_placeholder_smart_broll",
-                            onClick = { onPlaceholderAiTool("AI Smart B-Roll Suggest") }
+                            badge = "Ready",
+                            testTag = "ai_tool_tts_voices",
+                            onClick = {
+                                onDismissAiTools()
+                                onOpenTtsDialog()
+                            }
                         )
                     }
                 },
@@ -2009,6 +2069,111 @@ fun EditorScreen(
                     Text("Cancel", color = colors.textSecondary)
                 }
             }
+        )
+    }
+
+    // Batch Multi-Caption Editor (CapCut/VN style)
+    if (uiState.showBatchCaptionEditor) {
+        val anchorClip = uiState.selectedClip?.takeIf {
+            it.type == MediaType.CAPTION || it.type == MediaType.TEXT
+        }
+        val trackCaptions = remember(uiState.project.clips, anchorClip?.trackId) {
+            val base = if (anchorClip != null) {
+                uiState.project.clips.filter {
+                    it.trackId == anchorClip.trackId &&
+                        (it.type == MediaType.CAPTION || it.type == MediaType.TEXT)
+                }
+            } else {
+                uiState.project.clips.filter { it.type == MediaType.CAPTION }
+            }
+            base.sortedBy { it.startTimeMs }
+        }
+        val fallbackTrackId = anchorClip?.trackId
+            ?: trackCaptions.firstOrNull()?.trackId
+            ?: uiState.project.tracks.firstOrNull { !it.isAudio }?.id
+            ?: ""
+        BatchCaptionEditorModal(
+            captions = trackCaptions,
+            activeClipId = uiState.selectedClipId,
+            onJumpToClip = { clip ->
+                onSeek(clip.startTimeMs)
+                onSelectClip(clip.id, false)
+            },
+            onSplitClip = onSplitCaptionInHalf,
+            onAddCaptionAfter = { afterId -> onAddCaptionLineAfter(fallbackTrackId, afterId) },
+            onDeleteClip = onDeleteCaptionClip,
+            onSaveBatch = onUpdateCaptionsBatch,
+            onDismiss = onDismissBatchCaptionEditor
+        )
+    }
+
+    // AI Auto Reframe Studio Dialog
+    uiState.autoReframeClipId?.let { clipId ->
+        val targetClip = uiState.project.clips.firstOrNull { it.id == clipId }
+        if (targetClip != null) {
+            AiAutoReframeDialog(
+                clip = targetClip,
+                onDismiss = onDismissAutoReframe,
+                onApply = { targetAspect, smoothness, applyMode, resizeCanvas ->
+                    onApplyAutoReframe(clipId, targetAspect, smoothness, applyMode, resizeCanvas)
+                }
+            )
+        }
+    }
+
+    // AI Voice Isolation & Noise Removal Studio Dialog
+    uiState.voiceIsolateClipId?.let { clipId ->
+        val targetClip = uiState.project.clips.firstOrNull { it.id == clipId }
+        if (targetClip != null) {
+            AiVoiceIsolationStudioDialog(
+                clip = targetClip,
+                onDismiss = onDismissVoiceIsolate,
+                onApply = { isoOn, isoStr, isoClarity, isoFloor, denoiseOn, denoiseAmt, denoiseSens, denoiseTone, gateOn, gateThresh ->
+                    onApplyVoiceIsolate(
+                        clipId,
+                        isoOn, isoStr, isoClarity, isoFloor,
+                        denoiseOn, denoiseAmt, denoiseSens, denoiseTone,
+                        gateOn, gateThresh
+                    )
+                }
+            )
+        }
+    }
+
+    // AI Smart B-Roll Suggest Dialog
+    uiState.smartBrollClipId?.let { clipId ->
+        val targetClip = uiState.project.clips.firstOrNull { it.id == clipId }
+        if (targetClip != null) {
+            val suggestions = remember(uiState.project.assets, uiState.project.clips, targetClip.id, uiState.playheadMs) {
+                SmartBrollEngine.suggestCutaways(
+                    assets = uiState.project.assets,
+                    clips = uiState.project.clips,
+                    targetClip = targetClip,
+                    playheadMs = uiState.playheadMs
+                )
+            }
+            AiSmartBrollDialog(
+                suggestions = suggestions,
+                playheadMs = uiState.playheadMs,
+                onDismiss = onDismissSmartBroll,
+                onInsertAsset = onInsertBrollAsset
+            )
+        }
+    }
+
+    // Text-to-Speech & Downloadable Voices Room
+    if (uiState.showTtsDialog) {
+        TtsAndVoiceRoomDialog(
+            voices = uiState.ttsVoices,
+            isLoadingVoices = uiState.isLoadingTtsVoices,
+            isSynthesizing = uiState.isSynthesizingTts,
+            isPreviewing = uiState.isTtsPreviewing,
+            onRefreshVoices = onRefreshTtsVoices,
+            onInstallVoiceData = onInstallTtsVoices,
+            onPreviewVoice = onPreviewTtsVoice,
+            onStopPreview = onStopTtsPreview,
+            onSynthesize = onSynthesizeTts,
+            onDismiss = onDismissTtsDialog
         )
     }
 }

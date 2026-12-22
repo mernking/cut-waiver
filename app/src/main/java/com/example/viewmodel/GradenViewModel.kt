@@ -6,12 +6,18 @@ import android.net.Uri
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.engine.AiReframeEngine
 import com.example.engine.AppStorageManager
 import com.example.engine.AudioMatcherEngine
 import com.example.engine.AudioPlaybackEngine
 import com.example.engine.AudioWaveformExtractor
 import com.example.engine.GpuPreviewCompositor
 import com.example.engine.LayerPlaybackEngine
+import com.example.engine.ReframeApplyMode
+import com.example.engine.ReframeAspectTarget
+import com.example.engine.ReframeSmoothness
+import com.example.engine.TtsVoiceEngine
+import com.example.engine.TtsVoiceInfo
 import com.example.render.proxy.DeviceProfiler
 import com.example.render.proxy.ProxyBuilder
 import com.example.render.proxy.ProxyStore
@@ -65,6 +71,8 @@ import com.example.model.MediaFilter
 import com.example.model.MediaFolder
 import com.example.model.MediaType
 import com.example.model.PreviewQualityRatio
+import com.example.model.RenderJobStatus
+import com.example.model.RenderQueueItem
 import com.example.model.ResolutionPreset
 import com.example.model.ScopeMode
 import com.example.model.ShapeType
@@ -185,8 +193,31 @@ data class EditorUiState(
     val activeStorageId: String = "phone_internal",
     val isMigratingStorage: Boolean = false,
     val storageMigrationProgress: Int = 0,
-    val storageMigrationMessage: String? = null
+    val storageMigrationMessage: String? = null,
+    // Sequential Render Queue & dismissible toast notification
+    val renderQueue: List<RenderQueueItem> = emptyList(),
+    val isRenderToastVisible: Boolean = false,
+    val renderToastMessage: String? = null,
+    val renderToastJobId: String? = null,
+    val renderToastIsError: Boolean = false,
+    val renderToastIsDone: Boolean = false,
+    val renderToastTick: Int = 0,
+    // Dedicated Interpolation Tab target ("__GENERAL__" or a ClipEffect.id)
+    val selectedInterpTargetId: String = "__GENERAL__",
+    // Caption Batch Editor & AI/TTS Studio Modals
+    val showBatchCaptionEditor: Boolean = false,
+    val autoReframeClipId: String? = null,
+    val voiceIsolateClipId: String? = null,
+    val smartBrollClipId: String? = null,
+    val showTtsDialog: Boolean = false,
+    val ttsVoices: List<TtsVoiceInfo> = emptyList(),
+    val isLoadingTtsVoices: Boolean = false,
+    val isSynthesizingTts: Boolean = false,
+    val isTtsPreviewing: Boolean = false
 ) {
+    val activeRenderJobCount: Int
+        get() = renderQueue.count { it.status == RenderJobStatus.RENDERING || it.status == RenderJobStatus.QUEUED }
+
     val showKeyframePanel: Boolean
         get() = activeInspectorTab == ActiveInspectorTab.KEYFRAMES
 
@@ -329,6 +360,8 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     private val renderGeneration = AtomicLong(0L)
     private val renderChannel = Channel<RenderRequest>(Channel.CONFLATED)
     private var cancelExportFn: (() -> Unit)? = null
+    private var activeRenderQueueJobId: String? = null
+    private val ttsVoiceEngine by lazy { TtsVoiceEngine(appContext) }
 
     init {
         SrtParserAndFontEngine.init(appContext)
@@ -1586,8 +1619,401 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 aiToolsTargetClipId = null,
-                statusToast = "$toolName is coming soon"
+                statusToast = "$toolName is now available from AI Tools"
             )
+        }
+    }
+
+    // --- Real On-Device AI Auto Reframe, Voice Isolation / De-Noise, Smart B-Roll & TTS ---
+
+    fun openAutoReframeDialog(clipId: String) {
+        _uiState.update {
+            it.copy(aiToolsTargetClipId = null, autoReframeClipId = clipId)
+        }
+    }
+
+    fun dismissAutoReframeDialog() {
+        _uiState.update { it.copy(autoReframeClipId = null) }
+    }
+
+    fun applyAutoReframe(
+        clipId: String,
+        target: ReframeAspectTarget,
+        smoothness: ReframeSmoothness,
+        applyMode: ReframeApplyMode,
+        resizeProjectCanvas: Boolean
+    ) {
+        val clip = _uiState.value.project.clips.firstOrNull { it.id == clipId } ?: return
+        _uiState.update {
+            it.copy(
+                autoReframeClipId = null,
+                isProcessingAiTask = true,
+                aiTaskProgress = 5,
+                aiTaskMessage = "Analyzing subject for ${target.aspectLabel}..."
+            )
+        }
+        viewModelScope.launch {
+            val result = AiReframeEngine.analyzeClipForAutoReframe(
+                context = appContext,
+                clip = clip,
+                target = target,
+                smoothness = smoothness,
+                applyMode = applyMode,
+                onProgress = { pct, msg ->
+                    _uiState.update { it.copy(aiTaskProgress = pct, aiTaskMessage = msg) }
+                }
+            )
+            val firstKf = result.keyframes.firstOrNull()
+            commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+                val nextW = if (resizeProjectCanvas) target.canvasW else proj.width
+                val nextH = if (resizeProjectCanvas) target.canvasH else proj.height
+                val nextAspect = if (resizeProjectCanvas) target.aspectLabel else proj.aspectLabel
+                proj.copy(
+                    width = nextW,
+                    height = nextH,
+                    aspectLabel = nextAspect,
+                    clips = proj.clips.map { c ->
+                        if (c.id != clipId) c
+                        else c.copy(
+                            keyframes = result.keyframes,
+                            transform = if (firstKf != null) {
+                                c.transform.copy(
+                                    offsetX = firstKf.offsetX,
+                                    offsetY = firstKf.offsetY,
+                                    scale = firstKf.scale,
+                                    cropLeft = firstKf.cropLeft,
+                                    cropTop = firstKf.cropTop,
+                                    cropRight = firstKf.cropRight,
+                                    cropBottom = firstKf.cropBottom
+                                )
+                            } else c.transform
+                        )
+                    }
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    isProcessingAiTask = false,
+                    aiTaskProgress = null,
+                    aiTaskMessage = null,
+                    selectedClipIds = setOf(clipId),
+                    activeInspectorTab = ActiveInspectorTab.KEYFRAMES,
+                    statusToast = "Auto Reframed ${clip.name} to ${target.aspectLabel} (${result.keyframes.size} keyframes)"
+                )
+            }
+        }
+    }
+
+    fun openVoiceIsolateDialog(clipId: String) {
+        _uiState.update {
+            it.copy(aiToolsTargetClipId = null, voiceIsolateClipId = clipId)
+        }
+    }
+
+    fun dismissVoiceIsolateDialog() {
+        _uiState.update { it.copy(voiceIsolateClipId = null) }
+    }
+
+    fun applyVoiceIsolationAndDenoise(
+        clipId: String,
+        isolationEnabled: Boolean,
+        isolationStrength: Float,
+        isolationClarity: Float,
+        isolationFloor: Float,
+        denoiseEnabled: Boolean,
+        denoiseAmount: Float,
+        denoiseSensitivity: Float,
+        denoiseTone: Float,
+        noiseGateEnabled: Boolean,
+        noiseGateThreshold: Float
+    ) {
+        val clip = _uiState.value.project.clips.firstOrNull { it.id == clipId } ?: return
+        val dur = clip.durationMs.coerceAtLeast(400L)
+        fun upsertAudioFx(
+            list: List<ClipEffect>,
+            type: EffectType,
+            enabled: Boolean,
+            p1: Float,
+            p2: Float,
+            p3: Float,
+            preset: String
+        ): List<ClipEffect> {
+            val idx = list.indexOfFirst { it.type == type }
+            return if (idx >= 0) {
+                list.mapIndexed { i, fx ->
+                    if (i != idx) fx else fx.copy(
+                        enabled = enabled,
+                        intensity = p1.coerceIn(0f, 1f),
+                        secondaryParam = p2.coerceIn(0f, 1f),
+                        tertiaryParam = p3.coerceIn(0f, 1f),
+                        presetName = preset,
+                        rangeStartMs = 0L,
+                        rangeEndMs = dur
+                    )
+                }
+            } else if (enabled) {
+                list + ClipEffect(
+                    type = type,
+                    enabled = true,
+                    intensity = p1.coerceIn(0f, 1f),
+                    secondaryParam = p2.coerceIn(0f, 1f),
+                    tertiaryParam = p3.coerceIn(0f, 1f),
+                    presetName = preset,
+                    rangeStartMs = 0L,
+                    rangeEndMs = dur
+                )
+            } else list
+        }
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.map { c ->
+                if (c.id != clipId) c
+                else {
+                    var fx = c.effects
+                    fx = upsertAudioFx(fx, EffectType.VOICE_ISOLATION, isolationEnabled, isolationStrength, isolationClarity, isolationFloor, "AI Isolate")
+                    fx = upsertAudioFx(fx, EffectType.NOISE_REDUCTION, denoiseEnabled, denoiseAmount, denoiseSensitivity, denoiseTone, "AI De-Noise")
+                    fx = upsertAudioFx(fx, EffectType.NOISE_GATE, noiseGateEnabled, noiseGateThreshold, 0.35f, 0.25f, "Voice Gate")
+                    c.copy(effects = fx)
+                }
+            })
+        }
+        val activeSummary = buildList {
+            if (isolationEnabled) add("Voice Isolate")
+            if (denoiseEnabled) add("De-Noise")
+            if (noiseGateEnabled) add("Noise Gate")
+        }.joinToString(" + ").ifEmpty { "Disabled" }
+        _uiState.update {
+            it.copy(
+                voiceIsolateClipId = null,
+                selectedClipIds = setOf(clipId),
+                statusToast = "Audio cleanup applied: $activeSummary"
+            )
+        }
+    }
+
+    fun openSmartBrollDialog(clipId: String) {
+        _uiState.update {
+            it.copy(aiToolsTargetClipId = null, smartBrollClipId = clipId)
+        }
+    }
+
+    fun dismissSmartBrollDialog() {
+        _uiState.update { it.copy(smartBrollClipId = null) }
+    }
+
+    fun insertBrollAsset(asset: MediaAsset, atMs: Long) {
+        var placedId: String? = null
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            val targetDur = if (asset.type == MediaType.IMAGE) {
+                _uiState.value.appSettings.defaultImageDurationMs.coerceIn(1000L, 12_000L)
+            } else {
+                asset.durationMs.coerceIn(1200L, 10_000L)
+            }
+            val candidate = TimelineClip(
+                assetId = asset.id,
+                name = asset.name,
+                uriString = asset.uriString,
+                proxyUriString = asset.proxyVideoPath,
+                type = asset.type,
+                trackId = "V2",
+                startTimeMs = atMs.coerceAtLeast(0L),
+                durationMs = targetDur,
+                sourceDurationMs = asset.durationMs.coerceAtLeast(targetDur),
+                sourceWidth = asset.width.coerceAtLeast(1),
+                sourceHeight = asset.height.coerceAtLeast(1),
+                muted = true
+            )
+            val (nextTracks, nextClips, placed) = TimelineEngine.placeAtTimeWithAutoTrack(
+                tracks = proj.tracks,
+                clips = proj.clips,
+                candidate = candidate
+            )
+            placedId = placed.id
+            proj.copy(tracks = nextTracks, clips = nextClips)
+        }
+        _uiState.update {
+            it.copy(
+                smartBrollClipId = null,
+                selectedClipIds = setOfNotNull(placedId),
+                statusToast = "Inserted B-roll cutaway: ${asset.name}"
+            )
+        }
+        refreshMissingThumbnails()
+    }
+
+    fun openTtsDialog() {
+        _uiState.update {
+            it.copy(
+                aiToolsTargetClipId = null,
+                showTtsDialog = true,
+                isLoadingTtsVoices = true
+            )
+        }
+        refreshTtsVoices()
+    }
+
+    fun dismissTtsDialog() {
+        ttsVoiceEngine.stopSpeaking()
+        _uiState.update { it.copy(showTtsDialog = false, isTtsPreviewing = false) }
+    }
+
+    fun refreshTtsVoices() {
+        _uiState.update { it.copy(isLoadingTtsVoices = true) }
+        viewModelScope.launch {
+            val voices = runCatching { ttsVoiceEngine.queryVoices() }.getOrDefault(emptyList())
+            _uiState.update { it.copy(ttsVoices = voices, isLoadingTtsVoices = false) }
+        }
+    }
+
+    fun previewTtsVoice(voiceId: String?, sampleText: String, pitch: Float, rate: Float) {
+        _uiState.update { it.copy(isTtsPreviewing = true) }
+        viewModelScope.launch {
+            val ok = ttsVoiceEngine.previewVoice(voiceId, sampleText, pitch, rate)
+            _uiState.update {
+                it.copy(
+                    isTtsPreviewing = ok,
+                    statusToast = if (!ok) "Install a TTS voice pack to audition speech" else it.statusToast
+                )
+            }
+        }
+    }
+
+    fun stopTtsPreview() {
+        ttsVoiceEngine.stopSpeaking()
+        _uiState.update { it.copy(isTtsPreviewing = false) }
+    }
+
+    fun openSystemTtsVoiceInstaller() {
+        val launched = TtsVoiceEngine.launchSystemVoiceInstaller(appContext)
+        _uiState.update {
+            it.copy(
+                statusToast = if (launched) "Install voices in system TTS settings, then tap Refresh"
+                else "No system TTS voice installer found on this device"
+            )
+        }
+    }
+
+    fun synthesizeTtsToTimeline(
+        text: String,
+        voiceId: String?,
+        voiceLabel: String,
+        pitch: Float,
+        rate: Float,
+        addSyncedCaption: Boolean
+    ) {
+        val cleanText = text.trim()
+        if (cleanText.isEmpty()) {
+            _uiState.update { it.copy(statusToast = "Enter narration text to generate speech") }
+            return
+        }
+        _uiState.update { it.copy(isSynthesizingTts = true) }
+        viewModelScope.launch {
+            val mediaDir = File(AppStorageManager.activeDataRoot(appContext), "graden_media").apply { mkdirs() }
+            val outFile = File(mediaDir, "tts_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.wav")
+            val result = withContext(Dispatchers.IO) {
+                ttsVoiceEngine.synthesizeToWavFile(
+                    voiceId = voiceId,
+                    text = cleanText,
+                    pitch = pitch,
+                    rate = rate,
+                    outFile = outFile
+                )
+            }
+            result.onSuccess { wavFile ->
+                val durationMs = withContext(Dispatchers.IO) {
+                    val mmr = android.media.MediaMetadataRetriever()
+                    try {
+                        mmr.setDataSource(wavFile.absolutePath)
+                        mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
+                            ?.toLongOrNull()?.coerceAtLeast(500L)
+                    } catch (_: Throwable) {
+                        null
+                    } finally {
+                        runCatching { mmr.release() }
+                    } ?: (cleanText.split(Regex("\\s+")).size * 420L).coerceIn(1200L, 60_000L)
+                }
+                val peaks = withContext(Dispatchers.IO) {
+                    runCatching {
+                        AudioWaveformExtractor.extractPeaks(
+                            uriString = Uri.fromFile(wavFile).toString(),
+                            durationMsHint = durationMs,
+                            context = appContext
+                        )
+                    }.getOrDefault(emptyList())
+                }
+                val startAt = _uiState.value.playheadMs
+                val assetName = "TTS · ${cleanText.take(22).trim()}"
+                val uriStr = Uri.fromFile(wavFile).toString()
+                var placedAudioId: String? = null
+                commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+                    val asset = MediaAsset(
+                        name = assetName,
+                        uriString = uriStr,
+                        type = MediaType.AUDIO,
+                        durationMs = durationMs,
+                        hasAudio = true,
+                        waveformPeaks = peaks
+                    )
+                    val audioCandidate = TimelineClip(
+                        assetId = asset.id,
+                        name = assetName,
+                        uriString = uriStr,
+                        type = MediaType.AUDIO,
+                        trackId = "A1",
+                        startTimeMs = startAt,
+                        durationMs = durationMs,
+                        sourceDurationMs = durationMs,
+                        waveformPeaks = peaks
+                    )
+                    val (tracksAfterAudio, clipsAfterAudio, placedAudio) = TimelineEngine.placeAtTimeWithAutoTrack(
+                        tracks = proj.tracks,
+                        clips = proj.clips,
+                        candidate = audioCandidate
+                    )
+                    placedAudioId = placedAudio.id
+                    var finalTracks = tracksAfterAudio
+                    var finalClips = clipsAfterAudio
+                    if (addSyncedCaption) {
+                        val (_, capTrack) = ensureTrackForCategory(finalTracks, TrackCategory.TEXT, preferTop = true)
+                        val capClips = SrtParserAndFontEngine.splitTranscriptIntoCaptionClips(
+                            text = cleanText,
+                            baseStartMs = startAt,
+                            segDurationMs = durationMs,
+                            targetTrackId = capTrack.id,
+                            wordsPerClip = _uiState.value.appSettings.captionWordsPerClip.coerceIn(2, 8)
+                        )
+                        for (cc in capClips) {
+                            val (t2, c2, _) = TimelineEngine.placeAtTimeWithAutoTrack(
+                                tracks = finalTracks,
+                                clips = finalClips,
+                                candidate = cc
+                            )
+                            finalTracks = t2
+                            finalClips = c2
+                        }
+                    }
+                    proj.copy(
+                        assets = listOf(asset) + proj.assets,
+                        tracks = finalTracks,
+                        clips = finalClips
+                    )
+                }
+                _uiState.update {
+                    it.copy(
+                        isSynthesizingTts = false,
+                        showTtsDialog = false,
+                        selectedClipIds = setOfNotNull(placedAudioId),
+                        statusToast = "Added TTS voiceover ($voiceLabel) · ${formatDurationShort(durationMs)}"
+                    )
+                }
+            }.onFailure { err ->
+                runCatching { outFile.delete() }
+                _uiState.update {
+                    it.copy(
+                        isSynthesizingTts = false,
+                        statusToast = err.localizedMessage ?: "Text-to-speech failed"
+                    )
+                }
+            }
         }
     }
 
@@ -2818,6 +3244,45 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /** Selects which keyframe source the dedicated Interpolation tab edits ("__GENERAL__" or effectId). */
+    fun selectInterpolationTarget(targetId: String) {
+        _uiState.update { it.copy(selectedInterpTargetId = targetId) }
+    }
+
+    /**
+     * Applies easing strictly to a single [EffectKeyframe] inside [effectId], leaving general
+     * clip transform keyframes and all other effects completely untouched.
+     */
+    fun setEffectKeyframeEaseAtPlayhead(
+        clipId: String,
+        effectId: String,
+        ease: KeyframeEase,
+        curvePoints: List<KeyCurvePoint>?,
+        bezier: CubicBezier? = null,
+        explicitStartOffsetMs: Long? = null
+    ) {
+        val playhead = _uiState.value.playheadMs
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.map { clip ->
+                if (clip.id != clipId) clip
+                else {
+                    val eff = clip.effects.firstOrNull { it.id == effectId } ?: return@map clip
+                    val targetOffsetMs = explicitStartOffsetMs
+                        ?: TransformMath.effectSegmentAt(clip, eff, playhead)?.first?.timeOffsetMs
+                        ?: return@map clip
+                    TransformMath.withEffectSegmentEase(
+                        clip = clip,
+                        effectId = effectId,
+                        startTimeOffsetMs = targetOffsetMs,
+                        ease = ease,
+                        curvePoints = curvePoints,
+                        bezier = bezier
+                    )
+                }
+            })
+        }
+    }
+
     /** Updates clip-level Speed Curve settings (reusing the KeyframeEase catalog & custom Bézier). */
     fun setClipSpeedCurve(
         clipId: String,
@@ -3188,6 +3653,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                 textColorHex = src.textColorHex,
                 bgColorHex = src.textBgColorHex,
                 highlightColorHex = src.textHighlightColorHex,
+                outlineColorHex = src.textOutlineColorHex,
                 fontName = src.fontName,
                 fontFilePath = src.fontFilePath,
                 textScale = src.textScale,
@@ -3986,6 +4452,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         textColorHex: Long? = null,
         bgColorHex: Long? = null,
         highlightColorHex: Long? = null,
+        outlineColorHex: Long? = null,
         fontName: String? = null,
         fontFilePath: String? = null
     ) {
@@ -4004,6 +4471,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                         textIsItalic = isItalic ?: c.textIsItalic,
                         textColorHex = textColorHex ?: c.textColorHex,
                         textBgColorHex = bgColorHex ?: c.textBgColorHex,
+                        textOutlineColorHex = outlineColorHex ?: c.textOutlineColorHex,
                         textHighlightColorHex = highlightColorHex ?: c.textHighlightColorHex,
                         fontName = fontName ?: c.fontName,
                         fontFilePath = fontFilePath ?: c.fontFilePath,
@@ -4011,6 +4479,153 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
             })
+        }
+    }
+
+    /** Copies all visual caption/text styling from [sourceClipId] to every other caption/text clip on the same track. */
+    fun syncCaptionStyleToTrack(sourceClipId: String) {
+        var updatedCount = 0
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            val src = proj.clips.firstOrNull { it.id == sourceClipId } ?: return@commitProjectMutation proj
+            proj.copy(clips = proj.clips.map { c ->
+                if (c.id == src.id || c.trackId != src.trackId || (c.type != MediaType.CAPTION && c.type != MediaType.TEXT)) {
+                    c
+                } else {
+                    updatedCount++
+                    c.copy(
+                        textStylePreset = src.textStylePreset,
+                        textScale = src.textScale,
+                        textAlign = src.textAlign,
+                        textIsBold = src.textIsBold,
+                        textIsItalic = src.textIsItalic,
+                        textColorHex = src.textColorHex,
+                        textBgColorHex = src.textBgColorHex,
+                        textOutlineColorHex = src.textOutlineColorHex,
+                        textHighlightColorHex = src.textHighlightColorHex,
+                        fontName = src.fontName,
+                        fontFilePath = src.fontFilePath
+                    )
+                }
+            })
+        }
+        _uiState.update {
+            it.copy(
+                statusToast = if (updatedCount > 0) "Synced style to $updatedCount other caption${if (updatedCount == 1) "" else "s"} on track"
+                else "No other captions on this track to sync"
+            )
+        }
+    }
+
+    fun openBatchCaptionEditor() {
+        _uiState.update { it.copy(showBatchCaptionEditor = true) }
+    }
+
+    fun dismissBatchCaptionEditor() {
+        _uiState.update { it.copy(showBatchCaptionEditor = false) }
+    }
+
+    /** Batch-updates multiple caption clip texts at once (CapCut / VN style editor). */
+    fun updateCaptionsBatch(editedTexts: Map<String, String>) {
+        if (editedTexts.isEmpty()) return
+        var changedCount = 0
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.map { c ->
+                val rawNew = editedTexts[c.id] ?: return@map c
+                val clean = rawNew.trim()
+                if (clean.isEmpty() || clean == c.textContent) c
+                else {
+                    changedCount++
+                    c.copy(
+                        textContent = clean,
+                        name = clean.take(28),
+                        wordTimings = SrtParserAndFontEngine.computeWordTimings(clean, c.durationMs)
+                    )
+                }
+            })
+        }
+        _uiState.update {
+            it.copy(
+                showBatchCaptionEditor = false,
+                statusToast = if (changedCount > 0) "Updated $changedCount caption${if (changedCount == 1) "" else "s"}"
+                else "Captions unchanged"
+            )
+        }
+    }
+
+    fun splitCaptionClipInHalf(clipId: String) {
+        val clip = _uiState.value.project.clips.firstOrNull { it.id == clipId } ?: return
+        if (clip.durationMs < 400L) return
+        val words = clip.textContent.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        val midTime = clip.startTimeMs + clip.durationMs / 2L
+        val leftText = if (words.size >= 2) words.take(words.size / 2).joinToString(" ") else clip.textContent
+        val rightText = if (words.size >= 2) words.drop(words.size / 2).joinToString(" ") else clip.textContent
+        val leftDur = (midTime - clip.startTimeMs).coerceAtLeast(200L)
+        val rightDur = (clip.endTimeMs - midTime).coerceAtLeast(200L)
+        val leftClip = clip.copy(
+            durationMs = leftDur,
+            sourceDurationMs = leftDur,
+            textContent = leftText,
+            name = leftText.take(28),
+            wordTimings = SrtParserAndFontEngine.computeWordTimings(leftText, leftDur)
+        )
+        val rightClip = clip.copy(
+            id = UUID.randomUUID().toString(),
+            startTimeMs = midTime,
+            durationMs = rightDur,
+            sourceDurationMs = rightDur,
+            textContent = rightText,
+            name = rightText.take(28),
+            wordTimings = SrtParserAndFontEngine.computeWordTimings(rightText, rightDur)
+        )
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.filterNot { it.id == clipId } + leftClip + rightClip)
+        }
+    }
+
+    fun addCaptionLineOnTrack(trackId: String, afterClipId: String? = null) {
+        var newId: String? = null
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            val ref = afterClipId?.let { id -> proj.clips.firstOrNull { it.id == id } }
+            val startAt = ref?.endTimeMs ?: _uiState.value.playheadMs
+            val dur = 2000L
+            val template = ref ?: proj.clips.firstOrNull { it.trackId == trackId && it.type == MediaType.CAPTION }
+            val nextClip = TimelineClip(
+                assetId = "cap_${UUID.randomUUID().toString().take(8)}",
+                name = "New caption",
+                uriString = "",
+                type = MediaType.CAPTION,
+                trackId = trackId,
+                startTimeMs = startAt,
+                durationMs = dur,
+                sourceDurationMs = dur,
+                textContent = "New caption",
+                textStylePreset = template?.textStylePreset ?: CaptionStylePreset.HORMOZI_BOLD,
+                textScale = template?.textScale ?: 1.0f,
+                textAlign = template?.textAlign ?: TextAlignMode.CENTER,
+                textIsBold = template?.textIsBold ?: true,
+                textIsItalic = template?.textIsItalic ?: false,
+                textColorHex = template?.textColorHex ?: 0xFFFFFFFFL,
+                textBgColorHex = template?.textBgColorHex ?: 0xB40C0C10L,
+                textOutlineColorHex = template?.textOutlineColorHex ?: 0xFF000000L,
+                textHighlightColorHex = template?.textHighlightColorHex ?: 0xFFFFD600L,
+                fontName = template?.fontName ?: "System Bold",
+                fontFilePath = template?.fontFilePath,
+                wordTimings = SrtParserAndFontEngine.computeWordTimings("New caption", dur)
+            )
+            newId = nextClip.id
+            proj.copy(clips = proj.clips + nextClip)
+        }
+        newId?.let { id ->
+            _uiState.update { it.copy(selectedClipIds = setOf(id)) }
+        }
+    }
+
+    fun deleteCaptionClip(clipId: String) {
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.filterNot { it.id == clipId })
+        }
+        _uiState.update { st ->
+            st.copy(selectedClipIds = st.selectedClipIds - clipId)
         }
     }
 
@@ -4318,50 +4933,249 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun startExport(inBackground: Boolean = false) {
+    // --- Sequential Render Queue & Dismissible Toast ---
+
+    fun dismissRenderToast() {
+        // Closing/dismissing the toast ONLY hides the popup; background jobs continue running!
+        _uiState.update { it.copy(isRenderToastVisible = false) }
+    }
+
+    private fun showRenderToast(
+        message: String,
+        jobId: String?,
+        isError: Boolean = false,
+        isDone: Boolean = false
+    ) {
+        _uiState.update {
+            it.copy(
+                isRenderToastVisible = true,
+                renderToastMessage = message,
+                renderToastJobId = jobId,
+                renderToastIsError = isError,
+                renderToastIsDone = isDone,
+                renderToastTick = it.renderToastTick + 1
+            )
+        }
+    }
+
+    fun enqueueProjectsForRender(
+        projectIds: List<String>,
+        settings: ExportSettings,
+        startImmediately: Boolean = true
+    ) {
         val state = _uiState.value
+        val newItems = projectIds.mapNotNull { id ->
+            val snap = if (id == state.project.id) state.project
+            else state.savedProjects.firstOrNull { it.id == id }
+            snap?.let { proj ->
+                val effectiveSettings = if (settings.resolutionPreset == ResolutionPreset.TIMELINE) {
+                    settings.copy(
+                        customWidth = proj.width,
+                        customHeight = proj.height
+                    )
+                } else settings
+                RenderQueueItem(
+                    projectId = proj.id,
+                    projectName = proj.name,
+                    projectSnapshot = proj,
+                    settings = effectiveSettings,
+                    status = RenderJobStatus.QUEUED,
+                    stageLabel = "Queued"
+                )
+            }
+        }
+        if (newItems.isEmpty()) return
+        _uiState.update {
+            it.copy(
+                renderQueue = it.renderQueue + newItems,
+                isBackgroundRendering = true
+            )
+        }
+        val first = newItems.first()
+        showRenderToast(
+            message = if (newItems.size == 1) "Queued ${first.projectName} (${first.settings.format.label})"
+            else "Queued ${newItems.size} projects for sequential render",
+            jobId = first.id
+        )
+        if (startImmediately) {
+            processNextRenderQueueItem()
+        }
+    }
+
+    fun cancelRenderQueueJob(jobId: String) {
+        if (activeRenderQueueJobId == jobId) {
+            val fn = cancelExportFn
+            cancelExportFn = null
+            activeRenderQueueJobId = null
+            fn?.invoke()
+            proxyBuilder.held = false
+            BackgroundRenderCoordinator.clearSession()
+            BackgroundRenderService.stop(appContext)
+            _uiState.update { st ->
+                st.copy(
+                    exportStatus = ExportStatus.Idle,
+                    isBackgroundRendering = false,
+                    renderQueue = st.renderQueue.map { item ->
+                        if (item.id == jobId) item.copy(
+                            status = RenderJobStatus.CANCELLED,
+                            stageLabel = "Cancelled"
+                        ) else item
+                    }
+                )
+            }
+            processNextRenderQueueItem()
+        } else {
+            _uiState.update { st ->
+                st.copy(
+                    renderQueue = st.renderQueue.map { item ->
+                        if (item.id == jobId && item.status == RenderJobStatus.QUEUED) {
+                            item.copy(status = RenderJobStatus.CANCELLED, stageLabel = "Cancelled")
+                        } else item
+                    }
+                )
+            }
+        }
+    }
+
+    fun removeRenderQueueJob(jobId: String) {
+        if (activeRenderQueueJobId == jobId) {
+            cancelRenderQueueJob(jobId)
+        }
+        _uiState.update { st ->
+            st.copy(renderQueue = st.renderQueue.filterNot { it.id == jobId })
+        }
+    }
+
+    fun retryRenderQueueJob(jobId: String) {
+        _uiState.update { st ->
+            st.copy(
+                renderQueue = st.renderQueue.map { item ->
+                    if (item.id == jobId) item.copy(
+                        status = RenderJobStatus.QUEUED,
+                        progressPercent = 0,
+                        stageLabel = "Queued",
+                        errorMessage = null,
+                        outputPath = null,
+                        estimatedRemainingMs = null
+                    ) else item
+                }
+            )
+        }
+        showRenderToast("Re-queued render job", jobId)
+        processNextRenderQueueItem()
+    }
+
+    fun moveRenderQueueJob(jobId: String, direction: Int) {
+        _uiState.update { st ->
+            val list = st.renderQueue.toMutableList()
+            val idx = list.indexOfFirst { it.id == jobId }
+            val targetIdx = idx + direction
+            if (idx < 0 || targetIdx !in list.indices) return@update st
+            if (list[idx].status != RenderJobStatus.QUEUED || list[targetIdx].status != RenderJobStatus.QUEUED) {
+                return@update st
+            }
+            val tmp = list[idx]
+            list[idx] = list[targetIdx]
+            list[targetIdx] = tmp
+            st.copy(renderQueue = list)
+        }
+    }
+
+    fun clearCompletedRenderJobs() {
+        _uiState.update { st ->
+            st.copy(
+                renderQueue = st.renderQueue.filter {
+                    it.status == RenderJobStatus.QUEUED || it.status == RenderJobStatus.RENDERING
+                }
+            )
+        }
+    }
+
+    private fun processNextRenderQueueItem() {
+        if (activeRenderQueueJobId != null) return
+        val next = _uiState.value.renderQueue.firstOrNull { it.status == RenderJobStatus.QUEUED }
+        if (next == null) {
+            proxyBuilder.held = false
+            BackgroundRenderCoordinator.clearSession()
+            BackgroundRenderService.stop(appContext)
+            _uiState.update { it.copy(isBackgroundRendering = false) }
+            return
+        }
+        runRenderQueueJob(next, foregroundExportScreen = false)
+    }
+
+    private fun runRenderQueueJob(job: RenderQueueItem, foregroundExportScreen: Boolean) {
         cancelExportFn?.invoke()
-        // An export needs every hardware codec the phone has; hold proxy jobs while it runs.
+        activeRenderQueueJobId = job.id
         proxyBuilder.held = true
         layerEngine.releaseIdleSlots()
         MediaPipeline.releaseExactFrameGrabber()
-        val projectName = state.project.name
-        val formatLabel = state.exportSettings.format.label
+
+        val formatLabel = job.settings.format.label
+        val pendingCount = _uiState.value.renderQueue.count { it.status == RenderJobStatus.QUEUED || it.id == job.id }
+        val serviceTitle = if (pendingCount > 1) "${job.projectName} (+${pendingCount - 1} queued)" else job.projectName
+
         BackgroundRenderCoordinator.beginSession(
-            projectName = projectName,
+            projectName = serviceTitle,
             formatLabel = formatLabel,
-            onCancel = { cancelExport() }
+            onCancel = { cancelRenderQueueJob(job.id) }
         )
-        _uiState.update {
-            it.copy(
-                isBackgroundRendering = inBackground,
-                exportStatus = ExportStatus.Rendering(0, "Preparing export…"),
-                statusToast = if (inBackground) "Rendering $formatLabel in background…" else it.statusToast
+
+        _uiState.update { st ->
+            st.copy(
+                isBackgroundRendering = !foregroundExportScreen || st.isBackgroundRendering,
+                exportStatus = if (foregroundExportScreen || job.projectId == st.project.id) {
+                    ExportStatus.Rendering(0, "Preparing export…")
+                } else st.exportStatus,
+                renderQueue = st.renderQueue.map { item ->
+                    if (item.id == job.id) item.copy(
+                        status = RenderJobStatus.RENDERING,
+                        progressPercent = 0,
+                        stageLabel = "Preparing export…",
+                        errorMessage = null
+                    ) else item
+                }
             )
         }
-        if (inBackground) {
+
+        if (!foregroundExportScreen) {
+            showRenderToast("Rendering ${job.projectName} ($formatLabel) in background", job.id)
             BackgroundRenderService.start(
                 context = appContext,
-                projectName = projectName,
+                projectName = serviceTitle,
                 formatLabel = formatLabel,
                 progressPercent = 0,
                 stageLabel = "Preparing export…"
             )
         }
+
         var lastNotifPct = -1
         var lastNotifTimeMs = 0L
         var lastNotifStage = ""
         cancelExportFn = ExportEngine(appContext).start(
-            project = state.project,
-            settings = state.exportSettings,
-            appSettings = state.appSettings,
-            playheadMs = state.playheadMs,
+            project = job.projectSnapshot,
+            settings = job.settings,
+            appSettings = _uiState.value.appSettings,
+            playheadMs = _uiState.value.playheadMs,
             onStatus = { status ->
-                _uiState.update { it.copy(exportStatus = status) }
+                if (activeRenderQueueJobId != job.id) return@start
                 BackgroundRenderCoordinator.updateStatus(status)
                 val bgActive = _uiState.value.isBackgroundRendering
                 when (status) {
                     is ExportStatus.Rendering -> {
+                        _uiState.update { st ->
+                            st.copy(
+                                exportStatus = if (foregroundExportScreen || st.isBackgroundRendering && st.project.id == job.projectId) status else st.exportStatus,
+                                renderQueue = st.renderQueue.map { item ->
+                                    if (item.id == job.id) item.copy(
+                                        status = RenderJobStatus.RENDERING,
+                                        progressPercent = status.progressPercent,
+                                        stageLabel = status.stageLabel,
+                                        estimatedRemainingMs = status.estimatedRemainingMs
+                                    ) else item
+                                }
+                            )
+                        }
                         if (bgActive) {
                             val now = SystemClock.elapsedRealtime()
                             if (status.progressPercent != lastNotifPct ||
@@ -4373,7 +5187,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                                 lastNotifTimeMs = now
                                 BackgroundRenderService.updateProgress(
                                     context = appContext,
-                                    projectName = projectName,
+                                    projectName = serviceTitle,
                                     formatLabel = formatLabel,
                                     progressPercent = status.progressPercent,
                                     stageLabel = status.stageLabel,
@@ -4383,31 +5197,70 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                     is ExportStatus.Completed -> {
-                        proxyBuilder.held = false
-                        if (bgActive) {
+                        cancelExportFn = null
+                        activeRenderQueueJobId = null
+                        _uiState.update { st ->
+                            st.copy(
+                                exportStatus = if (foregroundExportScreen || st.project.id == job.projectId) status else st.exportStatus,
+                                renderQueue = st.renderQueue.map { item ->
+                                    if (item.id == job.id) item.copy(
+                                        status = RenderJobStatus.COMPLETED,
+                                        progressPercent = 100,
+                                        stageLabel = "Completed",
+                                        outputPath = status.outputPath,
+                                        fileSizeBytes = status.fileSizeBytes,
+                                        durationMs = status.durationMs,
+                                        estimatedRemainingMs = null
+                                    ) else item
+                                }
+                            )
+                        }
+                        val hasMore = _uiState.value.renderQueue.any { it.status == RenderJobStatus.QUEUED }
+                        if (bgActive && !hasMore) {
                             BackgroundRenderService.notifyCompleted(
                                 context = appContext,
-                                projectName = projectName,
+                                projectName = job.projectName,
                                 outputPath = status.outputPath,
                                 fileSizeBytes = status.fileSizeBytes
                             )
-                            _uiState.update {
-                                it.copy(statusToast = "Background render complete: ${status.outputPath}")
-                            }
                         }
+                        showRenderToast(
+                            message = "Rendered ${job.projectName}",
+                            jobId = job.id,
+                            isDone = true
+                        )
+                        processNextRenderQueueItem()
                     }
                     is ExportStatus.Failed -> {
-                        proxyBuilder.held = false
-                        if (bgActive) {
+                        cancelExportFn = null
+                        activeRenderQueueJobId = null
+                        _uiState.update { st ->
+                            st.copy(
+                                exportStatus = if (foregroundExportScreen || st.project.id == job.projectId) status else st.exportStatus,
+                                renderQueue = st.renderQueue.map { item ->
+                                    if (item.id == job.id) item.copy(
+                                        status = RenderJobStatus.FAILED,
+                                        stageLabel = "Failed",
+                                        errorMessage = status.message,
+                                        estimatedRemainingMs = null
+                                    ) else item
+                                }
+                            )
+                        }
+                        val hasMore = _uiState.value.renderQueue.any { it.status == RenderJobStatus.QUEUED }
+                        if (bgActive && !hasMore) {
                             BackgroundRenderService.notifyFailed(
                                 context = appContext,
-                                projectName = projectName,
+                                projectName = job.projectName,
                                 message = status.message
                             )
-                            _uiState.update {
-                                it.copy(statusToast = "Background render failed: ${status.message}")
-                            }
                         }
+                        showRenderToast(
+                            message = "Render failed: ${job.projectName}",
+                            jobId = job.id,
+                            isError = true
+                        )
+                        processNextRenderQueueItem()
                     }
                     ExportStatus.Idle -> Unit
                 }
@@ -4415,15 +5268,39 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    fun startExport(inBackground: Boolean = false) {
+        val state = _uiState.value
+        val job = RenderQueueItem(
+            projectId = state.project.id,
+            projectName = state.project.name,
+            projectSnapshot = state.project,
+            settings = state.exportSettings,
+            status = RenderJobStatus.QUEUED,
+            stageLabel = "Queued"
+        )
+        _uiState.update {
+            it.copy(
+                renderQueue = it.renderQueue + job,
+                isBackgroundRendering = inBackground || it.isBackgroundRendering
+            )
+        }
+        if (activeRenderQueueJobId == null) {
+            runRenderQueueJob(job, foregroundExportScreen = !inBackground)
+        } else {
+            showRenderToast("Queued ${job.projectName} behind active render", job.id)
+        }
+    }
+
     fun moveExportToBackground() {
         val state = _uiState.value
         val rendering = state.exportStatus as? ExportStatus.Rendering ?: return
         _uiState.update {
-            it.copy(
-                isBackgroundRendering = true,
-                statusToast = "Rendering ${state.exportSettings.format.label} in background…"
-            )
+            it.copy(isBackgroundRendering = true)
         }
+        showRenderToast(
+            message = "Rendering ${state.project.name} (${state.exportSettings.format.label}) in background",
+            jobId = activeRenderQueueJobId
+        )
         BackgroundRenderService.start(
             context = appContext,
             projectName = state.project.name,
@@ -4434,6 +5311,11 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun cancelExport() {
+        val activeId = activeRenderQueueJobId
+        if (activeId != null) {
+            cancelRenderQueueJob(activeId)
+            return
+        }
         val fn = cancelExportFn
         cancelExportFn = null
         fn?.invoke()
@@ -4449,11 +5331,13 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun dismissExportStatus() {
-        BackgroundRenderCoordinator.clearSession()
+        if (activeRenderQueueJobId == null) {
+            BackgroundRenderCoordinator.clearSession()
+        }
         _uiState.update {
             it.copy(
                 exportStatus = ExportStatus.Idle,
-                isBackgroundRendering = false
+                isBackgroundRendering = activeRenderQueueJobId != null
             )
         }
     }
@@ -4466,6 +5350,8 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         renderChannel.close()
         cancelExportFn?.invoke()
+        activeRenderQueueJobId = null
+        ttsVoiceEngine.release()
         BackgroundRenderCoordinator.clearSession()
         BackgroundRenderService.stop(appContext)
         proxyBuilder.release()

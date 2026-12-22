@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -98,6 +99,8 @@ fun HomeScreen(
     appSettings: AppSettings = AppSettings(),
     statusToast: String?,
     onSetShowNewProjectDialog: (Boolean) -> Unit,
+    activeRenderCount: Int = 0,
+    onOpenRenderQueue: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onCreateProject: (String, SocialAspectPreset, Int) -> Unit,
     onImportProjectClick: () -> Unit,
@@ -167,24 +170,67 @@ fun HomeScreen(
                     }
                 }
 
-                IconButton(
-                    onClick = onOpenSettings,
-                    modifier = Modifier.testTag("home_settings_button")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(colors.card)
-                            .border(0.8.dp, colors.border, CircleShape),
-                        contentAlignment = Alignment.Center
+                    IconButton(
+                        onClick = onOpenRenderQueue,
+                        modifier = Modifier.testTag("home_render_queue_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Settings,
-                            contentDescription = "Settings",
-                            tint = colors.textPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        Box(contentAlignment = Alignment.TopEnd) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(if (activeRenderCount > 0) colors.accentContainer else colors.card)
+                                    .border(0.8.dp, if (activeRenderCount > 0) colors.accent else colors.border, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.QueuePlayNext,
+                                    contentDescription = "Render Queue",
+                                    tint = if (activeRenderCount > 0) colors.accent else colors.textPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            if (activeRenderCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.accent),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = activeRenderCount.coerceAtMost(9).toString(),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier.testTag("home_settings_button")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(colors.card)
+                                .border(0.8.dp, colors.border, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = "Settings",
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
             }

@@ -76,6 +76,7 @@ object SrtParserAndFontEngine {
         textColorHex: Long = 0xFFFFFFFF,
         bgColorHex: Long = 0xB40C0C10,
         highlightColorHex: Long = 0xFFFFD600,
+        outlineColorHex: Long = 0xFF000000,
         assetIdPrefix: String = "cap",
         startingIndex: Int = 1,
         fontName: String = "System Bold",
@@ -118,6 +119,7 @@ object SrtParserAndFontEngine {
                 textContent = chunkText,
                 textColorHex = textColorHex,
                 textBgColorHex = bgColorHex,
+                textOutlineColorHex = outlineColorHex,
                 textHighlightColorHex = highlightColorHex,
                 textStylePreset = preset,
                 fontName = fontName,
@@ -447,6 +449,11 @@ object SrtParserAndFontEngine {
             else -> resolveTypeface(clip)
         }
 
+        val hasTextFill = Color.alpha(clip.textColorHex.toInt()) > 0
+        val hasOutline = Color.alpha(clip.textOutlineColorHex.toInt()) > 0
+        val hasBg = Color.alpha(clip.textBgColorHex.toInt()) > 0
+        val hasHighlight = Color.alpha(clip.textHighlightColorHex.toInt()) > 0
+
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = tf
             textSize = textSizePx
@@ -513,99 +520,131 @@ object SrtParserAndFontEngine {
 
             when (preset) {
                 CaptionStylePreset.NONE -> {
-                    canvas.drawText(line, lineStartX, baselineY, textPaint)
+                    if (hasBg) canvas.drawRoundRect(boxRect, 8f * refScale, 8f * refScale, bgPaint)
+                    if (hasOutline) canvas.drawText(line, lineStartX, baselineY, outlinePaint)
+                    if (hasTextFill) canvas.drawText(line, lineStartX, baselineY, textPaint)
                 }
                 CaptionStylePreset.YOUTUBE_CLASSIC -> {
-                    canvas.drawRoundRect(boxRect, 8f * refScale, 8f * refScale, bgPaint)
-                    canvas.drawText(line, lineStartX, baselineY, textPaint)
+                    if (hasBg) canvas.drawRoundRect(boxRect, 8f * refScale, 8f * refScale, bgPaint)
+                    if (hasOutline) canvas.drawText(line, lineStartX, baselineY, outlinePaint)
+                    if (hasTextFill) canvas.drawText(line, lineStartX, baselineY, textPaint)
                 }
                 CaptionStylePreset.PILL_HIGHLIGHT -> {
-                    canvas.drawRoundRect(boxRect, boxRect.height() * 0.48f, boxRect.height() * 0.48f, bgPaint)
+                    if (hasBg) canvas.drawRoundRect(boxRect, boxRect.height() * 0.48f, boxRect.height() * 0.48f, bgPaint)
                     drawWordsWithActiveHighlight(
-                        canvas, line, lineStartX, baselineY, fm, textPaint, highlightPaint,
-                        clip.textHighlightColorHex.toInt(), activeWord, globalWordIdx, pillPerWord = true, refScale = refScale
+                        canvas, line, lineStartX, baselineY, fm, textPaint,
+                        if (hasHighlight) highlightPaint else null,
+                        if (hasHighlight) clip.textHighlightColorHex.toInt() else clip.textColorHex.toInt(),
+                        activeWord, globalWordIdx, pillPerWord = hasHighlight, refScale = refScale
                     )
                 }
                 CaptionStylePreset.KARAOKE_POP -> {
-                    val softBox = Paint(bgPaint).apply {
-                        color = Color.argb(120, Color.red(clip.textBgColorHex.toInt()), Color.green(clip.textBgColorHex.toInt()), Color.blue(clip.textBgColorHex.toInt()))
+                    if (hasBg) {
+                        val softBox = Paint(bgPaint).apply {
+                            color = Color.argb(
+                                (Color.alpha(clip.textBgColorHex.toInt()) * 120 / 255).coerceIn(1, 255),
+                                Color.red(clip.textBgColorHex.toInt()),
+                                Color.green(clip.textBgColorHex.toInt()),
+                                Color.blue(clip.textBgColorHex.toInt())
+                            )
+                        }
+                        canvas.drawRoundRect(boxRect, 10f * refScale, 10f * refScale, softBox)
                     }
-                    canvas.drawRoundRect(boxRect, 10f * refScale, 10f * refScale, softBox)
                     drawWordsWithActiveHighlight(
-                        canvas, line, lineStartX, baselineY, fm, textPaint, highlightPaint,
-                        clip.textHighlightColorHex.toInt(), activeWord, globalWordIdx, pillPerWord = false, refScale = refScale
+                        canvas, line, lineStartX, baselineY, fm, textPaint,
+                        if (hasHighlight) highlightPaint else null,
+                        if (hasHighlight) clip.textHighlightColorHex.toInt() else clip.textColorHex.toInt(),
+                        activeWord, globalWordIdx, pillPerWord = false, refScale = refScale
                     )
                 }
                 CaptionStylePreset.OUTLINE_CLEAN -> {
-                    canvas.drawText(line, lineStartX, baselineY, outlinePaint)
-                    canvas.drawText(line, lineStartX, baselineY, textPaint)
+                    if (hasBg) canvas.drawRoundRect(boxRect, 8f * refScale, 8f * refScale, bgPaint)
+                    if (hasOutline) canvas.drawText(line, lineStartX, baselineY, outlinePaint)
+                    if (hasTextFill) canvas.drawText(line, lineStartX, baselineY, textPaint)
                 }
                 CaptionStylePreset.MINIMAL_BOLD -> {
-                    val shadowPaint = Paint(textPaint).apply {
-                        setShadowLayer(8f * refScale, 2f * refScale, 3f * refScale, Color.argb(200, 0, 0, 0))
+                    if (hasBg && clip.textBgColorHex != 0xB40C0C10L) {
+                        canvas.drawRoundRect(boxRect, 8f * refScale, 8f * refScale, bgPaint)
                     }
-                    canvas.drawText(line, lineStartX, baselineY, shadowPaint)
+                    if (hasTextFill) {
+                        val shadowPaint = Paint(textPaint).apply {
+                            setShadowLayer(8f * refScale, 2f * refScale, 3f * refScale, Color.argb(200, 0, 0, 0))
+                        }
+                        canvas.drawText(line, lineStartX, baselineY, shadowPaint)
+                    }
                 }
                 CaptionStylePreset.LOWER_THIRD -> {
                     val barRect = RectF(boxRect.left - 8f * refScale, boxRect.top, boxRect.left + 4f * refScale, boxRect.bottom)
-                    canvas.drawRoundRect(boxRect, 6f * refScale, 6f * refScale, bgPaint)
-                    canvas.drawRoundRect(barRect, 3f * refScale, 3f * refScale, highlightPaint)
-                    canvas.drawText(line, lineStartX, baselineY, textPaint)
+                    if (hasBg) canvas.drawRoundRect(boxRect, 6f * refScale, 6f * refScale, bgPaint)
+                    if (hasHighlight) canvas.drawRoundRect(barRect, 3f * refScale, 3f * refScale, highlightPaint)
+                    if (hasOutline) canvas.drawText(line, lineStartX, baselineY, outlinePaint)
+                    if (hasTextFill) canvas.drawText(line, lineStartX, baselineY, textPaint)
                 }
                 CaptionStylePreset.HORMOZI_BOLD -> {
-                    val heavyStroke = Paint(outlinePaint).apply {
+                    val heavyStroke = if (hasOutline) Paint(outlinePaint).apply {
                         strokeWidth = max(7.5f * refScale * clip.textScale, 4f)
-                        color = Color.BLACK
+                        color = clip.textOutlineColorHex.toInt()
+                    } else null
+                    val shadow = heavyStroke?.let {
+                        Paint(it).apply { color = Color.argb(180, 0, 0, 0) }
                     }
-                    val shadow = Paint(heavyStroke).apply {
-                        color = Color.argb(180, 0, 0, 0)
+                    if (shadow != null) {
+                        canvas.drawText(line, lineStartX + 3f * refScale, baselineY + 4f * refScale, shadow)
                     }
-                    canvas.drawText(line, lineStartX + 3f * refScale, baselineY + 4f * refScale, shadow)
                     drawWordsStyled(
                         canvas, line, lineStartX, baselineY, fm, textPaint, heavyStroke,
                         activeWord, globalWordIdx, refScale
                     ) { _, isActive, p, sp ->
-                        sp?.let { p_ -> p_.color = Color.BLACK }
-                        p.color = if (isActive) Color.rgb(255, 224, 0) else clip.textColorHex.toInt()
+                        sp?.let { p_ -> p_.color = clip.textOutlineColorHex.toInt() }
+                        p.color = if (isActive && hasHighlight) {
+                            if (clip.textHighlightColorHex == 0xFFFF9100L) Color.rgb(255, 224, 0) else clip.textHighlightColorHex.toInt()
+                        } else {
+                            clip.textColorHex.toInt()
+                        }
                     }
                 }
                 CaptionStylePreset.HORMOZI_BOX -> {
-                    val heavyStroke = Paint(outlinePaint).apply {
+                    val heavyStroke = if (hasOutline) Paint(outlinePaint).apply {
                         strokeWidth = max(5f * refScale * clip.textScale, 3f)
-                        color = Color.BLACK
-                    }
-                    val boxFill = Paint(highlightPaint).apply {
-                        color = clip.textHighlightColorHex.toInt().let {
-                            if (Color.alpha(it) < 200) Color.rgb(255, 76, 41) else it
-                        }
-                    }
+                        color = clip.textOutlineColorHex.toInt()
+                    } else null
+                    val boxFill = if (hasHighlight) Paint(highlightPaint).apply {
+                        color = clip.textHighlightColorHex.toInt()
+                    } else null
                     drawWordsWithActiveBox(
                         canvas, line, lineStartX, baselineY, fm, textPaint, heavyStroke, boxFill,
-                        activeWord, globalWordIdx, refScale, activeTextColor = Color.BLACK, boxRadius = 10f * refScale
+                        activeWord, globalWordIdx, refScale,
+                        activeTextColor = if (hasHighlight) Color.BLACK else clip.textColorHex.toInt(),
+                        boxRadius = 10f * refScale
                     )
                 }
                 CaptionStylePreset.MRBEAST_POP -> {
-                    val thickOutline = Paint(outlinePaint).apply {
+                    val thickOutline = if (hasOutline) Paint(outlinePaint).apply {
                         strokeWidth = max(9.5f * refScale * clip.textScale, 5f)
-                        color = Color.BLACK
-                    }
+                        color = clip.textOutlineColorHex.toInt()
+                    } else null
+                    val actCol = if (hasHighlight) {
+                        if (clip.textHighlightColorHex == 0xFFFF9100L) Color.rgb(0, 240, 255) else clip.textHighlightColorHex.toInt()
+                    } else clip.textColorHex.toInt()
                     drawWordsBounce(
                         canvas, line, lineStartX, baselineY, fm, textPaint, thickOutline,
                         activeWord, globalWordIdx, refScale,
-                        activeColor = Color.rgb(0, 240, 255), scaleActive = 1.14f
+                        activeColor = actCol, scaleActive = 1.14f
                     )
                 }
                 CaptionStylePreset.NEON_GLOW -> {
-                    val glowColor = if (Color.alpha(clip.textHighlightColorHex.toInt()) > 100) {
+                    val glowColor = if (hasHighlight && Color.alpha(clip.textHighlightColorHex.toInt()) > 100) {
                         clip.textHighlightColorHex.toInt()
-                    } else Color.rgb(0, 245, 255)
+                    } else if (hasHighlight) Color.rgb(0, 245, 255) else clip.textColorHex.toInt()
                     val glowPaint = Paint(textPaint).apply {
                         color = glowColor
                         setShadowLayer(18f * refScale, 0f, 0f, glowColor)
                     }
                     val baseShadow = Paint(textPaint).apply {
                         color = clip.textColorHex.toInt()
-                        setShadowLayer(10f * refScale, 0f, 0f, Color.argb(170, Color.red(glowColor), Color.green(glowColor), Color.blue(glowColor)))
+                        if (hasHighlight) {
+                            setShadowLayer(10f * refScale, 0f, 0f, Color.argb(170, Color.red(glowColor), Color.green(glowColor), Color.blue(glowColor)))
+                        }
                     }
                     val tokens = line.split(" ")
                     val spaceW = textPaint.measureText(" ")
@@ -613,67 +652,81 @@ object SrtParserAndFontEngine {
                     var wi = globalWordIdx
                     tokens.forEach { tok ->
                         if (tok.isNotBlank()) {
-                            val isAct = wi == activeWord
+                            val isAct = wi == activeWord && hasHighlight
                             val p = if (isAct) glowPaint else baseShadow
-                            canvas.drawText(tok, cx, baselineY, p)
-                            if (isAct) canvas.drawText(tok, cx, baselineY, Paint(textPaint).apply { color = Color.WHITE })
+                            if (Color.alpha(p.color) > 0) canvas.drawText(tok, cx, baselineY, p)
+                            if (isAct && hasTextFill) canvas.drawText(tok, cx, baselineY, Paint(textPaint).apply { color = Color.WHITE })
                             cx += textPaint.measureText(tok) + spaceW
                             wi++
                         } else cx += spaceW
                     }
                 }
                 CaptionStylePreset.TYPEWRITER_DOC -> {
-                    val docBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = Color.argb(215, 16, 18, 22)
+                    if (hasBg) {
+                        val docBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = if (clip.textBgColorHex == 0xB40C0C10L) Color.argb(215, 16, 18, 22) else clip.textBgColorHex.toInt()
+                        }
+                        canvas.drawRoundRect(boxRect, 4f * refScale, 4f * refScale, docBg)
                     }
-                    val accentRule = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = Color.argb(180, 255, 255, 255)
+                    if (hasHighlight) {
+                        val accentRule = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = if (clip.textHighlightColorHex == 0xFFFF9100L) Color.argb(180, 255, 255, 255) else clip.textHighlightColorHex.toInt()
+                        }
+                        canvas.drawRect(boxRect.left, boxRect.bottom - 2.5f * refScale, boxRect.right, boxRect.bottom, accentRule)
                     }
-                    canvas.drawRoundRect(boxRect, 4f * refScale, 4f * refScale, docBg)
-                    canvas.drawRect(boxRect.left, boxRect.bottom - 2.5f * refScale, boxRect.right, boxRect.bottom, accentRule)
-                    canvas.drawText(line, lineStartX, baselineY, textPaint)
+                    if (hasTextFill) canvas.drawText(line, lineStartX, baselineY, textPaint)
                 }
                 CaptionStylePreset.ALI_MINIMAL -> {
-                    val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = Color.argb(238, 248, 249, 251)
-                        setShadowLayer(10f * refScale, 0f, 3f * refScale, Color.argb(90, 0, 0, 0))
+                    if (hasBg) {
+                        val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = if (clip.textBgColorHex == 0xB40C0C10L) Color.argb(238, 248, 249, 251) else clip.textBgColorHex.toInt()
+                            setShadowLayer(10f * refScale, 0f, 3f * refScale, Color.argb(90, 0, 0, 0))
+                        }
+                        canvas.drawRoundRect(boxRect, boxRect.height() * 0.42f, boxRect.height() * 0.42f, cardPaint)
                     }
-                    val darkText = Paint(textPaint).apply {
-                        color = Color.rgb(20, 22, 26)
+                    if (hasTextFill) {
+                        val darkText = Paint(textPaint).apply {
+                            color = if (clip.textColorHex == 0xFFFFFFFFL && hasBg) Color.rgb(20, 22, 26) else clip.textColorHex.toInt()
+                        }
+                        canvas.drawText(line, lineStartX, baselineY, darkText)
                     }
-                    canvas.drawRoundRect(boxRect, boxRect.height() * 0.42f, boxRect.height() * 0.42f, cardPaint)
-                    canvas.drawText(line, lineStartX, baselineY, darkText)
                 }
                 CaptionStylePreset.GRADIENT_PILL -> {
-                    val gradPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        shader = LinearGradient(
-                            boxRect.left, boxRect.top, boxRect.right, boxRect.bottom,
-                            intArrayOf(Color.rgb(255, 75, 110), Color.rgb(138, 43, 226)),
-                            null,
-                            Shader.TileMode.CLAMP
-                        )
+                    if (hasBg) {
+                        val gradPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            shader = LinearGradient(
+                                boxRect.left, boxRect.top, boxRect.right, boxRect.bottom,
+                                intArrayOf(Color.rgb(255, 75, 110), Color.rgb(138, 43, 226)),
+                                null,
+                                Shader.TileMode.CLAMP
+                            )
+                        }
+                        canvas.drawRoundRect(boxRect, boxRect.height() * 0.5f, boxRect.height() * 0.5f, gradPaint)
                     }
-                    canvas.drawRoundRect(boxRect, boxRect.height() * 0.5f, boxRect.height() * 0.5f, gradPaint)
-                    val whiteText = Paint(textPaint).apply { color = Color.WHITE }
-                    canvas.drawText(line, lineStartX, baselineY, whiteText)
+                    if (hasTextFill) canvas.drawText(line, lineStartX, baselineY, textPaint)
                 }
                 CaptionStylePreset.COMIC_STROKE -> {
-                    val rim = Paint(outlinePaint).apply {
+                    val rim = if (hasOutline) Paint(outlinePaint).apply {
                         strokeWidth = max(8f * refScale * clip.textScale, 4.5f)
-                        color = Color.rgb(12, 12, 18)
-                    }
+                        color = if (clip.textOutlineColorHex == 0xFF000000L) Color.rgb(12, 12, 18) else clip.textOutlineColorHex.toInt()
+                    } else null
                     val offsetFill = Paint(textPaint).apply {
-                        color = Color.rgb(255, 72, 128)
+                        color = if (hasHighlight) {
+                            if (clip.textHighlightColorHex == 0xFFFF9100L) Color.rgb(255, 72, 128) else clip.textHighlightColorHex.toInt()
+                        } else clip.textColorHex.toInt()
                     }
-                    canvas.drawText(line, lineStartX + 4.5f * refScale, baselineY + 5f * refScale, rim)
-                    canvas.drawText(line, lineStartX + 4.5f * refScale, baselineY + 5f * refScale, offsetFill)
-                    canvas.drawText(line, lineStartX, baselineY, rim)
-                    canvas.drawText(line, lineStartX, baselineY, Paint(textPaint).apply { color = Color.rgb(255, 232, 64) })
+                    rim?.let { canvas.drawText(line, lineStartX + 4.5f * refScale, baselineY + 5f * refScale, it) }
+                    if (hasHighlight) canvas.drawText(line, lineStartX + 4.5f * refScale, baselineY + 5f * refScale, offsetFill)
+                    rim?.let { canvas.drawText(line, lineStartX, baselineY, it) }
+                    if (hasTextFill) {
+                        val fillCol = if (clip.textColorHex == 0xFFFFFFFFL) Color.rgb(255, 232, 64) else clip.textColorHex.toInt()
+                        canvas.drawText(line, lineStartX, baselineY, Paint(textPaint).apply { color = fillCol })
+                    }
                 }
                 CaptionStylePreset.SERIF_CINEMA -> {
                     val cinemaPaint = Paint(textPaint).apply {
                         letterSpacing = 0.08f
-                        color = Color.rgb(245, 240, 228)
+                        color = if (clip.textColorHex == 0xFFFFFFFFL) Color.rgb(245, 240, 228) else clip.textColorHex.toInt()
                         setShadowLayer(10f * refScale, 0f, 2f * refScale, Color.argb(210, 0, 0, 0))
                     }
                     val adjustedX = when (clip.textAlign) {
@@ -681,19 +734,21 @@ object SrtParserAndFontEngine {
                         TextAlignMode.CENTER -> (w - cinemaPaint.measureText(line)) * 0.5f
                         TextAlignMode.RIGHT -> w * 0.91f - cinemaPaint.measureText(line)
                     }
-                    canvas.drawText(line, adjustedX, baselineY, cinemaPaint)
+                    if (hasTextFill) canvas.drawText(line, adjustedX, baselineY, cinemaPaint)
                 }
                 CaptionStylePreset.SUBMAGIC_GREEN -> {
-                    val heavyStroke = Paint(outlinePaint).apply {
+                    val heavyStroke = if (hasOutline) Paint(outlinePaint).apply {
                         strokeWidth = max(6f * refScale * clip.textScale, 3.5f)
-                        color = Color.BLACK
-                    }
-                    val emeraldBox = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = Color.rgb(16, 224, 118)
-                    }
+                        color = clip.textOutlineColorHex.toInt()
+                    } else null
+                    val emeraldBox = if (hasHighlight) Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = if (clip.textHighlightColorHex == 0xFFFF9100L) Color.rgb(16, 224, 118) else clip.textHighlightColorHex.toInt()
+                    } else null
                     drawWordsWithActiveBox(
                         canvas, line, lineStartX, baselineY, fm, textPaint, heavyStroke, emeraldBox,
-                        activeWord, globalWordIdx, refScale, activeTextColor = Color.rgb(8, 24, 14), boxRadius = 9f * refScale
+                        activeWord, globalWordIdx, refScale,
+                        activeTextColor = if (hasHighlight) Color.rgb(8, 24, 14) else clip.textColorHex.toInt(),
+                        boxRadius = 9f * refScale
                     )
                 }
                 CaptionStylePreset.RETRO_VHS -> {
@@ -702,67 +757,82 @@ object SrtParserAndFontEngine {
                     val d = 3.2f * refScale
                     canvas.drawText(line, lineStartX - d, baselineY, cyanShift)
                     canvas.drawText(line, lineStartX + d, baselineY, magShift)
-                    canvas.drawText(line, lineStartX, baselineY, Paint(textPaint).apply { color = Color.WHITE })
+                    if (hasTextFill) canvas.drawText(line, lineStartX, baselineY, textPaint)
                 }
                 CaptionStylePreset.HIGHLIGHT_MARKER -> {
-                    val markerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = Color.argb(235, 255, 234, 40)
-                    }
+                    val markerPaint = if (hasHighlight) Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = if (clip.textHighlightColorHex == 0xFFFF9100L) Color.argb(235, 255, 234, 40) else clip.textHighlightColorHex.toInt()
+                    } else null
                     drawWordsWithActiveBox(
                         canvas, line, lineStartX, baselineY, fm, textPaint, null, markerPaint,
-                        activeWord, globalWordIdx, refScale, activeTextColor = Color.rgb(16, 16, 18), boxRadius = 4f * refScale
+                        activeWord, globalWordIdx, refScale,
+                        activeTextColor = if (hasHighlight) Color.rgb(16, 16, 18) else clip.textColorHex.toInt(),
+                        boxRadius = 4f * refScale
                     )
                 }
                 CaptionStylePreset.CLEAN_SUBTITLE -> {
-                    val softShadow = Paint(textPaint).apply {
-                        color = Color.rgb(248, 248, 248)
-                        setShadowLayer(7f * refScale, 1f * refScale, 2.5f * refScale, Color.argb(225, 0, 0, 0))
+                    if (hasBg && clip.textBgColorHex != 0xB40C0C10L) {
+                        canvas.drawRoundRect(boxRect, 8f * refScale, 8f * refScale, bgPaint)
                     }
-                    canvas.drawText(line, lineStartX, baselineY, softShadow)
+                    if (hasTextFill) {
+                        val softShadow = Paint(textPaint).apply {
+                            color = if (clip.textColorHex == 0xFFFFFFFFL) Color.rgb(248, 248, 248) else clip.textColorHex.toInt()
+                            setShadowLayer(7f * refScale, 1f * refScale, 2.5f * refScale, Color.argb(225, 0, 0, 0))
+                        }
+                        canvas.drawText(line, lineStartX, baselineY, softShadow)
+                    }
                 }
                 CaptionStylePreset.SPLIT_COLOR -> {
-                    val stroke = Paint(outlinePaint).apply {
+                    val stroke = if (hasOutline) Paint(outlinePaint).apply {
                         strokeWidth = max(4.5f * refScale * clip.textScale, 2.5f)
-                        color = Color.BLACK
-                    }
+                        color = clip.textOutlineColorHex.toInt()
+                    } else null
                     drawWordsStyled(
                         canvas, line, lineStartX, baselineY, fm, textPaint, stroke,
                         activeWord, globalWordIdx, refScale
                     ) { wordIdx, isActive, p, sp ->
-                        sp?.color = Color.BLACK
+                        sp?.color = clip.textOutlineColorHex.toInt()
                         p.color = when {
-                            isActive -> Color.rgb(255, 196, 0)
-                            wordIdx % 2 == 0 -> Color.WHITE
+                            isActive && hasHighlight -> if (clip.textHighlightColorHex == 0xFFFF9100L) Color.rgb(255, 196, 0) else clip.textHighlightColorHex.toInt()
+                            wordIdx % 2 == 0 -> clip.textColorHex.toInt()
                             else -> Color.rgb(255, 214, 102)
                         }
                     }
                 }
                 CaptionStylePreset.BOUNCE_CAPTIONS -> {
-                    val rim = Paint(outlinePaint).apply {
+                    val rim = if (hasOutline) Paint(outlinePaint).apply {
                         strokeWidth = max(7.5f * refScale * clip.textScale, 4f)
-                        color = Color.BLACK
-                    }
+                        color = clip.textOutlineColorHex.toInt()
+                    } else null
                     drawWordsBounce(
                         canvas, line, lineStartX, baselineY, fm, textPaint, rim,
                         activeWord, globalWordIdx, refScale,
-                        activeColor = clip.textHighlightColorHex.toInt().let {
+                        activeColor = if (hasHighlight) clip.textHighlightColorHex.toInt().let {
                             if (Color.alpha(it) < 200) Color.rgb(255, 214, 0) else it
-                        },
+                        } else clip.textColorHex.toInt(),
                         scaleActive = 1.20f
                     )
                 }
                 CaptionStylePreset.EDITORIAL_SERIF -> {
-                    val panel = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = Color.argb(185, 12, 12, 16)
+                    if (hasBg) {
+                        val panel = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = if (clip.textBgColorHex == 0xB40C0C10L) Color.argb(185, 12, 12, 16) else clip.textBgColorHex.toInt()
+                        }
+                        canvas.drawRect(boxRect, panel)
                     }
-                    val hairline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = Color.rgb(230, 196, 130)
+                    if (hasHighlight) {
+                        val hairline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = if (clip.textHighlightColorHex == 0xFFFF9100L) Color.rgb(230, 196, 130) else clip.textHighlightColorHex.toInt()
+                        }
+                        canvas.drawRect(boxRect.left, boxRect.top, boxRect.right, boxRect.top + 2f * refScale, hairline)
+                        canvas.drawRect(boxRect.left, boxRect.bottom - 2f * refScale, boxRect.right, boxRect.bottom, hairline)
                     }
-                    canvas.drawRect(boxRect, panel)
-                    canvas.drawRect(boxRect.left, boxRect.top, boxRect.right, boxRect.top + 2f * refScale, hairline)
-                    canvas.drawRect(boxRect.left, boxRect.bottom - 2f * refScale, boxRect.right, boxRect.bottom, hairline)
-                    val editorialText = Paint(textPaint).apply { color = Color.rgb(250, 245, 236) }
-                    canvas.drawText(line, lineStartX, baselineY, editorialText)
+                    if (hasTextFill) {
+                        val editorialText = Paint(textPaint).apply {
+                            color = if (clip.textColorHex == 0xFFFFFFFFL) Color.rgb(250, 245, 236) else clip.textColorHex.toInt()
+                        }
+                        canvas.drawText(line, lineStartX, baselineY, editorialText)
+                    }
                 }
             }
 
@@ -811,7 +881,7 @@ object SrtParserAndFontEngine {
         fm: Paint.FontMetrics,
         textPaint: Paint,
         strokePaint: Paint?,
-        boxPaint: Paint,
+        boxPaint: Paint?,
         activeWordIndex: Int,
         startWordIndex: Int,
         refScale: Float,
@@ -823,11 +893,12 @@ object SrtParserAndFontEngine {
         var cursorX = startX
         var wIdx = startWordIndex
         val origColor = textPaint.color
+        val hasFill = Color.alpha(origColor) > 0
         tokens.forEach { token ->
             if (token.isNotBlank()) {
                 val tw = textPaint.measureText(token)
                 val isActive = wIdx == activeWordIndex
-                if (isActive) {
+                if (isActive && boxPaint != null) {
                     val wr = RectF(
                         cursorX - 6f * refScale,
                         baselineY + fm.ascent - 2.5f * refScale,
@@ -840,7 +911,9 @@ object SrtParserAndFontEngine {
                     textPaint.color = origColor
                     strokePaint?.let { canvas.drawText(token, cursorX, baselineY, it) }
                 }
-                canvas.drawText(token, cursorX, baselineY, textPaint)
+                if (hasFill || (isActive && boxPaint != null)) {
+                    canvas.drawText(token, cursorX, baselineY, textPaint)
+                }
                 cursorX += tw + spaceW
                 wIdx++
             } else {
@@ -857,7 +930,7 @@ object SrtParserAndFontEngine {
         baselineY: Float,
         fm: Paint.FontMetrics,
         textPaint: Paint,
-        strokePaint: Paint,
+        strokePaint: Paint?,
         activeWordIndex: Int,
         startWordIndex: Int,
         refScale: Float,
@@ -880,13 +953,13 @@ object SrtParserAndFontEngine {
                     canvas.translate(0f, -4f * refScale)
                     canvas.scale(scaleActive, scaleActive, pivotX, pivotY)
                     textPaint.color = activeColor
-                    canvas.drawText(token, cursorX, baselineY, strokePaint)
-                    canvas.drawText(token, cursorX, baselineY, textPaint)
+                    strokePaint?.let { canvas.drawText(token, cursorX, baselineY, it) }
+                    if (Color.alpha(textPaint.color) > 0) canvas.drawText(token, cursorX, baselineY, textPaint)
                     canvas.restore()
                 } else {
                     textPaint.color = origColor
-                    canvas.drawText(token, cursorX, baselineY, strokePaint)
-                    canvas.drawText(token, cursorX, baselineY, textPaint)
+                    strokePaint?.let { canvas.drawText(token, cursorX, baselineY, it) }
+                    if (Color.alpha(textPaint.color) > 0) canvas.drawText(token, cursorX, baselineY, textPaint)
                 }
                 cursorX += tw + spaceW
                 wIdx++
@@ -904,7 +977,7 @@ object SrtParserAndFontEngine {
         baselineY: Float,
         fm: Paint.FontMetrics,
         textPaint: Paint,
-        highlightPaint: Paint,
+        highlightPaint: Paint?,
         highlightTextColor: Int,
         activeWordIndex: Int,
         startWordIndex: Int,
@@ -921,7 +994,7 @@ object SrtParserAndFontEngine {
                 val tw = textPaint.measureText(token)
                 val isActive = wIdx == activeWordIndex
                 if (isActive) {
-                    if (pillPerWord) {
+                    if (pillPerWord && highlightPaint != null) {
                         val wr = RectF(
                             cursorX - 5f * refScale,
                             baselineY + fm.ascent - 2f * refScale,
@@ -936,7 +1009,9 @@ object SrtParserAndFontEngine {
                 } else {
                     textPaint.color = origColor
                 }
-                canvas.drawText(token, cursorX, baselineY, textPaint)
+                if (Color.alpha(textPaint.color) > 0) {
+                    canvas.drawText(token, cursorX, baselineY, textPaint)
+                }
                 cursorX += tw + spaceW
                 wIdx++
             } else {

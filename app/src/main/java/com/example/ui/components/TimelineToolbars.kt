@@ -469,6 +469,7 @@ fun ContextualBottomToolbar(
     onDeleteClick: () -> Unit,
     onTranscribeClipClick: (String) -> Unit = {},
     onOpenAiToolsClick: (String) -> Unit = {},
+    onOpenTtsClick: () -> Unit = {},
     onAudioSyncClick: () -> Unit = {},
     onDeselectClick: () -> Unit
 ) {
@@ -531,6 +532,12 @@ fun ContextualBottomToolbar(
                 label = "Caption",
                 onClick = onAddCaptionClick,
                 testTag = "toolbar_default_caption"
+            )
+            ToolbarPill(
+                icon = Icons.Rounded.AutoAwesome,
+                label = "Voice TTS",
+                onClick = onOpenTtsClick,
+                testTag = "toolbar_default_tts"
             )
             ToolbarPill(
                 icon = Icons.Rounded.SelectAll,
@@ -649,6 +656,13 @@ fun ContextualBottomToolbar(
                         testTag = "toolbar_audio_fx"
                     )
                     ToolbarPill(
+                        icon = Icons.Rounded.Tune,
+                        label = "Interp",
+                        highlighted = activeInspectorTab == ActiveInspectorTab.INTERPOLATION,
+                        onClick = { onOpenInspectorTab(ActiveInspectorTab.INTERPOLATION) },
+                        testTag = "toolbar_audio_interp"
+                    )
+                    ToolbarPill(
                         icon = Icons.AutoMirrored.Rounded.CompareArrows,
                         label = if (primary.transitionIn != null || primary.transitionOut != null) {
                             "Tr: ${(primary.transitionIn ?: primary.transitionOut)?.audioType?.displayName ?: "Fade"}"
@@ -721,6 +735,13 @@ fun ContextualBottomToolbar(
                         testTag = "toolbar_text_keyframe"
                     )
                     ToolbarPill(
+                        icon = Icons.Rounded.Tune,
+                        label = "Interp",
+                        highlighted = activeInspectorTab == ActiveInspectorTab.INTERPOLATION,
+                        onClick = { onOpenInspectorTab(ActiveInspectorTab.INTERPOLATION) },
+                        testTag = "toolbar_text_interp"
+                    )
+                    ToolbarPill(
                         icon = Icons.Rounded.Palette,
                         label = "Color",
                         onClick = onOpenColorClick,
@@ -774,6 +795,13 @@ fun ContextualBottomToolbar(
                         highlighted = activeInspectorTab == ActiveInspectorTab.KEYFRAMES,
                         onClick = { onOpenInspectorTab(ActiveInspectorTab.KEYFRAMES) },
                         testTag = "toolbar_clip_keyframe"
+                    )
+                    ToolbarPill(
+                        icon = Icons.Rounded.Tune,
+                        label = "Interp",
+                        highlighted = activeInspectorTab == ActiveInspectorTab.INTERPOLATION,
+                        onClick = { onOpenInspectorTab(ActiveInspectorTab.INTERPOLATION) },
+                        testTag = "toolbar_clip_interp"
                     )
                     ToolbarPill(
                         icon = Icons.Rounded.Palette,
