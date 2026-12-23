@@ -353,6 +353,12 @@ object DspAudioEngine {
         private var gateEnv = 1f
         private var deEssEnv = 0f
         private var deNoiseEnv = 0f
+        private var deEchoFastEnv = 0f
+        private var deEchoSlowEnv = 0f
+        private var deEchoGain = 1f
+        private val deEchoRefL = FractionalDelayLine((sampleRate * 0.28f).toInt())
+        private val deEchoRefR = FractionalDelayLine((sampleRate * 0.28f).toInt())
+        private val deEchoHpf = StereoBiquad()
         private var transFastEnv = 0f
         private var transSlowEnv = 0f
         private var chorusPhase = 0.0
@@ -369,6 +375,8 @@ object DspAudioEngine {
             voiceHpf.reset(); voicePeak.reset(); voiceLpf.reset()
             deEssSidechain.reset(); deEssHighShelf.reset()
             deNoiseHpf.reset(); deNoiseLpf.reset()
+            deEchoHpf.reset(); deEchoRefL.reset(); deEchoRefR.reset()
+            deEchoFastEnv = 0f; deEchoSlowEnv = 0f; deEchoGain = 1f
             echoDelayL.reset(); echoDelayR.reset(); echoToneL.reset(); echoToneR.reset()
             chorusDelayL.reset(); chorusDelayR.reset()
             flangerDelayL.reset(); flangerDelayR.reset()
@@ -593,6 +601,38 @@ object DspAudioEngine {
                     l = l * (1f - mix * 0.3f) + dl * mix
                     r = r * (1f - mix * 0.3f) + dr * mix
                 }
+                EffectType.DE_ECHO -> {
+                    // Dual-envelope transient/tail ratio suppressor + early-reflection canceller
+                    val reduction = p1.coerceIn(0f, 1f)
+                    val tailSec = 0.045f + p2 * 0.19f
+                    val damping = p3.coerceIn(0f, 1f)
+                    deEchoHpf.configure(BiquadMode.HIGH_PASS, sr, 90f + damping * 110f, 0.707f)
+                    val cl = deEchoHpf.processLeft(l)
+                    val cr = deEchoHpf.processRight(r)
+                    val peak = max(abs(cl), abs(cr))
+                    val fastAtk = exp(-1.0 / (sr * 0.004)).toFloat()
+                    val fastRel = exp(-1.0 / (sr * 0.045)).toFloat()
+                    val slowRel = exp(-1.0 / (sr * (0.12 + tailSec * 1.6f))).toFloat()
+                    deEchoFastEnv = if (peak > deEchoFastEnv) fastAtk * deEchoFastEnv + (1f - fastAtk) * peak else fastRel * deEchoFastEnv + (1f - fastRel) * peak
+                    deEchoSlowEnv = if (peak > deEchoSlowEnv) 0.992f * deEchoSlowEnv + 0.008f * peak else slowRel * deEchoSlowEnv + (1f - slowRel) * peak
+
+                    // Subtract correlated early reflection estimate from delayed buffer
+                    val tapA = (tailSec * 0.38f * sr).coerceIn(48f, sr * 0.25f)
+                    val tapB = (tailSec * 0.72f * sr).coerceIn(96f, sr * 0.26f)
+                    val refL = (deEchoRefL.readInterpolated(tapA) * 0.58f + deEchoRefL.readInterpolated(tapB) * 0.42f)
+                    val refR = (deEchoRefR.readInterpolated(tapA) * 0.58f + deEchoRefR.readInterpolated(tapB) * 0.42f)
+                    deEchoRefL.write(cl)
+                    deEchoRefR.write(cr)
+
+                    val directRatio = (deEchoFastEnv / (deEchoSlowEnv + 0.0008f)).coerceIn(0f, 1.5f)
+                    val isTail = (1f - ((directRatio - 0.55f) / 0.55f).coerceIn(0f, 1f))
+                    val targetGain = (1f - reduction * 0.82f * isTail).coerceIn(0.14f, 1f)
+                    deEchoGain = 0.993f * deEchoGain + 0.007f * targetGain
+
+                    val cancelAmt = (reduction * (0.18f + damping * 0.22f)).coerceIn(0f, 0.4f)
+                    l = ((cl - refL * cancelAmt) * deEchoGain).coerceIn(-1.5f, 1.5f)
+                    r = ((cr - refR * cancelAmt) * deEchoGain).coerceIn(-1.5f, 1.5f)
+                }
                 EffectType.CHORUS -> {
                     val rateHz = 0.25 + p2 * 3.5
                     chorusPhase = (chorusPhase + rateHz * twoPiOverSr) % (2.0 * PI)
@@ -787,6 +827,11 @@ object DspAudioEngine {
                 Triple("Slapback", Triple(0.28f, 0.14f, 0.42f), "Short retro vocal echo"),
                 Triple("1/4 Rhythm", Triple(0.48f, 0.45f, 0.50f), "Balanced stereo bounce"),
                 Triple("Dub Trail", Triple(0.74f, 0.72f, 0.62f), "Long warm repeats")
+            )
+            EffectType.DE_ECHO -> listOf(
+                Triple("Room Clean", Triple(0.42f, 0.35f, 0.45f), "Light indoor echo reduction"),
+                Triple("Tight Vocal", Triple(0.66f, 0.48f, 0.62f), "Balanced voice dry-up"),
+                Triple("Heavy Cut", Triple(0.88f, 0.68f, 0.75f), "Suppresses long hall tails")
             )
             EffectType.SATURATION -> listOf(
                 Triple("Tape Warmth", Triple(0.32f, 0.62f, 0.55f), "Subtle analog glue"),

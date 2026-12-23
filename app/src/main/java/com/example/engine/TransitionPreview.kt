@@ -104,7 +104,7 @@ object TransitionPreview {
             // Wipes
             GLTransitionType.DIRECTIONAL_WIPE, GLTransitionType.ARROW_WIPE, GLTransitionType.BAND_WIPE,
             GLTransitionType.BILLOW_WIPE, GLTransitionType.BRUSH_WIPE, GLTransitionType.WINDOW_SLICE,
-            GLTransitionType.WINDOW_BLINDS -> { to.right = ease(p); from.alpha = 1f }
+            GLTransitionType.CUT_THROUGH, GLTransitionType.WINDOW_BLINDS -> { to.right = ease(p); from.alpha = 1f }
             GLTransitionType.CLOCK_WIPE, GLTransitionType.RADIAL -> {
                 to.circle = ease(p) * 1.5f; from.alpha = 1f
             }

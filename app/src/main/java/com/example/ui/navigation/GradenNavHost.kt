@@ -362,6 +362,9 @@ fun GradenNavHost(
                 onRemoveEffect = { effId ->
                     uiState.selectedClip?.let { viewModel.removeEffect(it.id, effId) }
                 },
+                onApplyVisualEffectPreset = { preset ->
+                    uiState.selectedClip?.let { viewModel.applyVisualEffectPreset(it.id, preset) }
+                },
                 onUpdateEffectIntensity = { effId, intensity ->
                     uiState.selectedClip?.let { viewModel.updateEffectIntensity(it.id, effId, intensity) }
                 },
@@ -442,7 +445,8 @@ fun GradenNavHost(
                 onDeleteMediaSelection = viewModel::requestDeleteMediaSelection,
                 onDismissPendingMediaDelete = viewModel::dismissPendingMediaDelete,
                 onConfirmPendingMediaDelete = viewModel::confirmDeletePendingMedia,
-                onCreateMediaFolder = viewModel::createMediaFolder,
+                onCreateMediaFolder = { name -> viewModel.createMediaFolder(name, null) },
+                onCreateMediaSubfolder = viewModel::createMediaFolder,
                 onDeleteMediaFolder = viewModel::deleteMediaFolder,
                 onMoveMediaAssetsToFolder = viewModel::moveMediaAssetsToFolder,
                 onUploadCustomFontClick = {
@@ -579,9 +583,7 @@ fun GradenNavHost(
                 onOpenVoiceIsolate = viewModel::openVoiceIsolateDialog,
                 onDismissVoiceIsolate = viewModel::dismissVoiceIsolateDialog,
                 onApplyVoiceIsolate = viewModel::applyVoiceIsolationAndDenoise,
-                onOpenSmartBroll = viewModel::openSmartBrollDialog,
-                onDismissSmartBroll = viewModel::dismissSmartBrollDialog,
-                onInsertBrollAsset = viewModel::insertBrollAsset,
+                onDownloadOnnxBundle = viewModel::downloadOnnxBundle,
                 onSelectInterpTarget = viewModel::selectInterpolationTarget,
                 onSetEffectKeyframeEase = viewModel::setEffectKeyframeEaseAtPlayhead,
                 onUpdateOutlineColor = { hex ->

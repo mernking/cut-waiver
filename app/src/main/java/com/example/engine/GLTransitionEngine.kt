@@ -197,6 +197,24 @@ object GLTransitionEngine {
                     }
                 }
             }
+            GLTransitionType.CUT_THROUGH -> {
+                val slices = 8
+                val sliceH = h / slices.toFloat()
+                for (i in 0 until slices) {
+                    val top = i * sliceH
+                    val dir = if (i % 2 == 0) 1f else -1f
+                    val stagger = kotlin.math.abs(i - slices * 0.5f) * 0.04f
+                    val raw = ((p - stagger) / (1f - slices * 0.02f)).coerceIn(0f, 1f)
+                    val ease = raw * raw * (3f - 2f * raw)
+                    val offsetFrom = ease * w * dir
+                    val offsetTo = (ease - 1f) * w * dir
+                    canvas.withSave {
+                        clipRect(0f, top, w.toFloat(), top + sliceH + 1f)
+                        drawBitmap(baseFrom, offsetFrom, 0f, paint)
+                        drawBitmap(toBmp, offsetTo, 0f, paint)
+                    }
+                }
+            }
             GLTransitionType.SWIRL -> {
                 val rot = sin(p * PI.toFloat()) * 180f
                 val scale = 1f - 0.15f * sin(p * PI.toFloat())

@@ -28,7 +28,7 @@ class EglCore {
         val version = IntArray(2)
         require(EGL14.eglInitialize(display, version, 0, version, 1)) { "eglInitialize failed" }
 
-        val attribs = intArrayOf(
+        val attribsWithRecordable = intArrayOf(
             EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
             EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT,
             EGL14.EGL_RED_SIZE, 8,
@@ -39,10 +39,23 @@ class EglCore {
             EGL_RECORDABLE_ANDROID, 1,
             EGL14.EGL_NONE
         )
+        val attribsFallback = intArrayOf(
+            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT,
+            EGL14.EGL_RED_SIZE, 8,
+            EGL14.EGL_GREEN_SIZE, 8,
+            EGL14.EGL_BLUE_SIZE, 8,
+            EGL14.EGL_ALPHA_SIZE, 8,
+            EGL14.EGL_NONE
+        )
         val configs = arrayOfNulls<EGLConfig>(1)
         val count = IntArray(1)
-        require(EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, count, 0) && count[0] > 0) {
-            "No EGL config for ES2 + recordable"
+        val chosen = (EGL14.eglChooseConfig(display, attribsWithRecordable, 0, configs, 0, 1, count, 0) &&
+            count[0] > 0 && configs[0] != null) ||
+            (EGL14.eglChooseConfig(display, attribsFallback, 0, configs, 0, 1, count, 0) &&
+                count[0] > 0 && configs[0] != null)
+        require(chosen) {
+            "No EGL config for ES2"
         }
         config = configs[0]!!
 
@@ -126,7 +139,7 @@ class EglCore {
             if (context != EGL14.EGL_NO_CONTEXT) {
                 EGL14.eglDestroyContext(display, context)
             }
-            EGL14.eglTerminate(display)
+            // Do not call eglTerminate() on the process-shared EGL_DEFAULT_DISPLAY.
         }
         EGL14.eglReleaseThread()
     }

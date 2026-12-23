@@ -1,6 +1,6 @@
 package com.example.ui.components
 
-import android.graphics.BitmapFactory
+import com.example.engine.ThumbnailBitmapCache
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -60,6 +60,7 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Title
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -223,8 +224,10 @@ fun MultiTrackTimeline(
     val verticalScroll = rememberScrollState()
 
     val headerWidth = 54.dp
-    val laneHeight = if (compactMode) 40.dp else 52.dp
+    var customLaneHeightDp by remember { mutableFloatStateOf(if (compactMode) 40f else 52f) }
+    val laneHeight = customLaneHeightDp.dp
     val laneHeightPx = with(density) { laneHeight.toPx() }
+    val liveLaneHeightDp by rememberUpdatedState(customLaneHeightDp)
     val timelineTotalMs = (totalDurationMs + 6000L).coerceAtLeast(15_000L)
 
     var laneViewportWidthPx by remember { mutableIntStateOf(600) }
@@ -319,6 +322,8 @@ fun MultiTrackTimeline(
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                         var prevDist = 0f
+                        var prevDx = 0f
+                        var prevDy = 0f
                         while (true) {
                             val event = awaitPointerEvent(pass = PointerEventPass.Initial)
                             val pressed = event.changes.filter { it.pressed }
@@ -326,16 +331,34 @@ fun MultiTrackTimeline(
                             if (pressed.size >= 2) {
                                 val p0 = pressed[0].position
                                 val p1 = pressed[1].position
+                                val dx = abs(p1.x - p0.x)
+                                val dy = abs(p1.y - p0.y)
                                 val dist = (p0 - p1).getDistance().coerceAtLeast(8f)
-                                if (prevDist > 0f && abs(dist - prevDist) > 1.5f) {
-                                    val factor = (dist / prevDist).coerceIn(0.84f, 1.18f)
-                                    val nextZoom = (liveZoomPxPerSec * factor).coerceIn(12f, 360f)
-                                    onZoomChange(nextZoom)
+                                if (prevDist > 0f) {
+                                    val dXChange = abs(dx - prevDx)
+                                    val dYChange = abs(dy - prevDy)
+                                    if (prevDy > 14f && dYChange > 2.0f && dYChange >= dXChange * 0.85f) {
+                                        val vFactor = (dy / prevDy).coerceIn(0.86f, 1.16f)
+                                        customLaneHeightDp = (liveLaneHeightDp * vFactor).coerceIn(36f, 112f)
+                                    }
+                                    if (prevDx > 14f && dXChange > 2.0f && dXChange >= dYChange * 0.65f) {
+                                        val hFactor = (dist / prevDist).coerceIn(0.84f, 1.18f)
+                                        val nextZoom = (liveZoomPxPerSec * hFactor).coerceIn(12f, 360f)
+                                        onZoomChange(nextZoom)
+                                    } else if (prevDx <= 14f && prevDy <= 14f && abs(dist - prevDist) > 1.5f) {
+                                        val factor = (dist / prevDist).coerceIn(0.84f, 1.18f)
+                                        val nextZoom = (liveZoomPxPerSec * factor).coerceIn(12f, 360f)
+                                        onZoomChange(nextZoom)
+                                    }
                                 }
                                 prevDist = dist
+                                prevDx = dx
+                                prevDy = dy
                                 event.changes.forEach { it.consume() }
                             } else {
                                 prevDist = 0f
+                                prevDx = 0f
+                                prevDy = 0f
                             }
                         }
                     }
@@ -791,39 +814,34 @@ private fun TrackHeaderCell(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically
+            val hasAlertState = track.isLocked || (!track.isAudio && !track.isVisible) || (track.isAudio && track.isMuted)
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (hasAlertState) colors.accent.copy(alpha = 0.14f) else colors.card)
+                    .clickable { showMenu = true }
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                    .testTag("track_options_switch_${track.id}"),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = if (track.isLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
-                    contentDescription = "Lock track ${track.label}",
-                    tint = if (track.isLocked) colors.accent else colors.textMuted,
-                    modifier = Modifier
-                        .size(15.dp)
-                        .clickable(onClick = onToggleLock)
-                        .testTag("track_lock_${track.id}")
-                )
-                if (track.isAudio) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
                     Icon(
-                        imageVector = if (track.isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                        contentDescription = "Mute audio track ${track.label}",
-                        tint = if (track.isMuted) colors.error else colors.textMuted,
-                        modifier = Modifier
-                            .size(15.dp)
-                            .clickable(onClick = onToggleMute)
-                            .testTag("track_mute_${track.id}")
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = "Track options for ${track.label}",
+                        tint = if (hasAlertState) colors.accent else colors.textMuted,
+                        modifier = Modifier.size(13.dp)
                     )
-                } else {
-                    Icon(
-                        imageVector = if (track.isVisible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                        contentDescription = "Toggle visibility ${track.label}",
-                        tint = if (track.isVisible) colors.textMuted else colors.error,
-                        modifier = Modifier
-                            .size(15.dp)
-                            .clickable(onClick = onToggleVisible)
-                            .testTag("track_visible_${track.id}")
-                    )
+                    if (hasAlertState) {
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(if (track.isLocked) colors.accent else colors.error)
+                        )
+                    }
                 }
             }
         }
@@ -833,6 +851,70 @@ private fun TrackHeaderCell(
             onDismissRequest = { showMenu = false },
             containerColor = colors.panel
         ) {
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        if (track.isLocked) "Unlock Track" else "Lock Track",
+                        color = if (track.isLocked) colors.accent else colors.textPrimary
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (track.isLocked) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = if (track.isLocked) colors.accent else colors.textSecondary
+                    )
+                },
+                onClick = {
+                    showMenu = false
+                    onToggleLock()
+                },
+                modifier = Modifier.testTag("track_lock_${track.id}")
+            )
+            if (track.isAudio) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            if (track.isMuted) "Unmute Track" else "Mute Track",
+                            color = if (track.isMuted) colors.error else colors.textPrimary
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (track.isMuted) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                            contentDescription = null,
+                            tint = if (track.isMuted) colors.error else colors.textSecondary
+                        )
+                    },
+                    onClick = {
+                        showMenu = false
+                        onToggleMute()
+                    },
+                    modifier = Modifier.testTag("track_mute_${track.id}")
+                )
+            } else {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            if (track.isVisible) "Hide Track" else "Show Track",
+                            color = if (!track.isVisible) colors.error else colors.textPrimary
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (track.isVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = null,
+                            tint = if (!track.isVisible) colors.error else colors.textSecondary
+                        )
+                    },
+                    onClick = {
+                        showMenu = false
+                        onToggleVisible()
+                    },
+                    modifier = Modifier.testTag("track_visible_${track.id}")
+                )
+            }
+            HorizontalDivider(color = colors.borderSubtle)
             DropdownMenuItem(
                 text = { Text("Rename Track", color = colors.textPrimary) },
                 leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, tint = colors.accent) },
@@ -1131,6 +1213,9 @@ private fun TimelineClipBlock(
             }
             .testTag("timeline_clip_${clip.id}")
     ) {
+        val hasVideoWaveform = remember(clip.type, clip.waveformPeaks) {
+            clip.type == MediaType.VIDEO && clip.waveformPeaks.any { it > 0.001f }
+        }
         if (clip.thumbnailPaths.isNotEmpty()) {
             Box(modifier = Modifier.fillMaxSize()) {
                 Row(
@@ -1139,7 +1224,7 @@ private fun TimelineClipBlock(
                         .clipToBounds()
                 ) {
                     clip.thumbnailPaths.forEach { path ->
-                        val bmp = remember(path) { BitmapFactory.decodeFile(path) }
+                        val bmp = remember(path) { ThumbnailBitmapCache.getOrDecode(path, 256) }
                         if (bmp != null) {
                             Image(
                                 bitmap = bmp.asImageBitmap(),
@@ -1153,7 +1238,7 @@ private fun TimelineClipBlock(
                         }
                     }
                 }
-                if (clip.type == MediaType.VIDEO && clip.waveformPeaks.any { it > 0.001f }) {
+                if (hasVideoWaveform) {
                     val waveWidthPx = barLayout.widthPx
                     val barStepPx = with(density) { 2.8.dp.toPx() }.coerceAtLeast(2.8f)
                     val barCount = (waveWidthPx / barStepPx).toInt().coerceIn(8, 4096)
@@ -1259,7 +1344,7 @@ private fun TimelineClipBlock(
                     }
                 }
             }
-        } else if (clip.type == MediaType.AUDIO || (clip.type == MediaType.VIDEO && clip.waveformPeaks.any { it > 0.001f })) {
+        } else if (clip.type == MediaType.AUDIO || hasVideoWaveform) {
             val waveWidthPx = barLayout.widthPx
             val barStepPx = with(density) { 2.6.dp.toPx() }.coerceAtLeast(2.6f)
             val barCount = (waveWidthPx / barStepPx).toInt().coerceIn(8, 4096)

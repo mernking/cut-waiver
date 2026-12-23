@@ -54,6 +54,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -64,6 +65,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
@@ -393,6 +395,26 @@ private fun TimelineVideoLane(
                         translationX = transform.offsetX * size.width + lookTx * size.width
                         translationY = transform.offsetY * size.height + lookTy * size.height
                         rotationZ = transform.rotationDeg + lookRot
+                        if (visible && transform.cropCornerRadius > 0.001f) {
+                            val rFrac = transform.cropCornerRadius.coerceIn(0f, 0.5f)
+                            shape = GenericShape { layerSize, _ ->
+                                val dispW = layerSize.width * fitX
+                                val dispH = layerSize.height * fitY
+                                val baseR = minOf(dispW, dispH) * rFrac
+                                val rx = if (fitX > 0.001f) baseR / fitX else 0f
+                                val ry = if (fitY > 0.001f) baseR / fitY else 0f
+                                val rr = android.graphics.Path()
+                                rr.addRoundRect(
+                                    0f, 0f, layerSize.width, layerSize.height,
+                                    rx, ry,
+                                    android.graphics.Path.Direction.CW
+                                )
+                                addPath(Path().apply { asAndroidPath().set(rr) })
+                            }
+                            this.clip = true
+                        } else {
+                            this.clip = false
+                        }
                     }
             )
         }
@@ -426,8 +448,27 @@ private fun cropBitmapNormalized(bmp: Bitmap, tr: ClipTransform): Bitmap {
     val bottom = (bmp.height * (1f - c.cropBottom)).toInt().coerceIn(top + 1, bmp.height.coerceAtLeast(1))
     val w = (right - left).coerceAtLeast(1)
     val h = (bottom - top).coerceAtLeast(1)
-    if (left == 0 && top == 0 && w == bmp.width && h == bmp.height) return bmp
-    return runCatching { Bitmap.createBitmap(bmp, left, top, w, h) }.getOrDefault(bmp)
+    val cropped = if (left == 0 && top == 0 && w == bmp.width && h == bmp.height) {
+        bmp
+    } else {
+        runCatching { Bitmap.createBitmap(bmp, left, top, w, h) }.getOrDefault(bmp)
+    }
+    if (c.cropCornerRadius <= 0.001f) return cropped
+    return runCatching {
+        val out = Bitmap.createBitmap(cropped.width, cropped.height, Bitmap.Config.ARGB_8888)
+        val cv = android.graphics.Canvas(out)
+        val r = minOf(cropped.width, cropped.height) * c.cropCornerRadius.coerceIn(0f, 0.5f)
+        val path = android.graphics.Path().apply {
+            addRoundRect(
+                0f, 0f, cropped.width.toFloat(), cropped.height.toFloat(),
+                r, r, android.graphics.Path.Direction.CW
+            )
+        }
+        cv.clipPath(path)
+        cv.drawBitmap(cropped, 0f, 0f, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG))
+        if (cropped !== bmp) cropped.recycle()
+        out
+    }.getOrDefault(cropped)
 }
 
 private fun decodeStillBitmap(context: android.content.Context, uriString: String, reqW: Int, reqH: Int): Bitmap? {
@@ -501,6 +542,7 @@ fun PreviewViewport(
     val colors = LocalGradenColors.current
     val density = LocalDensity.current
     var canvasSize by remember { mutableStateOf(IntSize(1, 1)) }
+    var outerOriginInRoot by remember { mutableStateOf(Offset.Zero) }
     var innerOrigin by remember { mutableStateOf(Offset.Zero) }
     val projectAspect = (projectWidth.coerceAtLeast(1).toFloat() / projectHeight.coerceAtLeast(1).toFloat())
         .coerceIn(0.25f, 4.0f)
@@ -549,6 +591,9 @@ fun PreviewViewport(
             .fillMaxWidth()
             .background(Color.Black)
             .clipToBounds()
+            .onGloballyPositioned { coords ->
+                outerOriginInRoot = coords.positionInRoot()
+            }
             .pointerInput(Unit) {
                 val touchSlop = viewConfiguration.touchSlop
                 awaitEachGesture {
@@ -879,7 +924,7 @@ fun PreviewViewport(
                         .border(1.dp, Color(0xFF71717A))
                         .onSizeChanged { canvasSize = it }
                         .onGloballyPositioned { coords ->
-                            innerOrigin = coords.boundsInParent().topLeft
+                            innerOrigin = coords.positionInRoot() - outerOriginInRoot
                         }
                         .testTag("preview_aspect_frame")
                 ) {
@@ -957,7 +1002,7 @@ fun PreviewViewport(
                                 }
                                 if (stillBmp != null) {
                                     val tr = TransformMath.evaluateAt(clip, playheadMs).clampedCrop()
-                                    val croppedStill = remember(stillBmp, tr.cropLeft, tr.cropTop, tr.cropRight, tr.cropBottom) {
+                                    val croppedStill = remember(stillBmp, tr.cropLeft, tr.cropTop, tr.cropRight, tr.cropBottom, tr.cropCornerRadius) {
                                         cropBitmapNormalized(stillBmp, tr)
                                     }
                                     Box(

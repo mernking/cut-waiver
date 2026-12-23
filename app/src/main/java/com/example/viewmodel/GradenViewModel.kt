@@ -208,7 +208,6 @@ data class EditorUiState(
     val showBatchCaptionEditor: Boolean = false,
     val autoReframeClipId: String? = null,
     val voiceIsolateClipId: String? = null,
-    val smartBrollClipId: String? = null,
     val showTtsDialog: Boolean = false,
     val ttsVoices: List<TtsVoiceInfo> = emptyList(),
     val isLoadingTtsVoices: Boolean = false,
@@ -1790,56 +1789,6 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun openSmartBrollDialog(clipId: String) {
-        _uiState.update {
-            it.copy(aiToolsTargetClipId = null, smartBrollClipId = clipId)
-        }
-    }
-
-    fun dismissSmartBrollDialog() {
-        _uiState.update { it.copy(smartBrollClipId = null) }
-    }
-
-    fun insertBrollAsset(asset: MediaAsset, atMs: Long) {
-        var placedId: String? = null
-        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
-            val targetDur = if (asset.type == MediaType.IMAGE) {
-                _uiState.value.appSettings.defaultImageDurationMs.coerceIn(1000L, 12_000L)
-            } else {
-                asset.durationMs.coerceIn(1200L, 10_000L)
-            }
-            val candidate = TimelineClip(
-                assetId = asset.id,
-                name = asset.name,
-                uriString = asset.uriString,
-                proxyUriString = asset.proxyVideoPath,
-                type = asset.type,
-                trackId = "V2",
-                startTimeMs = atMs.coerceAtLeast(0L),
-                durationMs = targetDur,
-                sourceDurationMs = asset.durationMs.coerceAtLeast(targetDur),
-                sourceWidth = asset.width.coerceAtLeast(1),
-                sourceHeight = asset.height.coerceAtLeast(1),
-                muted = true
-            )
-            val (nextTracks, nextClips, placed) = TimelineEngine.placeAtTimeWithAutoTrack(
-                tracks = proj.tracks,
-                clips = proj.clips,
-                candidate = candidate
-            )
-            placedId = placed.id
-            proj.copy(tracks = nextTracks, clips = nextClips)
-        }
-        _uiState.update {
-            it.copy(
-                smartBrollClipId = null,
-                selectedClipIds = setOfNotNull(placedId),
-                statusToast = "Inserted B-roll cutaway: ${asset.name}"
-            )
-        }
-        refreshMissingThumbnails()
-    }
-
     fun openTtsDialog() {
         _uiState.update {
             it.copy(
@@ -2325,9 +2274,12 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         if (pending.folderId != null && pending.folderIds.isEmpty()) {
             // Deleting a single folder via chip 'X' clears its membership; media stays usable in Root.
             commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+                val deletedParent = proj.mediaFolders.firstOrNull { it.id == pending.folderId }?.parentFolderId
                 proj.copy(
-                    mediaFolders = proj.mediaFolders.filterNot { it.id == pending.folderId },
-                    assets = proj.assets.map { a -> if (a.folderId == pending.folderId) a.copy(folderId = null) else a }
+                    mediaFolders = proj.mediaFolders
+                        .filterNot { it.id == pending.folderId }
+                        .map { f -> if (f.parentFolderId == pending.folderId) f.copy(parentFolderId = deletedParent) else f },
+                    assets = proj.assets.map { a -> if (a.folderId == pending.folderId) a.copy(folderId = deletedParent) else a }
                 )
             }
             _uiState.update { it.copy(statusToast = "Folder removed (files kept in Root)") }
@@ -2356,9 +2308,13 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         commitProjectMutation(recordUndo = recordUndoForAssets, pruneEmpty = false) { proj ->
             proj.copy(
                 mediaFolders = if (pending.folderIds.isNotEmpty()) {
-                    proj.mediaFolders.filterNot { it.id in pending.folderIds }
+                    proj.mediaFolders
+                        .filterNot { it.id in pending.folderIds }
+                        .map { f -> if (f.parentFolderId in pending.folderIds) f.copy(parentFolderId = null) else f }
                 } else proj.mediaFolders,
-                assets = proj.assets.filterNot { it.id in pending.assetIds }
+                assets = proj.assets
+                    .filterNot { it.id in pending.assetIds }
+                    .map { a -> if (a.folderId in pending.folderIds) a.copy(folderId = null) else a }
             )
         }
 
@@ -2466,10 +2422,10 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun createMediaFolder(name: String) {
+    fun createMediaFolder(name: String, parentFolderId: String? = null) {
         val clean = name.trim()
         if (clean.isBlank()) return
-        val folder = MediaFolder(name = clean)
+        val folder = MediaFolder(name = clean, parentFolderId = parentFolderId)
         commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
             proj.copy(mediaFolders = proj.mediaFolders + folder)
         }
@@ -3685,6 +3641,24 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /** Applies a curated visual effect preset (replacing conflicting visual effects with same types, keeping audio effects untouched). */
+    fun applyVisualEffectPreset(clipId: String, preset: com.example.engine.VisualEffectPreset) {
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.map { c ->
+                if (c.id != clipId) c
+                else {
+                    val presetEffects = preset.buildEffectsForClip(c.durationMs)
+                    val audioEffects = c.effects.filter { it.type.isAudioEffect }
+                    c.copy(
+                        effects = audioEffects + presetEffects,
+                        colorGrade = preset.optionalGrade ?: c.colorGrade
+                    )
+                }
+            })
+        }
+        _uiState.update { it.copy(statusToast = "Applied preset \"${preset.name}\"") }
+    }
+
     fun toggleEffectEnabled(clipId: String, effectId: String) {
         commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
             proj.copy(clips = proj.clips.map { c ->
@@ -4686,16 +4660,28 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /** Copies all visual caption/text styling from [sourceClipId] to every other caption/text clip on the same track. */
+    /** Copies all caption/text styling, transform, keyframes, effects, grade, masks, and transitions from [sourceClipId] to every other caption/text clip on the same track. */
     fun syncCaptionStyleToTrack(sourceClipId: String) {
         var updatedCount = 0
         commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
             val src = proj.clips.firstOrNull { it.id == sourceClipId } ?: return@commitProjectMutation proj
+            val srcDur = src.durationMs.coerceAtLeast(150L)
             proj.copy(clips = proj.clips.map { c ->
                 if (c.id == src.id || c.trackId != src.trackId || (c.type != MediaType.CAPTION && c.type != MediaType.TEXT)) {
                     c
                 } else {
                     updatedCount++
+                    val dstDur = c.durationMs.coerceAtLeast(150L)
+                    val ratio = dstDur.toDouble() / srcDur.toDouble()
+                    val remappedKeyframes = src.keyframes.map { kf ->
+                        kf.copy(timeOffsetMs = (kf.timeOffsetMs * ratio).toLong().coerceIn(0L, dstDur))
+                    }
+                    val remappedEffects = src.effects.map { fx ->
+                        remapEffectToDuration(fx, src.durationMs, c.durationMs)
+                    }
+                    val remappedMasks = src.masks.map { m ->
+                        remapMaskToDuration(m, src.durationMs, c.durationMs)
+                    }
                     c.copy(
                         textStylePreset = src.textStylePreset,
                         textScale = src.textScale,
@@ -4707,14 +4693,22 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                         textOutlineColorHex = src.textOutlineColorHex,
                         textHighlightColorHex = src.textHighlightColorHex,
                         fontName = src.fontName,
-                        fontFilePath = src.fontFilePath
+                        fontFilePath = src.fontFilePath,
+                        transform = src.transform,
+                        keyframes = remappedKeyframes,
+                        effects = remappedEffects,
+                        colorGrade = src.colorGrade,
+                        chromaKeyColorHex = src.chromaKeyColorHex,
+                        masks = remappedMasks,
+                        transitionIn = src.transitionIn,
+                        transitionOut = src.transitionOut
                     )
                 }
             })
         }
         _uiState.update {
             it.copy(
-                statusToast = if (updatedCount > 0) "Synced style to $updatedCount other caption${if (updatedCount == 1) "" else "s"} on track"
+                statusToast = if (updatedCount > 0) "Synced style, transform & effects to $updatedCount other caption${if (updatedCount == 1) "" else "s"}"
                 else "No other captions on this track to sync"
             )
         }

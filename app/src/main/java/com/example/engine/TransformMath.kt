@@ -53,10 +53,10 @@ object TransformMath {
         if (kfs.isEmpty()) return clip.transform
         val localMs = (timelineMs - clip.startTimeMs).coerceIn(0L, clip.durationMs)
         if (kfs.size == 1 || localMs <= kfs.first().timeOffsetMs) {
-            return kfs.first().toTransform()
+            return kfs.first().toTransform().clampedCrop()
         }
         if (localMs >= kfs.last().timeOffsetMs) {
-            return kfs.last().toTransform()
+            return kfs.last().toTransform().clampedCrop()
         }
         for (i in 0 until kfs.size - 1) {
             val a = kfs[i]
@@ -74,7 +74,8 @@ object TransformMath {
                     cropLeft = lerp(a.cropLeft, b.cropLeft, t).coerceIn(0f, 0.48f),
                     cropTop = lerp(a.cropTop, b.cropTop, t).coerceIn(0f, 0.48f),
                     cropRight = lerp(a.cropRight, b.cropRight, t).coerceIn(0f, 0.48f),
-                    cropBottom = lerp(a.cropBottom, b.cropBottom, t).coerceIn(0f, 0.48f)
+                    cropBottom = lerp(a.cropBottom, b.cropBottom, t).coerceIn(0f, 0.48f),
+                    cropCornerRadius = lerp(a.cropCornerRadius, b.cropCornerRadius, t).coerceIn(0f, 0.5f)
                 ).clampedCrop()
             }
         }
@@ -591,6 +592,7 @@ object TransformMath {
             cropTop = clamped.cropTop,
             cropRight = clamped.cropRight,
             cropBottom = clamped.cropBottom,
+            cropCornerRadius = clamped.cropCornerRadius,
             ease = existing?.ease ?: KeyframeEase.LINEAR,
             curvePoints = existing?.curvePoints,
             bezier = existing?.bezier

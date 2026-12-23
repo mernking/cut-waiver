@@ -1,6 +1,6 @@
 package com.example.ui.components
 
-import android.graphics.BitmapFactory
+import com.example.engine.ThumbnailBitmapCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -36,11 +36,14 @@ import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DragIndicator
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MusicNote
@@ -94,6 +97,12 @@ import kotlinx.coroutines.launch
 private const val FOLDER_ALL = "__ALL__"
 private const val FOLDER_ROOT = "__ROOT__"
 
+private sealed interface MediaTreeRow {
+    data class FolderNode(val folder: MediaFolder, val depth: Int, val isExpanded: Boolean, val itemCount: Int) : MediaTreeRow
+    data class AssetNode(val asset: MediaAsset, val depth: Int) : MediaTreeRow
+    data class SectionHeader(val title: String) : MediaTreeRow
+}
+
 @Composable
 fun MediaBinPanel(
     assets: List<MediaAsset>,
@@ -109,6 +118,7 @@ fun MediaBinPanel(
     onAssetDragEnd: () -> Unit = {},
     onDeleteAssets: (Set<String>) -> Unit = {},
     onCreateFolder: (String) -> Unit = {},
+    onCreateSubfolder: ((name: String, parentFolderId: String?) -> Unit)? = null,
     onDeleteFolder: (String) -> Unit = {},
     onDeleteSelection: ((assetIds: Set<String>, folderIds: Set<String>) -> Unit)? = null,
     onMoveAssetsToFolder: (Set<String>, String?) -> Unit = { _, _ -> },
@@ -118,12 +128,14 @@ fun MediaBinPanel(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalGradenColors.current
-    var isGridView by rememberSaveable { mutableStateOf(true) }
+    var isGridView by rememberSaveable { mutableStateOf(false) }
     var activeFolderKey by rememberSaveable { mutableStateOf(FOLDER_ALL) }
+    var expandedFolderIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var isSelectionMode by rememberSaveable { mutableStateOf(false) }
     var checkedAssetIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var checkedFolderIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var createFolderParentId by remember { mutableStateOf<String?>(null) }
     var newFolderName by remember { mutableStateOf("") }
     var showMoveToFolderDialog by remember { mutableStateOf(false) }
 
@@ -245,6 +257,30 @@ fun MediaBinPanel(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                // + Folder button directly beside Delete/Trash toggle
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(colors.card)
+                        .border(0.6.dp, colors.accent.copy(alpha = 0.55f), RoundedCornerShape(7.dp))
+                        .clickable {
+                            createFolderParentId = activeFolderKey.takeIf { it != FOLDER_ALL && it != FOLDER_ROOT }
+                            newFolderName = ""
+                            showCreateFolderDialog = true
+                        }
+                        .testTag("media_bin_create_folder"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CreateNewFolder,
+                        contentDescription = "New Folder",
+                        tint = colors.accent,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+
                 // Header Delete / Multi-Select Toggle (shows checkboxes on all files and folders)
                 Box(
                     modifier = Modifier
@@ -453,32 +489,6 @@ fun MediaBinPanel(
                         )
                     }
                 }
-            }
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(colors.card)
-                    .border(0.6.dp, colors.accent.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
-                    .clickable {
-                        newFolderName = ""
-                        showCreateFolderDialog = true
-                    }
-                    .padding(horizontal = 7.dp, vertical = 3.dp)
-                    .testTag("media_bin_create_folder"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.CreateNewFolder,
-                    contentDescription = "New Folder",
-                    tint = colors.accent,
-                    modifier = Modifier.size(12.dp)
-                )
-                Text(
-                    text = "+ Folder",
-                    fontSize = 10.sp,
-                    color = colors.accent
-                )
             }
         }
 
@@ -698,49 +708,193 @@ fun MediaBinPanel(
                 }
             }
         } else {
+            val typeFilteredAll = remember(assets, filter) {
+                assets.filter { asset ->
+                    when (filter) {
+                        MediaFilter.ALL -> true
+                        MediaFilter.VIDEO -> asset.type == MediaType.VIDEO || asset.type == MediaType.IMAGE || asset.type == MediaType.SHAPE
+                        MediaFilter.TEXT -> asset.type == MediaType.TEXT || asset.type == MediaType.CAPTION
+                        MediaFilter.AUDIO -> asset.type == MediaType.AUDIO
+                    }
+                }
+            }
+            val treeRows = remember(folders, typeFilteredAll, expandedFolderIds, activeFolderKey) {
+                val out = mutableListOf<MediaTreeRow>()
+                val assetsByFolder = typeFilteredAll.groupBy { it.folderId }
+                val foldersByParent = folders.groupBy { f ->
+                    if (f.parentFolderId != null && folders.any { it.id == f.parentFolderId && it.id != f.id }) f.parentFolderId else null
+                }
+                fun countRecursive(folderId: String, visited: MutableSet<String>): Int {
+                    if (!visited.add(folderId)) return 0
+                    val own = assetsByFolder[folderId]?.size ?: 0
+                    val kids = foldersByParent[folderId].orEmpty().sumOf { countRecursive(it.id, visited) }
+                    return own + kids
+                }
+                fun appendFolder(folder: MediaFolder, depth: Int, visited: MutableSet<String>) {
+                    if (!visited.add(folder.id)) return
+                    val isExp = folder.id in expandedFolderIds
+                    val itemCount = countRecursive(folder.id, mutableSetOf())
+                    out.add(MediaTreeRow.FolderNode(folder, depth, isExp, itemCount))
+                    if (isExp) {
+                        foldersByParent[folder.id].orEmpty().forEach { sub ->
+                            appendFolder(sub, depth + 1, visited)
+                        }
+                        assetsByFolder[folder.id].orEmpty().filter { !it.fromOtherProject }.forEach { a ->
+                            out.add(MediaTreeRow.AssetNode(a, depth + 1))
+                        }
+                        assetsByFolder[folder.id].orEmpty().filter { it.fromOtherProject }.forEach { a ->
+                            out.add(MediaTreeRow.AssetNode(a, depth + 1))
+                        }
+                    }
+                }
+                when (activeFolderKey) {
+                    FOLDER_ALL -> {
+                        foldersByParent[null].orEmpty().forEach { f ->
+                            appendFolder(f, 0, mutableSetOf())
+                        }
+                        assetsByFolder[null].orEmpty().filter { !it.fromOtherProject }.forEach { a ->
+                            out.add(MediaTreeRow.AssetNode(a, 0))
+                        }
+                        val otherRoot = assetsByFolder[null].orEmpty().filter { it.fromOtherProject }
+                        if (otherRoot.isNotEmpty()) {
+                            out.add(MediaTreeRow.SectionHeader("Other projects"))
+                            otherRoot.forEach { a -> out.add(MediaTreeRow.AssetNode(a, 0)) }
+                        }
+                    }
+                    FOLDER_ROOT -> {
+                        assetsByFolder[null].orEmpty().filter { !it.fromOtherProject }.forEach { a ->
+                            out.add(MediaTreeRow.AssetNode(a, 0))
+                        }
+                        val otherRoot = assetsByFolder[null].orEmpty().filter { it.fromOtherProject }
+                        if (otherRoot.isNotEmpty()) {
+                            out.add(MediaTreeRow.SectionHeader("Other projects"))
+                            otherRoot.forEach { a -> out.add(MediaTreeRow.AssetNode(a, 0)) }
+                        }
+                    }
+                    else -> {
+                        foldersByParent[activeFolderKey].orEmpty().forEach { sub ->
+                            appendFolder(sub, 0, mutableSetOf())
+                        }
+                        assetsByFolder[activeFolderKey].orEmpty().filter { !it.fromOtherProject }.forEach { a ->
+                            out.add(MediaTreeRow.AssetNode(a, 0))
+                        }
+                        val otherInFolder = assetsByFolder[activeFolderKey].orEmpty().filter { it.fromOtherProject }
+                        if (otherInFolder.isNotEmpty()) {
+                            out.add(MediaTreeRow.SectionHeader("Other projects"))
+                            otherInFolder.forEach { a -> out.add(MediaTreeRow.AssetNode(a, 0)) }
+                        }
+                    }
+                }
+                out
+            }
+
             LazyColumn(
                 contentPadding = PaddingValues(bottom = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).testTag("media_bin_tree_list")
             ) {
-                items(currentProjectAssets, key = { it.id }) { asset ->
-                    MediaAssetListRow(
-                        asset = asset,
-                        isSelectionMode = isSelectionMode,
-                        isChecked = asset.id in checkedAssetIds,
-                        onClick = {
-                            if (isSelectionMode) toggleCheck(asset) else onAssetClick(asset)
-                        },
-                        onLongHoldWithoutDrag = { toggleCheck(asset) },
-                        onDragStart = { rootOffset -> onAssetDragStart(asset, rootOffset) },
-                        onDragMove = onAssetDragMove,
-                        onDragEnd = onAssetDragEnd
-                    )
-                }
-
-                if (otherProjectAssets.isNotEmpty()) {
-                    item {
-                        Text(
-                            text = "Other projects",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Normal,
-                            color = colors.textMuted,
-                            modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
-                        )
+                items(treeRows, key = { row ->
+                    when (row) {
+                        is MediaTreeRow.FolderNode -> "folder_${row.folder.id}"
+                        is MediaTreeRow.AssetNode -> "asset_${row.asset.id}"
+                        is MediaTreeRow.SectionHeader -> "hdr_${row.title}"
                     }
-                    items(otherProjectAssets, key = { "other_${it.id}" }) { asset ->
-                        MediaAssetListRow(
-                            asset = asset,
-                            isSelectionMode = isSelectionMode,
-                            isChecked = asset.id in checkedAssetIds,
-                            onClick = {
-                                if (isSelectionMode) toggleCheck(asset) else onAssetClick(asset)
-                            },
-                            onLongHoldWithoutDrag = { toggleCheck(asset) },
-                            onDragStart = { rootOffset -> onAssetDragStart(asset, rootOffset) },
-                            onDragMove = onAssetDragMove,
-                            onDragEnd = onAssetDragEnd
-                        )
+                }) { row ->
+                    when (row) {
+                        is MediaTreeRow.SectionHeader -> {
+                            Text(
+                                text = row.title,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Normal,
+                                color = colors.textMuted,
+                                modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+                            )
+                        }
+                        is MediaTreeRow.FolderNode -> {
+                            val folder = row.folder
+                            val isChecked = folder.id in checkedFolderIds
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = (row.depth * 16).dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isSelectionMode && isChecked) colors.error.copy(alpha = 0.16f) else colors.cardHigh)
+                                    .border(
+                                        0.6.dp,
+                                        if (isSelectionMode && isChecked) colors.error else colors.borderSubtle,
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable {
+                                        if (isSelectionMode) {
+                                            toggleFolderCheck(folder.id)
+                                        } else {
+                                            expandedFolderIds = if (row.isExpanded) expandedFolderIds - folder.id else expandedFolderIds + folder.id
+                                        }
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                                    .testTag("media_tree_folder_${folder.id}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (row.isExpanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
+                                    contentDescription = if (row.isExpanded) "Collapse ${folder.name}" else "Expand ${folder.name}",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Icon(
+                                    imageVector = if (row.isExpanded) Icons.Rounded.FolderOpen else Icons.Rounded.Folder,
+                                    contentDescription = folder.name,
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = folder.name,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "${row.itemCount}",
+                                    fontSize = 10.sp,
+                                    color = colors.textMuted
+                                )
+                                if (!isSelectionMode) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CreateNewFolder,
+                                        contentDescription = "New subfolder inside ${folder.name}",
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier
+                                            .size(15.dp)
+                                            .clickable {
+                                                createFolderParentId = folder.id
+                                                expandedFolderIds = expandedFolderIds + folder.id
+                                                newFolderName = ""
+                                                showCreateFolderDialog = true
+                                            }
+                                            .testTag("media_tree_add_sub_${folder.id}")
+                                    )
+                                }
+                            }
+                        }
+                        is MediaTreeRow.AssetNode -> {
+                            Box(modifier = Modifier.padding(start = (row.depth * 16).dp)) {
+                                MediaAssetListRow(
+                                    asset = row.asset,
+                                    isSelectionMode = isSelectionMode,
+                                    isChecked = row.asset.id in checkedAssetIds,
+                                    onClick = {
+                                        if (isSelectionMode) toggleCheck(row.asset) else onAssetClick(row.asset)
+                                    },
+                                    onLongHoldWithoutDrag = { toggleCheck(row.asset) },
+                                    onDragStart = { rootOffset -> onAssetDragStart(row.asset, rootOffset) },
+                                    onDragMove = onAssetDragMove,
+                                    onDragEnd = onAssetDragEnd
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -772,7 +926,12 @@ fun MediaBinPanel(
                     onClick = {
                         val trimmed = newFolderName.trim()
                         if (trimmed.isNotEmpty()) {
-                            onCreateFolder(trimmed)
+                            if (onCreateSubfolder != null) {
+                                onCreateSubfolder(trimmed, createFolderParentId)
+                            } else {
+                                onCreateFolder(trimmed)
+                            }
+                            createFolderParentId = null
                             showCreateFolderDialog = false
                         }
                     },
@@ -1271,7 +1430,7 @@ private fun AssetThumbnailContent(
 ) {
     val colors = LocalGradenColors.current
     if (asset.thumbnailPath != null) {
-        val bmp = remember(asset.thumbnailPath) { BitmapFactory.decodeFile(asset.thumbnailPath) }
+        val bmp = remember(asset.thumbnailPath) { ThumbnailBitmapCache.getOrDecode(asset.thumbnailPath, 256) }
         if (bmp != null) {
             Image(
                 bitmap = bmp.asImageBitmap(),

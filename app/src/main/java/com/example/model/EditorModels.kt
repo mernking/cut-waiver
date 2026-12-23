@@ -380,6 +380,7 @@ enum class EffectType(
     AUTO_DUCK("Auto-Duck", "Automatically lowers background music under dialogue.", true, "Duck dB", "Sensitivity", "Recovery"),
     AUDIO_REVERB("Reverb", "Schroeder comb/allpass stereo room ambiance & tail.", true, "Mix", "Room Size", "Damping"),
     AUDIO_ECHO("Delay / Echo", "Fractional feedback delay line with warm tone damping.", true, "Feedback", "Delay Time", "Mix"),
+    DE_ECHO("De-Echo", "Attenuates room reflections, slapback, and echo tails.", true, "Reduction", "Tail Length", "Damping"),
     CHORUS("Chorus", "LFO-modulated stereo detune delay for lush width.", true, "Depth", "Rate", "Mix"),
     FLANGER("Flanger", "Swept comb filter delay with metallic jet resonance.", true, "Depth", "Rate", "Feedback"),
     PHASER("Phaser", "4-stage cascaded biquad allpass sweep & feedback.", true, "Depth", "Rate", "Feedback"),
@@ -408,6 +409,23 @@ enum class GLTransitionType(
     CIRCLE_OPEN("circleopen", "Circle Open", "Iris", "vec4 transition(vec2 uv) { float d=distance(uv,vec2(0.5)); return mix(getFromColor(uv),getToColor(uv),smoothstep(0.0,smoothness,progress*0.75-d)); }"),
     RADIAL("radial", "Radial Sweep", "Iris", "vec4 transition(vec2 uv) { float a=atan(uv.y-0.5,uv.x-0.5); return mix(getFromColor(uv),getToColor(uv),smoothstep(0.0,smoothness,progress-(a+3.14159)/6.28318)); }"),
     WINDOW_SLICE("windowslice", "Window Slice", "Slice", "vec4 transition(vec2 uv) { float s=step(progress,fract(uv.x*10.0)); return mix(getToColor(uv),getFromColor(uv),s); }"),
+    CUT_THROUGH("cut_through", "Cut Through", "Slice", """
+vec4 transition(vec2 uv) {
+  float slices = 8.0;
+  float idx = floor(uv.y * slices);
+  float dir = mod(idx, 2.0) < 0.5 ? 1.0 : -1.0;
+  float stagger = abs(idx - slices * 0.5) * 0.04;
+  float t = clamp((progress - stagger) / (1.0 - slices * 0.02), 0.0, 1.0);
+  float ease = t * t * (3.0 - 2.0 * t);
+  float shift = ease * 1.02 * dir;
+  vec2 fromUv = uv + vec2(shift, 0.0);
+  vec2 toUv = uv + vec2(shift - dir, 0.0);
+  if (fromUv.x >= 0.0 && fromUv.x <= 1.0) {
+    return getFromColor(fromUv);
+  }
+  return getToColor(clamp(toUv, 0.0, 1.0));
+}
+    """),
     SWIRL("swirl", "Swirl", "Warp", "vec4 transition(vec2 uv) { float r=length(uv-0.5); float th=progress*6.28*(0.5-r); return mix(getFromColor(uv),getToColor(uv),progress); }"),
     RIPPLE("ripple", "Water Ripple", "Warp", "vec4 transition(vec2 uv) { vec2 dir=uv-0.5; float dist=length(dir); vec2 off=dir*(sin(dist*30.0-progress*12.0)*0.03); return mix(getFromColor(uv+off),getToColor(uv),progress); }"),
     DREAMY("dreamy", "Dreamy Bloom", "Light", "vec4 transition(vec2 uv) { return mix(getFromColor(uv+vec2(sin(progress*6.28)*0.02)), getToColor(uv), smoothstep(0.0,1.0,progress)); }"),
@@ -4019,10 +4037,11 @@ data class ClipTransform(
     val cropLeft: Float = 0f,
     val cropTop: Float = 0f,
     val cropRight: Float = 0f,
-    val cropBottom: Float = 0f
+    val cropBottom: Float = 0f,
+    val cropCornerRadius: Float = 0f
 ) {
     val hasCrop: Boolean
-        get() = cropLeft > 0.001f || cropTop > 0.001f || cropRight > 0.001f || cropBottom > 0.001f
+        get() = cropLeft > 0.001f || cropTop > 0.001f || cropRight > 0.001f || cropBottom > 0.001f || cropCornerRadius > 0.001f
 
     fun clampedCrop(): ClipTransform {
         var cl = cropLeft.coerceIn(0f, 0.48f)
@@ -4039,7 +4058,13 @@ data class ClipTransform(
             ct *= s
             cb *= s
         }
-        return copy(cropLeft = cl, cropTop = ct, cropRight = cr, cropBottom = cb)
+        return copy(
+            cropLeft = cl,
+            cropTop = ct,
+            cropRight = cr,
+            cropBottom = cb,
+            cropCornerRadius = cropCornerRadius.coerceIn(0f, 0.5f)
+        )
     }
 
     fun effectiveSize(srcWidth: Int, srcHeight: Int): Pair<Float, Float> {
@@ -4132,6 +4157,7 @@ data class ClipKeyframe(
     val cropTop: Float = 0f,
     val cropRight: Float = 0f,
     val cropBottom: Float = 0f,
+    val cropCornerRadius: Float = 0f,
     /** Ease kind for the segment from this keyframe to the next. */
     val ease: KeyframeEase = KeyframeEase.LINEAR,
     /** Hand-shaped curve for the segment; when set, it wins over [ease]. */
@@ -4148,7 +4174,8 @@ data class ClipKeyframe(
         cropLeft = cropLeft,
         cropTop = cropTop,
         cropRight = cropRight,
-        cropBottom = cropBottom
+        cropBottom = cropBottom,
+        cropCornerRadius = cropCornerRadius
     )
 }
 
@@ -4165,6 +4192,7 @@ data class AudioKeyframe(
 data class MediaFolder(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
+    val parentFolderId: String? = null,
     val createdAtMs: Long = System.currentTimeMillis()
 )
 

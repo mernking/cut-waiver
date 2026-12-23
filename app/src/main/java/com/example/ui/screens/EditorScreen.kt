@@ -116,7 +116,6 @@ import com.example.engine.OnnxSpeechAndMaskEngine
 import com.example.engine.ReframeApplyMode
 import com.example.engine.ReframeAspectTarget
 import com.example.engine.ReframeSmoothness
-import com.example.engine.SmartBrollEngine
 import com.example.engine.formatDurationShort
 import com.example.model.ActiveInspectorTab
 import com.example.model.AudioInspectorSubTab
@@ -138,7 +137,6 @@ import com.example.model.TextAlignMode
 import com.example.model.TimelineClip
 import com.example.model.TrackCategory
 import com.example.ui.components.AiAutoReframeDialog
-import com.example.ui.components.AiSmartBrollDialog
 import com.example.ui.components.AiVoiceIsolationStudioDialog
 import com.example.ui.components.BatchCaptionEditorModal
 import com.example.ui.components.InspectorWorkspacePanel
@@ -215,6 +213,7 @@ fun EditorScreen(
     onBackFromEffectDetail: () -> Unit,
     onResetEffect: (String) -> Unit,
     onRemoveEffect: (String) -> Unit,
+    onApplyVisualEffectPreset: (com.example.engine.VisualEffectPreset) -> Unit = {},
     onUpdateEffectIntensity: (String, Float) -> Unit,
     onUpdateEffectParams: (String, Float?, Float?, Float?, String?) -> Unit,
     onUpdateEffectRange: (String, Long, Long) -> Unit,
@@ -243,6 +242,7 @@ fun EditorScreen(
     onDismissTranscribeDialog: () -> Unit = {},
     onConfirmTranscribeClips: (Set<String>, String, Int) -> Unit = { _, _, _ -> },
     onDownloadTranscriptionModel: (String) -> Unit = {},
+    onDownloadOnnxBundle: (com.example.engine.OnnxModelBundle) -> Unit = {},
     onOpenAiTools: (String) -> Unit = {},
     onDismissAiTools: () -> Unit = {},
     onOpenCutSilence: (String) -> Unit = {},
@@ -256,6 +256,7 @@ fun EditorScreen(
     onDeleteMediaAssets: (Set<String>) -> Unit = {},
     onDeleteMediaSelection: ((Set<String>, Set<String>) -> Unit)? = null,
     onCreateMediaFolder: (String) -> Unit = {},
+    onCreateMediaSubfolder: ((String, String?) -> Unit)? = null,
     onDeleteMediaFolder: (String) -> Unit = {},
     onMoveMediaAssetsToFolder: (Set<String>, String?) -> Unit = { _, _ -> },
     onUploadCustomFontClick: () -> Unit = {},
@@ -337,9 +338,6 @@ fun EditorScreen(
     onOpenVoiceIsolate: (String) -> Unit = {},
     onDismissVoiceIsolate: () -> Unit = {},
     onApplyVoiceIsolate: (String, Boolean, Float, Float, Float, Boolean, Float, Float, Float, Boolean, Float) -> Unit = { _, _, _, _, _, _, _, _, _, _, _ -> },
-    onOpenSmartBroll: (String) -> Unit = {},
-    onDismissSmartBroll: () -> Unit = {},
-    onInsertBrollAsset: (MediaAsset, Long) -> Unit = { _, _ -> },
     onSelectInterpTarget: (String) -> Unit = {},
     onSetEffectKeyframeEase: (String, String, com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?, Long?) -> Unit = { _, _, _, _, _, _ -> },
     onUpdateOutlineColor: (Long) -> Unit = {},
@@ -516,6 +514,7 @@ fun EditorScreen(
                                     onBackFromEffectDetail = onBackFromEffectDetail,
                                     onResetEffect = onResetEffect,
                                     onRemoveEffect = onRemoveEffect,
+                                    onApplyVisualEffectPreset = onApplyVisualEffectPreset,
                                     onUpdateEffectIntensity = onUpdateEffectIntensity,
                                     onUpdateEffectParams = onUpdateEffectParams,
                                     onUpdateEffectRange = onUpdateEffectRange,
@@ -678,6 +677,7 @@ fun EditorScreen(
                                 onDeleteAssets = onDeleteMediaAssets,
                                 onDeleteSelection = onDeleteMediaSelection,
                                 onCreateFolder = onCreateMediaFolder,
+                                onCreateSubfolder = onCreateMediaSubfolder,
                                 onDeleteFolder = onDeleteMediaFolder,
                                 onMoveAssetsToFolder = onMoveMediaAssetsToFolder,
                                 onClosePanel = { onSetShowMediaSheet(false) },
@@ -1581,21 +1581,19 @@ fun EditorScreen(
                             testTag = "ai_tool_cut_silence",
                             onClick = { onOpenCutSilence(targetClip.id) }
                         )
-                        if (isAv) {
-                            AiToolActionRow(
-                                icon = Icons.Rounded.ClosedCaption,
-                                title = "Transcribe Speech",
-                                subtitle = "Generate timed captions using Whisper ONNX models",
-                                tint = colors.clipBlue,
-                                enabled = true,
-                                badge = "Ready",
-                                testTag = "ai_tool_transcribe",
-                                onClick = {
-                                    onDismissAiTools()
-                                    onOpenTranscribeDialog(targetClip.id)
-                                }
-                            )
-                        }
+                        AiToolActionRow(
+                            icon = Icons.Rounded.ClosedCaption,
+                            title = "Transcribe Speech",
+                            subtitle = "Generate timed captions using Whisper ONNX models",
+                            tint = colors.clipBlue,
+                            enabled = isAv,
+                            badge = if (uiState.onnxStatus.downloadedModelIds.isNotEmpty()) "Ready" else "Get Model",
+                            testTag = "ai_tool_transcribe",
+                            onClick = {
+                                onDismissAiTools()
+                                onOpenTranscribeDialog(targetClip.id)
+                            }
+                        )
                         if (isVisual) {
                             AiToolActionRow(
                                 icon = Icons.Rounded.Person,
@@ -1603,11 +1601,15 @@ fun EditorScreen(
                                 subtitle = "Isolate foreground subject with U2Netp matte mask",
                                 tint = colors.textPurple,
                                 enabled = true,
-                                badge = "Ready",
+                                badge = if (uiState.onnxStatus.magicMaskDownloaded) "Ready" else "5 MB Model",
                                 testTag = "ai_tool_magic_cutout",
                                 onClick = {
-                                    onDismissAiTools()
-                                    onAddMask(MaskType.MAGIC_AI)
+                                    if (!uiState.onnxStatus.magicMaskDownloaded && uiState.onnxDownloadProgress == null) {
+                                        onDownloadOnnxBundle(com.example.engine.OnnxModelBundle.MAGIC_MASK_U2NETP)
+                                    } else {
+                                        onDismissAiTools()
+                                        onAddMask(MaskType.MAGIC_AI)
+                                    }
                                 }
                             )
                             AiToolActionRow(
@@ -1616,9 +1618,15 @@ fun EditorScreen(
                                 subtitle = "Soften background behind foreground subject automatically",
                                 tint = colors.clipBlue,
                                 enabled = true,
-                                badge = "Ready",
+                                badge = if (uiState.onnxStatus.magicMaskDownloaded) "Ready" else "5 MB Model",
                                 testTag = "ai_tool_background_blur",
-                                onClick = { onApplyAiBackgroundBlur(targetClip.id) }
+                                onClick = {
+                                    if (!uiState.onnxStatus.magicMaskDownloaded && uiState.onnxDownloadProgress == null) {
+                                        onDownloadOnnxBundle(com.example.engine.OnnxModelBundle.MAGIC_MASK_U2NETP)
+                                    } else {
+                                        onApplyAiBackgroundBlur(targetClip.id)
+                                    }
+                                }
                             )
                         }
 
@@ -1641,21 +1649,11 @@ fun EditorScreen(
                                 subtitle = "Track speaker motion for 9:16, 1:1 & 16:9 exports",
                                 tint = colors.clipBlue,
                                 enabled = true,
-                                badge = "Ready",
+                                badge = if (uiState.onnxStatus.magicMaskDownloaded) "Ready" else "Get Model",
                                 testTag = "ai_tool_auto_reframe",
                                 onClick = { onOpenAutoReframe(targetClip.id) }
                             )
                         }
-                        AiToolActionRow(
-                            icon = Icons.Rounded.Movie,
-                            title = "AI Smart B-Roll Suggest",
-                            subtitle = "Match cutaway moments directly from your Media Bin",
-                            tint = colors.textPurple,
-                            enabled = true,
-                            badge = "Ready",
-                            testTag = "ai_tool_smart_broll",
-                            onClick = { onOpenSmartBroll(targetClip.id) }
-                        )
                         AiToolActionRow(
                             icon = Icons.Rounded.RecordVoiceOver,
                             title = "AI Text-to-Speech & Voices",
@@ -1669,6 +1667,87 @@ fun EditorScreen(
                                 onOpenTtsDialog()
                             }
                         )
+
+                        HorizontalDivider(color = colors.borderSubtle, modifier = Modifier.padding(vertical = 2.dp))
+
+                        // On-Device Downloadable AI Models Pack
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.card)
+                                .border(0.6.dp, colors.borderSubtle, RoundedCornerShape(12.dp))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Downloadable AI Models",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.textPrimary
+                            )
+                            val dlPct = uiState.onnxDownloadProgress
+                            if (dlPct != null) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = "${uiState.onnxDownloadMessage ?: "Downloading model…"} ($dlPct%)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.accent
+                                    )
+                                    LinearProgressIndicator(
+                                        progress = { (dlPct / 100f).coerceIn(0f, 1f) },
+                                        color = colors.accent,
+                                        trackColor = colors.panel,
+                                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
+                                    )
+                                }
+                            }
+                            val dlBusy = dlPct != null
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Subject Mask (U2Netp)", style = MaterialTheme.typography.labelMedium, color = colors.textPrimary)
+                                    Text("Cutout, BG Blur & Reframe · ~5 MB", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                                }
+                                if (uiState.onnxStatus.magicMaskDownloaded) {
+                                    Text("Ready", style = MaterialTheme.typography.labelSmall, color = colors.audioGreen)
+                                } else {
+                                    TextButton(
+                                        onClick = { onDownloadOnnxBundle(com.example.engine.OnnxModelBundle.MAGIC_MASK_U2NETP) },
+                                        enabled = !dlBusy,
+                                        modifier = Modifier.minimumInteractiveComponentSize().testTag("ai_tools_download_u2netp")
+                                    ) {
+                                        Text("Download", color = colors.accent, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                            OnnxSpeechAndMaskEngine.WHISPER_MODELS.forEach { spec ->
+                                val isReady = spec.id in uiState.onnxStatus.downloadedModelIds
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(spec.displayName, style = MaterialTheme.typography.labelMedium, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${spec.subtitle} · ~${spec.approxSizeMb} MB", style = MaterialTheme.typography.labelSmall, color = colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    if (isReady) {
+                                        Text("Ready", style = MaterialTheme.typography.labelSmall, color = colors.audioGreen)
+                                    } else {
+                                        TextButton(
+                                            onClick = { onDownloadTranscriptionModel(spec.id) },
+                                            enabled = !dlBusy,
+                                            modifier = Modifier.minimumInteractiveComponentSize().testTag("ai_tools_download_${spec.id}")
+                                        ) {
+                                            Text("Download", color = colors.accent, style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 },
                 confirmButton = {
@@ -2144,27 +2223,6 @@ fun EditorScreen(
                         gateOn, gateThresh
                     )
                 }
-            )
-        }
-    }
-
-    // AI Smart B-Roll Suggest Dialog
-    uiState.smartBrollClipId?.let { clipId ->
-        val targetClip = uiState.project.clips.firstOrNull { it.id == clipId }
-        if (targetClip != null) {
-            val suggestions = remember(uiState.project.assets, uiState.project.clips, targetClip.id, uiState.playheadMs) {
-                SmartBrollEngine.suggestCutaways(
-                    assets = uiState.project.assets,
-                    clips = uiState.project.clips,
-                    targetClip = targetClip,
-                    playheadMs = uiState.playheadMs
-                )
-            }
-            AiSmartBrollDialog(
-                suggestions = suggestions,
-                playheadMs = uiState.playheadMs,
-                onDismiss = onDismissSmartBroll,
-                onInsertAsset = onInsertBrollAsset
             )
         }
     }

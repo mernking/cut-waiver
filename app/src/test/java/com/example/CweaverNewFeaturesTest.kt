@@ -4,6 +4,9 @@ import android.app.Application
 import android.graphics.Color
 import androidx.test.core.app.ApplicationProvider
 import com.example.engine.AiReframeEngine
+import com.example.engine.DspAudioEngine
+import com.example.engine.EffectPresetCategory
+import com.example.engine.EffectPresetsCatalog
 import com.example.engine.ReframeApplyMode
 import com.example.engine.ReframeAspectTarget
 import com.example.engine.ReframeSmoothness
@@ -11,10 +14,12 @@ import com.example.engine.SmartBrollEngine
 import com.example.engine.SrtParserAndFontEngine
 import com.example.engine.TimelineEngine
 import com.example.engine.TransformMath
+import com.example.engine.TransitionPreview
 import com.example.model.CaptionStylePreset
 import com.example.model.ClipEffect
 import com.example.model.ClipKeyframe
 import com.example.model.ClipMask
+import com.example.model.ClipTransform
 import com.example.model.ClipTransition
 import com.example.model.ColorGrade
 import com.example.model.CubicBezier
@@ -635,5 +640,163 @@ class CweaverNewFeaturesTest {
         val locked = res.clips.first { it.id == "locked" }
         assertEquals(4500L, locked.startTimeMs)
         assertEquals(3000L, locked.durationMs)
+    }
+
+    @Test
+    fun `DE_ECHO exposes presets and attenuates reverberant audio tail`() {
+        val presets = DspAudioEngine.presetsForEffect(EffectType.DE_ECHO)
+        assertEquals(3, presets.size)
+        assertTrue(EffectType.DE_ECHO.isAudioEffect)
+
+        val sr = 48000
+        val frames = sr / 2
+        val samples = FloatArray(frames * 2)
+        // Brief vocal burst followed by a quiet decaying echo tail
+        for (i in 0 until frames) {
+            val env = if (i < 4800) 0.7f else 0.08f * kotlin.math.exp(-(i - 4800).toFloat() / 8000f)
+            val s = (env * kotlin.math.sin(2.0 * Math.PI * 440.0 * i / sr)).toFloat()
+            samples[i * 2] = s
+            samples[i * 2 + 1] = s
+        }
+        val tailBefore = samples.sliceArray(9600 * 2 until frames * 2).map { kotlin.math.abs(it) }.average()
+
+        val clip = TimelineClip(
+            id = "a1", assetId = "a", trackId = "au1", name = "Voice",
+            type = MediaType.AUDIO, uriString = "", startTimeMs = 0L, durationMs = 2000L,
+            sourceDurationMs = 2000L,
+            effects = listOf(
+                ClipEffect(
+                    id = "fx_de_echo",
+                    type = EffectType.DE_ECHO,
+                    intensity = 0.85f,
+                    secondaryParam = 0.55f,
+                    tertiaryParam = 0.7f,
+                    rangeStartMs = 0L,
+                    rangeEndMs = 2000L
+                )
+            )
+        )
+        val processor = DspAudioEngine.ClipDspChain(sr)
+        processor.processInterleavedStereo(samples, frames, clip, 0L, false)
+        val tailAfter = samples.sliceArray(9600 * 2 until frames * 2).map { kotlin.math.abs(it) }.average()
+
+        assertTrue("DE_ECHO should reduce echo tail energy ($tailAfter < $tailBefore)", tailAfter < tailBefore)
+        assertTrue(samples.all { it.isFinite() })
+    }
+
+    @Test
+    fun `CUT_THROUGH transition exposes GLSL shader and valid preview looks`() {
+        val shader = com.example.render.gl.ShaderLib.transitionFragment(GLTransitionType.CUT_THROUGH)
+        assertTrue(shader.contains("progress"))
+        assertTrue(shader.isNotBlank())
+
+        val (fromMid, toMid) = TransitionPreview.looks(GLTransitionType.CUT_THROUGH, 0.5f)
+        assertEquals(1f, fromMid.alpha, 1e-4f)
+        assertTrue(toMid.right in 0.01f..0.99f)
+    }
+
+    @Test
+    fun `cropCornerRadius interpolates and clamps safely in TransformMath`() {
+        val clip = TimelineClip(
+            id = "v1", assetId = "a1", trackId = "tr1", name = "Clip",
+            type = MediaType.VIDEO, uriString = "", startTimeMs = 0L, durationMs = 4000L,
+            sourceDurationMs = 4000L,
+            transform = ClipTransform(cropCornerRadius = 0.1f),
+            keyframes = listOf(
+                ClipKeyframe(timeOffsetMs = 0L, cropCornerRadius = 0.0f),
+                ClipKeyframe(timeOffsetMs = 2000L, cropCornerRadius = 0.4f)
+            )
+        )
+        val mid = TransformMath.evaluateAt(clip, 1000L)
+        assertEquals(0.2f, mid.cropCornerRadius, 1e-3f)
+        val highClip = clip.copy(keyframes = listOf(ClipKeyframe(timeOffsetMs = 0L, cropCornerRadius = 0.9f)))
+        val lowClip = clip.copy(keyframes = listOf(ClipKeyframe(timeOffsetMs = 0L, cropCornerRadius = -0.2f)))
+        assertEquals(0.5f, TransformMath.evaluateAt(highClip, 0L).cropCornerRadius, 1e-4f)
+        assertEquals(0f, TransformMath.evaluateAt(lowClip, 0L).cropCornerRadius, 1e-4f)
+    }
+
+    @Test
+    fun `syncCaptionStyleToTrack copies transform, keyframes, effects, colorGrade, masks, and transitions`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = GradenViewModel(app)
+        vm.createNewProject("Sync All Test", com.example.model.SocialAspectPreset.LANDSCAPE_16_9, 30)
+
+        vm.addOrUpdateTextOverlay("Cap 1", 0xFFFFFFFFL)
+        val cap1Id = vm.uiState.value.selectedClipId!!
+        val trackId = vm.uiState.value.selectedClip!!.trackId
+        vm.addCaptionLineOnTrack(trackId, cap1Id)
+        val cap2 = vm.uiState.value.project.clips.first { it.id != cap1Id && it.trackId == trackId }
+
+        val customTransform = ClipTransform(scale = 1.35f, offsetY = 0.25f, rotationDeg = -4f, cropCornerRadius = 0.18f)
+        val customGrade = ColorGrade(contrast = 1.22f, saturation = 68f)
+        val customTrans = ClipTransition(type = GLTransitionType.CUT_THROUGH, durationMs = 350L)
+
+        vm.selectClip(cap1Id)
+        vm.updateClipTransform(cap1Id, customTransform)
+        vm.toggleKeyframeAtPlayhead(cap1Id)
+        vm.updateColorGrade(cap1Id, customGrade)
+        vm.addEffectToSelectedClip(EffectType.GLOW)
+        vm.addMaskToClip(cap1Id, MaskType.CIRCLE)
+        vm.setClipTransition(cap1Id, transition = customTrans, isOut = false)
+
+        vm.syncCaptionStyleToTrack(cap1Id)
+
+        val synced = vm.uiState.value.project.clips.first { it.id == cap2.id }
+        assertEquals(1.35f, synced.transform.scale, 1e-4f)
+        assertEquals(0.25f, synced.transform.offsetY, 1e-4f)
+        assertEquals(-4f, synced.transform.rotationDeg, 1e-4f)
+        assertEquals(0.18f, synced.transform.cropCornerRadius, 1e-4f)
+        assertEquals(1.22f, synced.colorGrade.contrast, 1e-4f)
+        assertEquals(1, synced.keyframes.size)
+        assertEquals(1, synced.effects.size)
+        assertEquals(EffectType.GLOW, synced.effects.single().type)
+        assertEquals(1, synced.masks.size)
+        assertEquals(MaskType.CIRCLE, synced.masks.single().type)
+        assertEquals(GLTransitionType.CUT_THROUGH, synced.transitionIn?.type)
+    }
+
+    @Test
+    fun `EffectPresetsCatalog provides categorized presets and ViewModel applies them`() {
+        val all = EffectPresetsCatalog.byCategory(EffectPresetCategory.ALL)
+        assertTrue("Expected a rich catalog of effect presets", all.size >= 20)
+        for (cat in EffectPresetCategory.entries) {
+            if (cat != EffectPresetCategory.ALL) {
+                assertTrue("Category $cat should have presets", EffectPresetsCatalog.byCategory(cat).isNotEmpty())
+            }
+        }
+        val target = all.first()
+        val built = target.buildEffectsForClip(3500L)
+        assertEquals(target.effects.size, built.size)
+        assertTrue(built.all { it.rangeEndMs == 3500L && it.enabled })
+
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = GradenViewModel(app)
+        vm.createNewProject("Preset Test", com.example.model.SocialAspectPreset.LANDSCAPE_16_9, 30)
+        vm.addOrUpdateTextOverlay("Preset Clip", 0xFFFFFFFFL)
+        val clipId = vm.uiState.value.selectedClipId!!
+
+        vm.applyVisualEffectPreset(clipId, target)
+        val updated = vm.uiState.value.project.clips.first { it.id == clipId }
+        assertTrue(target.effects.all { spec -> updated.effects.any { it.type == spec.type } })
+    }
+
+    @Test
+    fun `MediaFolder supports nested subfolders and safely reparents children on delete`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = GradenViewModel(app)
+        vm.createNewProject("Folder Tree Test", com.example.model.SocialAspectPreset.LANDSCAPE_16_9, 30)
+
+        vm.createMediaFolder("Footage")
+        val rootFolder = vm.uiState.value.project.mediaFolders.single { it.name == "Footage" }
+        vm.createMediaFolder("B-Roll", parentFolderId = rootFolder.id)
+        val childFolder = vm.uiState.value.project.mediaFolders.single { it.name == "B-Roll" }
+        assertEquals(rootFolder.id, childFolder.parentFolderId)
+
+        vm.deleteMediaFolder(rootFolder.id)
+        vm.confirmDeletePendingMedia()
+        val remaining = vm.uiState.value.project.mediaFolders
+        assertFalse(remaining.any { it.id == rootFolder.id })
+        val reparentedChild = remaining.single { it.id == childFolder.id }
+        assertEquals(null, reparentedChild.parentFolderId)
     }
 }

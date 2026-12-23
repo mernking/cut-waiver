@@ -81,6 +81,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.engine.ThumbnailBitmapCache
 import com.example.model.AppSettings
 import com.example.model.GradenProject
 import com.example.model.MediaType
@@ -89,7 +90,6 @@ import com.example.ui.components.NewProjectSetupDialog
 import com.example.ui.theme.LocalGradenColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.util.Locale
 
 @Composable
@@ -872,17 +872,16 @@ private fun HeroPreviewFrame(
 
 @Composable
 private fun rememberProjectThumbnail(project: GradenProject): Bitmap? {
-    val thumbPath = remember(project) {
+    val thumbPath = remember(project.id, project.clips, project.assets) {
         project.clips.firstOrNull { it.type != MediaType.AUDIO && it.thumbnailPaths.isNotEmpty() }
             ?.thumbnailPaths?.firstOrNull()
-            ?: project.assets.firstOrNull { !it.thumbnailPath.isNullOrBlank() }?.thumbnailPath
+            ?: project.assets.firstOrNull {
+                !it.fromOtherProject && it.type != MediaType.AUDIO && !it.thumbnailPath.isNullOrBlank()
+            }?.thumbnailPath
     }
-    val thumbBitmap by produceState<Bitmap?>(initialValue = null, thumbPath) {
+    val thumbBitmap by produceState<Bitmap?>(initialValue = ThumbnailBitmapCache.getCached(thumbPath, 480), thumbPath) {
         value = if (thumbPath.isNullOrBlank()) null else withContext(Dispatchers.IO) {
-            runCatching {
-                val f = File(thumbPath)
-                if (f.exists()) BitmapFactory.decodeFile(thumbPath) else null
-            }.getOrNull()
+            ThumbnailBitmapCache.getOrDecode(thumbPath, 480)
         }
     }
     return thumbBitmap

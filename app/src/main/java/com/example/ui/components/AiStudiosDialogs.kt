@@ -72,7 +72,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.example.engine.BrollSuggestion
 import com.example.engine.ReframeApplyMode
 import com.example.engine.ReframeAspectTarget
 import com.example.engine.ReframeSmoothness
@@ -359,75 +358,6 @@ fun AiVoiceIsolationStudioDialog(
 }
 
 @Composable
-fun AiSmartBrollDialog(
-    suggestions: List<BrollSuggestion>,
-    playheadMs: Long,
-    onDismiss: () -> Unit,
-    onInsertAsset: (MediaAsset, Long) -> Unit
-) {
-    val colors = LocalGradenColors.current
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = colors.panel,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Rounded.Movie, contentDescription = null, tint = colors.accent)
-                Column {
-                    Text("Smart B-Roll Suggest", color = colors.textPrimary)
-                    Text("Matches Media Bin cutaways at ${formatDurationShort(playheadMs)}", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
-                }
-            }
-        },
-        text = {
-            if (suggestions.isEmpty()) {
-                Text(
-                    "Import additional videos or photos into your Media Bin to get smart B-roll cutaway suggestions.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textSecondary
-                )
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().height(280.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(suggestions, key = { it.asset.id }) { suggestion ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(colors.card)
-                                .border(0.7.dp, colors.borderSubtle, RoundedCornerShape(12.dp))
-                                .padding(horizontal = 10.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(suggestion.asset.name, style = MaterialTheme.typography.labelLarge, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(suggestion.reason, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("Score ${suggestion.score} · ${formatDurationShort(suggestion.asset.durationMs)}", style = MaterialTheme.typography.labelSmall, color = colors.accent)
-                            }
-                            Button(
-                                onClick = { onInsertAsset(suggestion.asset, suggestion.suggestedAtMs) },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = MaterialTheme.colorScheme.onPrimary),
-                                modifier = Modifier.minimumInteractiveComponentSize().testTag("broll_insert_${suggestion.asset.id}")
-                            ) {
-                                Text("Insert", style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close", color = colors.textSecondary)
-            }
-        }
-    )
-}
-
-@Composable
 fun TtsAndVoiceRoomDialog(
     voices: List<TtsVoiceInfo>,
     isLoadingVoices: Boolean,
@@ -680,19 +610,13 @@ fun TtsAndVoiceRoomDialog(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            OutlinedTextField(
+                            CompactSearchBar(
                                 value = voiceSearch,
                                 onValueChange = { voiceSearch = it },
-                                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.textMuted) },
-                                placeholder = { Text("Search language or voice...", color = colors.textMuted) },
-                                singleLine = true,
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = colors.clipBlue,
-                                    unfocusedBorderColor = colors.border,
-                                    focusedTextColor = colors.textPrimary,
-                                    unfocusedTextColor = colors.textPrimary
-                                ),
-                                modifier = Modifier.weight(1f).testTag("tts_voice_search_input")
+                                placeholder = "Search language or voice...",
+                                accentColor = colors.clipBlue,
+                                testTag = "tts_voice_search_input",
+                                modifier = Modifier.weight(1f)
                             )
                             IconButton(
                                 onClick = onRefreshVoices,

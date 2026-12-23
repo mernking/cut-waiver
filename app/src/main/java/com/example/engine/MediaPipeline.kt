@@ -1653,6 +1653,13 @@ object MediaPipeline {
             translate(cx, cy)
             rotate(transform.rotationDeg)
             scale(fitScale * transform.scale, fitScale * transform.scale)
+            val cornerR = minOf(cw, ch) * c.cropCornerRadius.coerceIn(0f, 0.5f)
+            if (cornerR > 0.5f) {
+                val clipRoundPath = android.graphics.Path().apply {
+                    addRoundRect(dstRect, cornerR, cornerR, android.graphics.Path.Direction.CW)
+                }
+                clipPath(clipRoundPath)
+            }
             if (chromaticAmt > 0.05f) {
                 val shift = (cw * 0.025f * chromaticAmt)
                 val ghostPaint = Paint(paint).apply {

@@ -104,7 +104,6 @@ class ExactFrameGrabber(private val context: Context) {
             ) || numCfg[0] <= 0 || configs[0] == null
         ) {
             Log.e("ExactFrameGrabber", "eglChooseConfig failed")
-            EGL14.eglTerminate(disp)
             return false
         }
         val cfg = configs[0]!!
@@ -114,7 +113,6 @@ class ExactFrameGrabber(private val context: Context) {
         )
         if (ctx == null || ctx == EGL14.EGL_NO_CONTEXT) {
             Log.e("ExactFrameGrabber", "eglCreateContext failed")
-            EGL14.eglTerminate(disp)
             return false
         }
         // Offscreen rendering goes to an FBO, so the pbuffer only needs to be 1x1.
@@ -125,14 +123,12 @@ class ExactFrameGrabber(private val context: Context) {
         if (surf == null || surf == EGL14.EGL_NO_SURFACE) {
             Log.e("ExactFrameGrabber", "Failed to create pbuffer surface")
             EGL14.eglDestroyContext(disp, ctx)
-            EGL14.eglTerminate(disp)
             return false
         }
         if (!EGL14.eglMakeCurrent(disp, surf, surf, ctx)) {
             Log.e("ExactFrameGrabber", "EGL context make current failed")
             EGL14.eglDestroySurface(disp, surf)
             EGL14.eglDestroyContext(disp, ctx)
-            EGL14.eglTerminate(disp)
             return false
         }
         display = disp
@@ -425,13 +421,13 @@ class ExactFrameGrabber(private val context: Context) {
             runCatching {
                 EGL14.eglMakeCurrent(disp, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
             }
-            if (ctx != null && ctx != EGL14.EGL_NO_CONTEXT) {
-                runCatching { EGL14.eglDestroyContext(disp, ctx) }
-            }
             if (surf != null && surf != EGL14.EGL_NO_SURFACE) {
                 runCatching { EGL14.eglDestroySurface(disp, surf) }
             }
-            runCatching { EGL14.eglTerminate(disp) }
+            if (ctx != null && ctx != EGL14.EGL_NO_CONTEXT) {
+                runCatching { EGL14.eglDestroyContext(disp, ctx) }
+            }
+            // Do not call eglTerminate() on the process-shared EGL_DEFAULT_DISPLAY.
             runCatching { EGL14.eglReleaseThread() }
         }
         eglContext = null

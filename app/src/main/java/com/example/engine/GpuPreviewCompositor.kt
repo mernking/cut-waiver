@@ -283,11 +283,14 @@ object GpuPreviewCompositor {
             if (!initialized) return@runOnGlThread
             texPool.values.forEach { id -> GLES20.glDeleteTextures(1, intArrayOf(id), 0) }
             texPool.clear()
-            if (fboIds[0] != 0) GLES20.glDeleteFramebuffers(2, fboIds, 0)
-            if (fboTexIds[0] != 0) GLES20.glDeleteTextures(2, fboTexIds, 0)
-            if (quadVbo != 0) GLES20.glDeleteBuffers(1, intArrayOf(quadVbo), 0)
+            if (fboIds[0] != 0) { GLES20.glDeleteFramebuffers(2, fboIds, 0); fboIds[0] = 0; fboIds[1] = 0 }
+            if (fboTexIds[0] != 0) { GLES20.glDeleteTextures(2, fboTexIds, 0); fboTexIds[0] = 0; fboTexIds[1] = 0 }
+            fboWidth = 0; fboHeight = 0
+            if (quadVbo != 0) { GLES20.glDeleteBuffers(1, intArrayOf(quadVbo), 0); quadVbo = 0 }
             listOf(blitProgram, colorGradeProgram, visualFxProgram, alphaCompositeProgram, isolateCompositeProgram)
                 .filter { it != 0 }.forEach { GLES20.glDeleteProgram(it) }
+            blitProgram = 0; colorGradeProgram = 0; visualFxProgram = 0
+            alphaCompositeProgram = 0; isolateCompositeProgram = 0
             transitionPrograms.values.filter { it != 0 }.forEach { GLES20.glDeleteProgram(it) }
             transitionPrograms.clear()
 
@@ -298,8 +301,9 @@ object GpuPreviewCompositor {
                 EGL14.eglMakeCurrent(disp, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
                 if (surf != null && surf != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(disp, surf)
                 if (ctx != null && ctx != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(disp, ctx)
-                EGL14.eglTerminate(disp)
+                // Do not call eglTerminate() on the process-shared EGL_DEFAULT_DISPLAY.
             }
+            EGL14.eglReleaseThread()
             eglDisplay = null
             eglContext = null
             eglSurface = null
@@ -348,26 +352,22 @@ object GpuPreviewCompositor {
             val configs = arrayOfNulls<EGLConfig>(1)
             val numCfg = IntArray(1)
             if (!EGL14.eglChooseConfig(disp, cfgAttribs, 0, configs, 0, 1, numCfg, 0) || numCfg[0] == 0) {
-                EGL14.eglTerminate(disp)
                 eglFailed = true; return false
             }
             val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
             val ctx = EGL14.eglCreateContext(disp, configs[0], EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
             if (ctx == null || ctx == EGL14.EGL_NO_CONTEXT) {
-                EGL14.eglTerminate(disp)
                 eglFailed = true; return false
             }
             val surfAttribs = intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE)
             val surf = EGL14.eglCreatePbufferSurface(disp, configs[0], surfAttribs, 0)
             if (surf == null || surf == EGL14.EGL_NO_SURFACE) {
                 EGL14.eglDestroyContext(disp, ctx)
-                EGL14.eglTerminate(disp)
                 eglFailed = true; return false
             }
             if (!EGL14.eglMakeCurrent(disp, surf, surf, ctx)) {
                 EGL14.eglDestroySurface(disp, surf)
                 EGL14.eglDestroyContext(disp, ctx)
-                EGL14.eglTerminate(disp)
                 eglFailed = true; return false
             }
 

@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FontDownload
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Visibility
@@ -56,6 +57,7 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -1588,21 +1590,12 @@ private fun AllFontsPickerModal(
                 }
 
                 if (showSearch) {
-                    OutlinedTextField(
+                    CompactSearchBar(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        placeholder = { Text("Search fonts...", color = colors.textMuted) },
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = colors.accent,
-                            unfocusedBorderColor = colors.border,
-                            focusedTextColor = colors.textPrimary,
-                            unfocusedTextColor = colors.textPrimary
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                            .testTag("all_fonts_search_input")
+                        placeholder = "Search fonts...",
+                        testTag = "all_fonts_search_input",
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     )
                 }
 
@@ -1694,21 +1687,12 @@ fun AllCaptionPresetsModal(
                 }
 
                 if (showSearch) {
-                    OutlinedTextField(
+                    CompactSearchBar(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        placeholder = { Text("Search caption styles...", color = colors.textMuted) },
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = colors.accent,
-                            unfocusedBorderColor = colors.border,
-                            focusedTextColor = colors.textPrimary,
-                            unfocusedTextColor = colors.textPrimary
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                            .testTag("all_caption_presets_search_input")
+                        placeholder = "Search caption styles...",
+                        testTag = "all_caption_presets_search_input",
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     )
                 }
 
@@ -1752,6 +1736,29 @@ fun BatchCaptionEditorModal(
             sorted.forEach { put(it.id, it.textContent.ifBlank { it.name }) }
         }
     }
+    var searchQuery by remember { mutableStateOf("") }
+    var replaceQuery by remember { mutableStateOf("") }
+    var showSearchReplace by remember { mutableStateOf(false) }
+
+    val totalWords = remember(draftMap.toMap()) {
+        draftMap.values.sumOf { text -> text.trim().split(Regex("\\s+")).count { it.isNotBlank() } }
+    }
+    val totalDurationMs = remember(sorted) {
+        if (sorted.isEmpty()) 0L else (sorted.maxOf { it.endTimeMs } - sorted.minOf { it.startTimeMs }).coerceAtLeast(0L)
+    }
+    val modifiedCount = remember(sorted, draftMap.toMap()) {
+        sorted.count { cap ->
+            val orig = cap.textContent.ifBlank { cap.name }
+            (draftMap[cap.id] ?: orig) != orig
+        }
+    }
+    val visibleCaptions = remember(sorted, searchQuery, draftMap.toMap()) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) sorted
+        else sorted.filter { cap ->
+            (draftMap[cap.id] ?: cap.textContent).contains(q, ignoreCase = true)
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1764,45 +1771,140 @@ fun BatchCaptionEditorModal(
                 .testTag("batch_caption_editor_modal")
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
+                // Modern Studio Header
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(colors.panel)
-                        .border(0.5.dp, colors.borderSubtle)
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     IconButton(
                         onClick = onDismiss,
                         modifier = Modifier.minimumInteractiveComponentSize().testTag("batch_caption_close")
                     ) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close batch caption editor", tint = colors.textPrimary)
+                        Icon(Icons.Rounded.Close, contentDescription = "Close transcription editor", tint = colors.textPrimary)
                     }
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Batch Caption Editor",
+                            text = "Transcript Editor",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.textPrimary
                         )
-                        Text(
-                            text = "${sorted.size} caption${if (sorted.size == 1) "" else "s"} on track",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.textSecondary
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${sorted.size} lines",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.accent
+                            )
+                            Text("•", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                            Text(
+                                text = "$totalWords words",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                            Text("•", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                            Text(
+                                text = formatDurationShort(totalDurationMs),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { showSearchReplace = !showSearchReplace },
+                        modifier = Modifier.minimumInteractiveComponentSize().testTag("batch_caption_search_toggle")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "Find and replace",
+                            tint = if (showSearchReplace) colors.accent else colors.textSecondary
                         )
                     }
-                    Button(
-                        onClick = { onSaveBatch(draftMap.toMap()) },
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = MaterialTheme.colorScheme.onPrimary),
-                        modifier = Modifier.minimumInteractiveComponentSize().testTag("batch_caption_save")
+                }
+                HorizontalDivider(color = colors.borderSubtle, thickness = 0.8.dp)
+
+                // Compact Find & Replace drawer
+                if (showSearchReplace) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.panel.copy(alpha = 0.92f))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text("Save All")
+                        CompactSearchBar(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = "Find text across transcript…",
+                            testTag = "batch_caption_find_input"
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CompactSearchBar(
+                                value = replaceQuery,
+                                onValueChange = { replaceQuery = it },
+                                placeholder = "Replace with…",
+                                testTag = "batch_caption_replace_input",
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = {
+                                    val q = searchQuery
+                                    if (q.isNotEmpty()) {
+                                        sorted.forEach { cap ->
+                                            val cur = draftMap[cap.id] ?: cap.textContent
+                                            if (cur.contains(q, ignoreCase = true)) {
+                                                draftMap[cap.id] = cur.replace(q, replaceQuery, ignoreCase = true)
+                                            }
+                                        }
+                                    }
+                                },
+                                enabled = searchQuery.isNotEmpty(),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.accent,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                modifier = Modifier.height(38.dp).testTag("batch_caption_replace_all")
+                            ) {
+                                Text("Replace All", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
                     }
+                    HorizontalDivider(color = colors.borderSubtle, thickness = 0.6.dp)
                 }
 
-                if (sorted.isEmpty()) {
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Text("No captions on this track yet.", color = colors.textSecondary)
+                // Transcript Stream
+                if (visibleCaptions.isEmpty()) {
+                    Box(
+                        modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ClosedCaption,
+                                contentDescription = null,
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(40.dp)
+                            )
+                            Text(
+                                text = if (sorted.isEmpty()) "No captions on this track yet" else "No lines match \"$searchQuery\"",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textSecondary
+                            )
+                        }
                     }
                 } else {
                     Column(
@@ -1813,69 +1915,198 @@ fun BatchCaptionEditorModal(
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        sorted.forEachIndexed { idx, cap ->
+                        visibleCaptions.forEachIndexed { visibleIdx, cap ->
+                            val idx = sorted.indexOfFirst { it.id == cap.id }.coerceAtLeast(visibleIdx)
                             val isCurrent = cap.id == activeClipId
                             val textVal = draftMap[cap.id] ?: cap.textContent
+                            val origText = cap.textContent.ifBlank { cap.name }
+                            val isDirty = textVal != origText
+                            val lineWords = textVal.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (isCurrent) colors.accentContainer.copy(alpha = 0.28f) else colors.card)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (isCurrent) colors.accentContainer.copy(alpha = 0.22f) else colors.panel)
                                     .border(
-                                        if (isCurrent) 1.2.dp else 0.7.dp,
-                                        if (isCurrent) colors.accent else colors.borderSubtle,
-                                        RoundedCornerShape(12.dp)
+                                        width = if (isCurrent || isDirty) 1.2.dp else 0.7.dp,
+                                        color = when {
+                                            isCurrent -> colors.accent
+                                            isDirty -> colors.clipBlue.copy(alpha = 0.75f)
+                                            else -> colors.borderSubtle
+                                        },
+                                        shape = RoundedCornerShape(14.dp)
                                     )
-                                    .padding(10.dp)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
                                     .testTag("batch_caption_row_$idx"),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                // Card Header: clickable timecode pill + index + word count + compact action controls
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Text(
-                                        text = "#${idx + 1} · ${formatDurationShort(cap.startTimeMs)} – ${formatDurationShort(cap.endTimeMs)}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = if (isCurrent) colors.accent else colors.textSecondary,
-                                        modifier = Modifier.clickable { onJumpToClip(cap) }
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        IconButton(
-                                            onClick = { onSplitClip(cap.id) },
-                                            modifier = Modifier.minimumInteractiveComponentSize().testTag("batch_caption_split_$idx")
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(if (isCurrent) colors.accent else colors.cardHigh)
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
                                         ) {
-                                            Icon(Icons.Rounded.ContentCut, contentDescription = "Split caption", tint = colors.clipBlue, modifier = Modifier.size(16.dp))
+                                            Text(
+                                                text = String.format(Locale.US, "%02d", idx + 1),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = if (isCurrent) MaterialTheme.colorScheme.onPrimary else colors.textSecondary
+                                            )
                                         }
-                                        IconButton(
-                                            onClick = { onAddCaptionAfter(cap.id) },
-                                            modifier = Modifier.minimumInteractiveComponentSize().testTag("batch_caption_add_$idx")
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(7.dp))
+                                                .background(colors.card)
+                                                .border(0.6.dp, if (isCurrent) colors.accent else colors.borderSubtle, RoundedCornerShape(7.dp))
+                                                .clickable { onJumpToClip(cap) }
+                                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Schedule,
+                                                contentDescription = "Jump to ${formatDurationShort(cap.startTimeMs)}",
+                                                tint = if (isCurrent) colors.accent else colors.clipBlue,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                            Text(
+                                                text = "${formatDurationShort(cap.startTimeMs)} – ${formatDurationShort(cap.endTimeMs)}",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                                color = if (isCurrent) colors.accent else colors.textPrimary
+                                            )
+                                        }
+                                        Text(
+                                            text = "${lineWords}w",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textMuted
+                                        )
+                                    }
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .size(32.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(colors.card)
+                                                .clickable { onSplitClip(cap.id) }
+                                                .testTag("batch_caption_split_$idx"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Rounded.ContentCut, contentDescription = "Split caption", tint = colors.clipBlue, modifier = Modifier.size(15.dp))
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .size(32.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(colors.card)
+                                                .clickable { onAddCaptionAfter(cap.id) }
+                                                .testTag("batch_caption_add_$idx"),
+                                            contentAlignment = Alignment.Center
                                         ) {
                                             Icon(Icons.Rounded.Add, contentDescription = "Add caption line", tint = colors.audioGreen, modifier = Modifier.size(16.dp))
                                         }
-                                        IconButton(
-                                            onClick = { onDeleteClip(cap.id) },
-                                            modifier = Modifier.minimumInteractiveComponentSize().testTag("batch_caption_delete_$idx")
+                                        Box(
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .size(32.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(colors.card)
+                                                .clickable { onDeleteClip(cap.id) }
+                                                .testTag("batch_caption_delete_$idx"),
+                                            contentAlignment = Alignment.Center
                                         ) {
-                                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete caption", tint = colors.error, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete caption", tint = colors.error, modifier = Modifier.size(15.dp))
                                         }
                                     }
                                 }
-                                OutlinedTextField(
-                                    value = textVal,
-                                    onValueChange = { draftMap[cap.id] = it },
-                                    singleLine = false,
-                                    maxLines = 3,
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = colors.accent,
-                                        unfocusedBorderColor = colors.border,
-                                        focusedTextColor = colors.textPrimary,
-                                        unfocusedTextColor = colors.textPrimary
-                                    ),
-                                    modifier = Modifier.fillMaxWidth().testTag("batch_caption_input_$idx")
-                                )
+                                // Clean studio input surface
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(colors.canvas.copy(alpha = 0.7f))
+                                        .border(
+                                            0.6.dp,
+                                            if (isDirty) colors.clipBlue.copy(alpha = 0.55f) else colors.borderSubtle,
+                                            RoundedCornerShape(10.dp)
+                                        )
+                                        .padding(horizontal = 10.dp, vertical = 9.dp)
+                                ) {
+                                    androidx.compose.foundation.text.BasicTextField(
+                                        value = textVal,
+                                        onValueChange = { draftMap[cap.id] = it },
+                                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                            color = colors.textPrimary
+                                        ),
+                                        cursorBrush = androidx.compose.ui.graphics.SolidColor(colors.accent),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("batch_caption_input_$idx")
+                                    )
+                                }
                             }
+                        }
+                    }
+                }
+
+                // Sticky Bottom Action Bar
+                HorizontalDivider(color = colors.borderSubtle, thickness = 0.8.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.panel)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column {
+                        Text(
+                            text = if (modifiedCount == 0) "All changes saved" else "$modifiedCount edited line${if (modifiedCount == 1) "" else "s"}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (modifiedCount == 0) colors.textSecondary else colors.accent
+                        )
+                        Text(
+                            text = "Tap any timecode to scrub preview",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textMuted
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (modifiedCount > 0) {
+                            TextButton(
+                                onClick = {
+                                    sorted.forEach { draftMap[it.id] = it.textContent.ifBlank { it.name } }
+                                },
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("batch_caption_reset")
+                            ) {
+                                Text("Reset", color = colors.textSecondary)
+                            }
+                        }
+                        Button(
+                            onClick = { onSaveBatch(draftMap.toMap()) },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.accent,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("batch_caption_save")
+                        ) {
+                            Text("Save All", style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }
@@ -1883,5 +2114,6 @@ fun BatchCaptionEditorModal(
         }
     }
 }
+
 
 

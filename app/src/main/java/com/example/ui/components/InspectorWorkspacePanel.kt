@@ -162,6 +162,7 @@ fun InspectorWorkspacePanel(
     onBackFromEffectDetail: () -> Unit,
     onResetEffect: (String) -> Unit,
     onRemoveEffect: (String) -> Unit,
+    onApplyVisualEffectPreset: (com.example.engine.VisualEffectPreset) -> Unit = {},
     onUpdateEffectIntensity: (String, Float) -> Unit,
     onUpdateEffectParams: (String, Float?, Float?, Float?, String?) -> Unit,
     onUpdateEffectRange: (String, Long, Long) -> Unit,
@@ -654,7 +655,8 @@ fun InspectorWorkspacePanel(
                                 accentColor = colors.accent,
                                 onToggleViewMode = onToggleGridMode,
                                 onToggleSwitch = onToggleEffectSwitch,
-                                onOpenDetail = onOpenEffectDetail
+                                onOpenDetail = onOpenEffectDetail,
+                                onApplyPreset = onApplyVisualEffectPreset
                             )
                         }
                     }
@@ -1017,11 +1019,14 @@ private fun EffectsCatalogPane(
     accentColor: Color,
     onToggleViewMode: () -> Unit,
     onToggleSwitch: (EffectType) -> Unit,
-    onOpenDetail: (EffectType) -> Unit
+    onOpenDetail: (EffectType) -> Unit,
+    onApplyPreset: (com.example.engine.VisualEffectPreset) -> Unit = {}
 ) {
     val colors = LocalGradenColors.current
     var searchQuery by remember(isAudio) { mutableStateOf("") }
     var activeOnly by remember(isAudio) { mutableStateOf(false) }
+    var showPresetsTab by remember(isAudio) { mutableStateOf(false) }
+    var selectedPresetCategory by remember { mutableStateOf(com.example.engine.EffectPresetCategory.ALL) }
     val allForTab = remember(isAudio) { EffectType.entries.filter { it.isAudioEffect == isAudio } }
     val itemsList = remember(allForTab, clip.effects, searchQuery, activeOnly) {
         allForTab.filter { effType ->
@@ -1034,6 +1039,16 @@ private fun EffectsCatalogPane(
             matchesActive && matchesQuery
         }
     }
+    val presetsList = remember(selectedPresetCategory, searchQuery) {
+        val base = com.example.engine.EffectPresetsCatalog.byCategory(selectedPresetCategory)
+        val q = searchQuery.trim().lowercase(Locale.US)
+        if (q.isEmpty()) base
+        else base.filter { p ->
+            p.name.lowercase(Locale.US).contains(q) ||
+                p.category.label.lowercase(Locale.US).contains(q) ||
+                p.badge.lowercase(Locale.US).contains(q)
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
@@ -1041,17 +1056,57 @@ private fun EffectsCatalogPane(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = if (isAudio) "Audio Effects (${clip.effects.count { it.enabled }} active)"
-                else "Visual Effects (${clip.effects.count { it.enabled }} active)",
-                style = MaterialTheme.typography.labelLarge,
-                color = colors.textSecondary
-            )
+            if (!isAudio) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.panel)
+                        .border(0.6.dp, colors.borderSubtle, RoundedCornerShape(10.dp))
+                        .padding(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    listOf(
+                        Triple("Effects", !showPresetsTab && !activeOnly, "effects_tab_all"),
+                        Triple("Presets", showPresetsTab, "effects_tab_presets"),
+                        Triple("Active", !showPresetsTab && activeOnly, "effects_active_filter")
+                    ).forEach { (label, selected, tag) ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selected) accentColor.copy(alpha = 0.22f) else Color.Transparent)
+                                .clickable {
+                                    when (label) {
+                                        "Effects" -> { showPresetsTab = false; activeOnly = false }
+                                        "Presets" -> { showPresetsTab = true; activeOnly = false }
+                                        "Active" -> { showPresetsTab = false; activeOnly = true }
+                                    }
+                                }
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                                .testTag(tag),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (label == "Active") "Active (${clip.effects.count { it.enabled && !it.type.isAudioEffect }})" else label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) accentColor else colors.textSecondary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    text = "Audio Effects (${clip.effects.count { it.enabled && it.type.isAudioEffect }})",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.textSecondary
+                )
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (!isAudio) {
+                if (!isAudio && !showPresetsTab) {
                     val sharpActive = clip.effects.any { it.type == EffectType.SHARPEN && it.enabled }
                     Row(
                         modifier = Modifier
@@ -1059,114 +1114,131 @@ private fun EffectsCatalogPane(
                             .background(if (sharpActive) accentColor.copy(alpha = 0.22f) else colors.card)
                             .border(0.6.dp, if (sharpActive) accentColor else colors.border, RoundedCornerShape(10.dp))
                             .clickable { onOpenDetail(EffectType.SHARPEN) }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .padding(horizontal = 7.dp, vertical = 4.dp)
                             .testTag("effects_quick_sharpness"),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.AutoFixHigh,
                             contentDescription = "Open Sharpness tool",
                             tint = accentColor,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(13.dp)
                         )
                         Text(
-                            text = "Sharpness",
+                            text = "Sharp",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (sharpActive) accentColor else colors.textPrimary
                         )
                     }
                 }
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (activeOnly) accentColor.copy(alpha = 0.22f) else colors.card)
-                        .border(0.6.dp, if (activeOnly) accentColor else colors.border, RoundedCornerShape(10.dp))
-                        .clickable { activeOnly = !activeOnly }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                        .testTag("effects_active_filter"),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Active",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (activeOnly) accentColor else colors.textPrimary
-                    )
+                if (isAudio) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (activeOnly) accentColor.copy(alpha = 0.22f) else colors.card)
+                            .border(0.6.dp, if (activeOnly) accentColor else colors.border, RoundedCornerShape(10.dp))
+                            .clickable { activeOnly = !activeOnly }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .testTag("effects_active_filter"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Active",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (activeOnly) accentColor else colors.textPrimary
+                        )
+                    }
                 }
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(colors.card)
-                        .border(0.6.dp, colors.border, RoundedCornerShape(10.dp))
-                        .clickable(onClick = onToggleViewMode)
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                        .testTag("effects_view_mode_toggle"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = if (isGridMode) Icons.AutoMirrored.Rounded.List else Icons.Rounded.GridView,
-                        contentDescription = "Switch Grid or List",
-                        tint = accentColor,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = if (isGridMode) "List" else "Grid",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.textPrimary
-                    )
+                if (!showPresetsTab) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.card)
+                            .border(0.6.dp, colors.border, RoundedCornerShape(10.dp))
+                            .clickable(onClick = onToggleViewMode)
+                            .padding(horizontal = 7.dp, vertical = 4.dp)
+                            .testTag("effects_view_mode_toggle"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isGridMode) Icons.AutoMirrored.Rounded.List else Icons.Rounded.GridView,
+                            contentDescription = "Switch Grid or List",
+                            tint = accentColor,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = if (isGridMode) "List" else "Grid",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textPrimary
+                        )
+                    }
                 }
             }
         }
 
-        OutlinedTextField(
+        CompactSearchBar(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            placeholder = {
-                Text(
-                    text = if (isAudio) "Search audio effects…" else "Search effects (Sharpness, Glow, Blur…)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textMuted
-                )
+            placeholder = when {
+                isAudio -> "Search audio effects…"
+                showPresetsTab -> "Search presets (VHS, Neon, Bloom…)"
+                else -> "Search effects (Sharpness, Glow, Blur…)"
             },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = "Search effects",
-                    tint = colors.textSecondary,
-                    modifier = Modifier.size(16.dp)
-                )
-            },
-            trailingIcon = if (searchQuery.isNotEmpty()) {
-                {
-                    IconButton(
-                        onClick = { searchQuery = "" },
-                        modifier = Modifier.minimumInteractiveComponentSize()
+            accentColor = accentColor,
+            testTag = "effects_search_input"
+        )
+
+        if (!isAudio && showPresetsTab) {
+            // Category filter pills across top of Presets grid
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                com.example.engine.EffectPresetCategory.entries.forEach { cat ->
+                    val isCatSel = selectedPresetCategory == cat
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (isCatSel) accentColor else colors.card)
+                            .border(0.6.dp, if (isCatSel) accentColor else colors.borderSubtle, RoundedCornerShape(14.dp))
+                            .clickable { selectedPresetCategory = cat }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                            .testTag("effect_preset_cat_${cat.name.lowercase()}"),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Clear search",
-                            tint = colors.textSecondary,
-                            modifier = Modifier.size(16.dp)
+                        Text(
+                            text = cat.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isCatSel) MaterialTheme.colorScheme.onPrimary else colors.textSecondary
                         )
                     }
                 }
-            } else null,
-            singleLine = true,
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = accentColor,
-                unfocusedBorderColor = colors.borderSubtle,
-                focusedContainerColor = colors.panel,
-                unfocusedContainerColor = colors.panel,
-                focusedTextColor = colors.textPrimary,
-                unfocusedTextColor = colors.textPrimary
-            ),
-            textStyle = MaterialTheme.typography.bodySmall,
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("effects_search_input")
-        )
+            }
+
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 112.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 8.dp),
+                modifier = Modifier.fillMaxSize().testTag("effect_presets_grid")
+            ) {
+                items(presetsList, key = { it.id }) { preset ->
+                    val isApplied = clip.effects.any { it.enabled && it.presetName == preset.name }
+                    EffectPresetPreviewCard(
+                        preset = preset,
+                        isApplied = isApplied,
+                        accentColor = accentColor,
+                        onClick = { onApplyPreset(preset) }
+                    )
+                }
+            }
+            return@Column
+        }
 
         if (isGridMode) {
             LazyVerticalGrid(
@@ -1694,7 +1766,7 @@ private fun EffectResponseCurveCanvas(
                         val ratio = 1f + effect.secondaryParam * 7f
                         if (nx <= thresh) nx else thresh + (nx - thresh) / ratio
                     }
-                    EffectType.NOISE_REDUCTION, EffectType.VOICE_ISOLATION, EffectType.REMOVE_SILENCE -> {
+                    EffectType.NOISE_REDUCTION, EffectType.VOICE_ISOLATION, EffectType.DE_ECHO, EffectType.REMOVE_SILENCE -> {
                         val gate = evalIntensity * 0.45f
                         if (nx < gate) nx * 0.25f else (nx - gate * 0.75f) / (1f - gate * 0.75f).coerceAtLeast(0.2f)
                     }
@@ -2467,6 +2539,21 @@ private fun TransformInspectorPane(
                     onNextKeyframe = onNextKeyframe,
                     onResetValue = { onUpdateTransform(eval.copy(cropBottom = 0f)) },
                     testTagPrefix = "transform_crop_bottom"
+                )
+                KeyframeableSliderRow(
+                    label = "Border Radius",
+                    valueText = "${(eval.cropCornerRadius * 200).toInt()}%",
+                    value = eval.cropCornerRadius,
+                    valueRange = 0f..0.50f,
+                    hasKeyframeHere = hasKfHere,
+                    keyframeCount = clip.keyframes.size,
+                    accentColor = colors.accent,
+                    onValueChange = { onUpdateTransform(eval.copy(cropCornerRadius = it).clampedCrop()) },
+                    onToggleKeyframe = onToggleKeyframe,
+                    onPrevKeyframe = onPrevKeyframe,
+                    onNextKeyframe = onNextKeyframe,
+                    onResetValue = { onUpdateTransform(eval.copy(cropCornerRadius = 0f)) },
+                    testTagPrefix = "transform_crop_corner_radius"
                 )
             }
         }
@@ -3510,6 +3597,7 @@ private fun effectIcon(type: EffectType): ImageVector = when (type) {
     EffectType.AUTO_DUCK -> Icons.Rounded.SurroundSound
     EffectType.AUDIO_REVERB -> Icons.Rounded.AutoAwesome
     EffectType.AUDIO_ECHO -> Icons.Rounded.GraphicEq
+    EffectType.DE_ECHO -> Icons.Rounded.NoiseControlOff
     EffectType.CHORUS -> Icons.Rounded.Waves
     EffectType.FLANGER -> Icons.Rounded.Waves
     EffectType.PHASER -> Icons.Rounded.Waves
@@ -3521,7 +3609,7 @@ private fun effectIcon(type: EffectType): ImageVector = when (type) {
 }
 
 private fun effectBadgeColor(type: EffectType): Color = when (type) {
-    EffectType.NOISE_REDUCTION, EffectType.VOICE_ISOLATION, EffectType.NOISE_GATE -> Color(0xFF06B6D4)
+    EffectType.NOISE_REDUCTION, EffectType.VOICE_ISOLATION, EffectType.NOISE_GATE, EffectType.DE_ECHO -> Color(0xFF06B6D4)
     EffectType.COMPRESSOR, EffectType.LIMITER, EffectType.TRANSIENT_SHAPER -> Color(0xFF8B5CF6)
     EffectType.AUDIO_REVERB, EffectType.AUDIO_ECHO, EffectType.CHORUS -> Color(0xFF3B82F6)
     EffectType.FLANGER, EffectType.PHASER, EffectType.STEREO_WIDENER -> Color(0xFF0EA5E9)
@@ -3637,3 +3725,193 @@ private fun decodeTransitionPhoto(
     val bmp = android.graphics.BitmapFactory.decodeResource(context.resources, resId, opts) ?: return null
     bmp.asImageBitmap()
 }.getOrNull()
+
+/**
+ * Visual card previewing a curated effect preset directly on top of the bundled transition example
+ * photo assets (`transition_preview_a` / `transition_preview_b`), styled with live tint, contrast,
+ * saturation, glow, RGB split, scanlines, grain, pixel grid, edge ink, and vignette hints.
+ */
+@Composable
+private fun EffectPresetPreviewCard(
+    preset: com.example.engine.VisualEffectPreset,
+    isApplied: Boolean,
+    accentColor: Color,
+    onClick: () -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val colors = LocalGradenColors.current
+    val resId = if (preset.preview.useAltPreviewImage) {
+        com.example.R.drawable.transition_preview_b
+    } else {
+        com.example.R.drawable.transition_preview_a
+    }
+    val previewImg = remember(resId) { decodeTransitionPhoto(context, resId) }
+    val style = preset.preview
+
+    val colorFilter = remember(style.saturation, style.contrast, style.brightness) {
+        val cm = androidx.compose.ui.graphics.ColorMatrix().apply {
+            setToSaturation(style.saturation)
+        }
+        val c = style.contrast
+        val t = (1f - c) * 127.5f + style.brightness * 255f
+        val contrastArr = floatArrayOf(
+            c, 0f, 0f, 0f, t,
+            0f, c, 0f, 0f, t,
+            0f, 0f, c, 0f, t,
+            0f, 0f, 0f, 1f, 0f
+        )
+        cm.timesAssign(androidx.compose.ui.graphics.ColorMatrix(contrastArr))
+        androidx.compose.ui.graphics.ColorFilter.colorMatrix(cm)
+    }
+
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (isApplied) colors.cardHigh else colors.panel)
+            .border(
+                width = if (isApplied) 1.5.dp else 0.7.dp,
+                color = if (isApplied) accentColor else colors.borderSubtle,
+                shape = RoundedCornerShape(12.dp)
+            )
+            .clickable(onClick = onClick)
+            .testTag("effect_preset_card_${preset.id}")
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 10f)
+                .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                .background(Color(0xFF0C0D12))
+        ) {
+            if (previewImg != null) {
+                androidx.compose.foundation.Image(
+                    bitmap = previewImg,
+                    contentDescription = preset.name,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    colorFilter = colorFilter,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            if (style.tintAlpha > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(style.tintHex).copy(alpha = style.tintAlpha))
+                )
+            }
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                if (style.hasRgbSplit) {
+                    drawRect(
+                        color = Color(0x55FF1744),
+                        topLeft = Offset(0f, 0f),
+                        size = androidx.compose.ui.geometry.Size(size.width * 0.08f, size.height)
+                    )
+                    drawRect(
+                        color = Color(0x5500E5FF),
+                        topLeft = Offset(size.width * 0.92f, 0f),
+                        size = androidx.compose.ui.geometry.Size(size.width * 0.08f, size.height)
+                    )
+                }
+                if (style.hasScanlines) {
+                    var y = 3f
+                    while (y < size.height) {
+                        drawLine(
+                            color = Color.Black.copy(alpha = 0.24f),
+                            start = Offset(0f, y),
+                            end = Offset(size.width, y),
+                            strokeWidth = 1f
+                        )
+                        y += 4.5f
+                    }
+                }
+                if (style.hasPixelate) {
+                    val step = 10f
+                    var x = step
+                    while (x < size.width) {
+                        drawLine(Color.Black.copy(alpha = 0.16f), Offset(x, 0f), Offset(x, size.height), 0.7f)
+                        x += step
+                    }
+                    var y = step
+                    while (y < size.height) {
+                        drawLine(Color.Black.copy(alpha = 0.16f), Offset(0f, y), Offset(size.width, y), 0.7f)
+                        y += step
+                    }
+                }
+                if (style.hasGrain) {
+                    val rng = kotlin.random.Random(preset.id.hashCode())
+                    repeat(54) {
+                        val gx = rng.nextFloat() * size.width
+                        val gy = rng.nextFloat() * size.height
+                        drawCircle(
+                            color = if (it % 2 == 0) Color.White.copy(alpha = 0.3f) else Color.Black.copy(alpha = 0.28f),
+                            radius = 1.2f,
+                            center = Offset(gx, gy)
+                        )
+                    }
+                }
+                if (style.glowAlpha > 0f) {
+                    drawCircle(
+                        brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                            colors = listOf(
+                                Color(style.glowColorHex).copy(alpha = style.glowAlpha),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.5f, size.height * 0.45f),
+                            radius = maxOf(size.width, size.height) * 0.55f
+                        ),
+                        center = Offset(size.width * 0.5f, size.height * 0.45f),
+                        radius = maxOf(size.width, size.height) * 0.55f
+                    )
+                }
+                if (style.vignetteAlpha > 0f) {
+                    drawRect(
+                        brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.Black.copy(alpha = style.vignetteAlpha)
+                            ),
+                            center = Offset(size.width * 0.5f, size.height * 0.5f),
+                            radius = maxOf(size.width, size.height) * 0.65f
+                        )
+                    )
+                }
+                if (style.hasEdgeLines) {
+                    drawRect(
+                        color = Color.White.copy(alpha = 0.45f),
+                        style = Stroke(width = 2.dp.toPx())
+                    )
+                }
+            }
+            // Badge pill in top-right corner
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(Color.Black.copy(alpha = 0.68f))
+                    .padding(horizontal = 5.dp, vertical = 1.dp)
+            ) {
+                Text(
+                    text = preset.badge,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isApplied) accentColor else Color.White
+                )
+            }
+        }
+        Column(modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp)) {
+            Text(
+                text = preset.name,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
+                color = if (isApplied) accentColor else colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${preset.effects.size} FX · ${preset.category.label}",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textMuted,
+                maxLines = 1
+            )
+        }
+    }
+}
