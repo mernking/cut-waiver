@@ -499,7 +499,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                     project = state.project,
                     playheadMs = state.playheadMs,
                     bypassGradeForClipId = bypassId,
-                    fastPlaybackMode = state.appSettings.previewQualityRatio != PreviewQualityRatio.RATIO_1_1,
+                    fastPlaybackMode = req.fastMode || state.isPlaying,
                     previewRatio = state.appSettings.previewQualityRatio,
                     proxyRatio = state.appSettings.proxyRatio
                 )
@@ -2714,10 +2714,13 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private suspend fun extractMissingWaveformsForProject(proj: GradenProject) {
-        val needsClips = proj.clips.filter {
-            it.type == MediaType.AUDIO &&
-                (it.waveformPeaks.isEmpty() || it.waveformPeaks.all { p -> p <= 0.001f }) &&
-                it.uriString.isNotBlank()
+        val assetsById = proj.assets.associateBy { it.id }
+        val needsClips = proj.clips.filter { clip ->
+            val clipMayHaveAudio = clip.type == MediaType.AUDIO ||
+                (clip.type == MediaType.VIDEO && (assetsById[clip.assetId]?.hasAudio != false))
+            clipMayHaveAudio &&
+                (clip.waveformPeaks.isEmpty() || clip.waveformPeaks.all { p -> p <= 0.001f }) &&
+                clip.uriString.isNotBlank()
         }
         val needsAssets = proj.assets.filter {
             it.hasAudio &&
@@ -2877,41 +2880,202 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         refreshMissingThumbnails()
     }
 
+    fun splitAllTracksAtPlayhead() {
+        val playhead = _uiState.value.playheadMs
+        val current = _uiState.value.project
+        val (nextClips, count) = TimelineEngine.splitAllAtPlayhead(
+            tracks = current.tracks,
+            clips = current.clips,
+            playheadMs = playhead
+        )
+        if (count == 0) {
+            _uiState.update { it.copy(statusToast = "Move playhead inside at least one clip to split all") }
+            return
+        }
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(clips = nextClips)
+        }
+        _uiState.update {
+            it.copy(
+                selectedClipIds = emptySet(),
+                contextMenuClipId = null,
+                statusToast = "Split $count ${if (count == 1) "clip" else "clips"} across all tracks"
+            )
+        }
+        refreshMissingThumbnails()
+    }
+
+    fun deleteBackwardAtPlayhead() {
+        val playhead = _uiState.value.playheadMs
+        if (playhead <= 0L) {
+            _uiState.update { it.copy(statusToast = "Move playhead forward to delete backward") }
+            return
+        }
+        val current = _uiState.value.project
+        val result = TimelineEngine.deleteBackwardAtPlayhead(
+            tracks = current.tracks,
+            clips = current.clips,
+            playheadMs = playhead
+        )
+        if (result.deletedCount == 0 && result.trimmedCount == 0) {
+            _uiState.update { it.copy(statusToast = "Nothing before playhead to delete") }
+            return
+        }
+        commitProjectMutation(recordUndo = true, pruneEmpty = true) { proj ->
+            proj.copy(clips = result.clips)
+        }
+        _uiState.update {
+            it.copy(
+                playheadMs = 0L,
+                selectedClipIds = emptySet(),
+                contextMenuClipId = null,
+                activeInspectorTab = ActiveInspectorTab.NONE,
+                statusToast = "Deleted backward (${result.deletedCount} removed, ${result.trimmedCount} trimmed)"
+            )
+        }
+        syncPlayerLayers(exact = true)
+        requestRenderFrame(computeScopes = false, fastMode = false)
+        refreshMissingThumbnails()
+    }
+
+    fun deleteForwardAtPlayhead() {
+        val playhead = _uiState.value.playheadMs
+        val current = _uiState.value.project
+        val result = TimelineEngine.deleteForwardAtPlayhead(
+            tracks = current.tracks,
+            clips = current.clips,
+            playheadMs = playhead
+        )
+        if (result.deletedCount == 0 && result.trimmedCount == 0) {
+            _uiState.update { it.copy(statusToast = "Nothing after playhead to delete") }
+            return
+        }
+        commitProjectMutation(recordUndo = true, pruneEmpty = true) { proj ->
+            proj.copy(clips = result.clips)
+        }
+        _uiState.update {
+            it.copy(
+                selectedClipIds = emptySet(),
+                contextMenuClipId = null,
+                activeInspectorTab = ActiveInspectorTab.NONE,
+                statusToast = "Deleted forward (${result.deletedCount} removed, ${result.trimmedCount} trimmed)"
+            )
+        }
+        syncPlayerLayers(exact = true)
+        requestRenderFrame(computeScopes = false, fastMode = false)
+        refreshMissingThumbnails()
+    }
+
+    private fun remapEffectToDuration(
+        fx: ClipEffect,
+        srcDurMs: Long,
+        dstDurMs: Long
+    ): ClipEffect {
+        val safeDst = dstDurMs.coerceAtLeast(150L)
+        val safeSrc = srcDurMs.coerceAtLeast(0L)
+        val coversFullSource = safeSrc <= 0L || (fx.rangeStartMs <= 200L && fx.rangeEndMs >= safeSrc - 200L)
+        val minSpan = 150L.coerceAtMost(safeDst)
+
+        val (newStart, newEnd, scale) = if (coversFullSource) {
+            Triple(0L, safeDst, if (safeSrc > 0L) safeDst.toDouble() / safeSrc.toDouble() else 1.0)
+        } else {
+            val ratio = safeDst.toDouble() / safeSrc.toDouble()
+            val s = (fx.rangeStartMs * ratio).toLong().coerceIn(0L, (safeDst - minSpan).coerceAtLeast(0L))
+            val e = (fx.rangeEndMs * ratio).toLong().coerceIn(s + minSpan, safeDst)
+            Triple(s, e, ratio)
+        }
+        val remappedKfs = fx.keyframes.map { kf ->
+            kf.copy(timeOffsetMs = (kf.timeOffsetMs * scale).toLong().coerceIn(newStart, newEnd))
+        }
+        return fx.copy(
+            id = UUID.randomUUID().toString(),
+            rangeStartMs = newStart,
+            rangeEndMs = newEnd,
+            keyframes = remappedKfs
+        )
+    }
+
+    private fun remapMaskToDuration(
+        mask: ClipMask,
+        srcDurMs: Long,
+        dstDurMs: Long
+    ): ClipMask {
+        val safeDst = dstDurMs.coerceAtLeast(150L)
+        val safeSrc = srcDurMs.coerceAtLeast(0L)
+        val coversFullSource = safeSrc <= 0L || (mask.rangeStartMs <= 200L && mask.rangeEndMs >= safeSrc - 200L)
+        val minSpan = 150L.coerceAtMost(safeDst)
+
+        val (newStart, newEnd, scale) = if (coversFullSource) {
+            Triple(0L, safeDst, if (safeSrc > 0L) safeDst.toDouble() / safeSrc.toDouble() else 1.0)
+        } else {
+            val ratio = safeDst.toDouble() / safeSrc.toDouble()
+            val s = (mask.rangeStartMs * ratio).toLong().coerceIn(0L, (safeDst - minSpan).coerceAtLeast(0L))
+            val e = (mask.rangeEndMs * ratio).toLong().coerceIn(s + minSpan, safeDst)
+            Triple(s, e, ratio)
+        }
+        val remappedKfs = mask.keyframes.map { kf ->
+            kf.copy(timeOffsetMs = (kf.timeOffsetMs * scale).toLong().coerceIn(newStart, newEnd))
+        }
+        return mask.copy(
+            id = UUID.randomUUID().toString(),
+            rangeStartMs = newStart,
+            rangeEndMs = newEnd,
+            keyframes = remappedKfs
+        )
+    }
+
     fun copyClipEffects(clipId: String) {
         val clip = _uiState.value.project.clips.firstOrNull { it.id == clipId } ?: return
         val isAudio = clip.type == MediaType.AUDIO
-        val copied = if (isAudio) {
-            CopiedClipEffects(
-                isAudioSource = true,
-                sourceClipName = clip.name,
-                effects = clip.effects.filter { it.type.isAudioEffect },
-                eqLowDb = clip.eqLowDb,
-                eqMidDb = clip.eqMidDb,
-                eqHighDb = clip.eqHighDb,
-                pitchSemitones = clip.pitchSemitones,
-                pan = clip.pan,
-                fadeInMs = clip.fadeInMs,
-                fadeOutMs = clip.fadeOutMs,
-                transitionIn = clip.transitionIn,
-                transitionOut = clip.transitionOut
-            )
+        val nonDefaultAudioMix = clip.eqLowDb != 0f || clip.eqMidDb != 0f || clip.eqHighDb != 0f ||
+            clip.pitchSemitones != 0f || clip.pan != 0f || clip.fadeInMs > 0L || clip.fadeOutMs > 0L
+        val copiedFx = if (isAudio) {
+            clip.effects.filter { it.type.isAudioEffect }
         } else {
-            CopiedClipEffects(
-                isAudioSource = false,
-                sourceClipName = clip.name,
-                effects = clip.effects.filter { !it.type.isAudioEffect },
-                colorGrade = clip.colorGrade,
-                chromaKeyColorHex = clip.chromaKeyColorHex,
-                masks = clip.masks,
-                transitionIn = clip.transitionIn,
-                transitionOut = clip.transitionOut
-            )
+            // Preserve both visual FX and any audio FX attached to video clips
+            clip.effects
         }
+        val hasGrade = !isAudio && !clip.colorGrade.isNeutral
+        val hasMasks = !isAudio && clip.masks.isNotEmpty()
+        val hasTransitions = clip.transitionIn != null || clip.transitionOut != null
+        val copied = CopiedClipEffects(
+            isAudioSource = isAudio,
+            sourceClipName = clip.name,
+            sourceDurationMs = clip.durationMs.coerceAtLeast(1L),
+            effects = copiedFx,
+            colorGrade = if (hasGrade) clip.colorGrade else null,
+            chromaKeyColorHex = if (!isAudio && copiedFx.any { it.type == EffectType.CHROMA_KEY }) clip.chromaKeyColorHex else null,
+            masks = if (isAudio) emptyList() else clip.masks,
+            hasAudioMix = isAudio || nonDefaultAudioMix,
+            eqLowDb = clip.eqLowDb,
+            eqMidDb = clip.eqMidDb,
+            eqHighDb = clip.eqHighDb,
+            pitchSemitones = clip.pitchSemitones,
+            pan = clip.pan,
+            fadeInMs = clip.fadeInMs,
+            fadeOutMs = clip.fadeOutMs,
+            transitionIn = clip.transitionIn,
+            transitionOut = clip.transitionOut
+        )
+
+        val parts = buildList {
+            if (copiedFx.isNotEmpty()) add("${copiedFx.size} FX")
+            if (hasGrade) add("Color Grade")
+            if (hasMasks) add("${clip.masks.size} ${if (clip.masks.size == 1) "mask" else "masks"}")
+            if (hasTransitions) add("Transitions")
+            if (nonDefaultAudioMix) add("Audio Mix")
+        }
+        val toast = if (parts.isEmpty()) {
+            "No effects found on ${clip.name}"
+        } else {
+            "Copied ${parts.joinToString(" + ")} from ${clip.name}"
+        }
+
         _uiState.update {
             it.copy(
                 copiedEffects = copied,
                 contextMenuClipId = null,
-                statusToast = "Copied effects from ${clip.name}"
+                statusToast = toast
             )
         }
     }
@@ -2920,67 +3084,103 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         val copied = _uiState.value.copiedEffects ?: return
         val destClip = _uiState.value.project.clips.firstOrNull { it.id == clipId } ?: return
         val isDestAudio = destClip.type == MediaType.AUDIO
-        if (copied.isAudioSource != isDestAudio) {
+        val isDestVideo = destClip.type == MediaType.VIDEO
+        val (copiedAudioFx, copiedVisualFx) = copied.effects.partition { it.type.isAudioEffect }
+
+        val canPasteVisual = !isDestAudio && !copied.isAudioSource && (
+            copiedVisualFx.isNotEmpty() ||
+                copied.colorGrade != null ||
+                copied.masks.isNotEmpty() ||
+                copied.chromaKeyColorHex != null
+            )
+        val canPasteAudio = (isDestAudio || isDestVideo) && (
+            copiedAudioFx.isNotEmpty() || copied.hasAudioMix || copied.isAudioSource
+            )
+        val canPasteTransitions = copied.transitionIn != null || copied.transitionOut != null
+
+        if (!canPasteVisual && !canPasteAudio && !canPasteTransitions) {
             _uiState.update {
                 it.copy(
                     contextMenuClipId = null,
-                    statusToast = if (copied.isAudioSource) "Copied audio effects can only paste onto Audio clips"
-                    else "Copied visual effects cannot paste onto Audio clips"
+                    statusToast = if (isDestAudio && !copied.isAudioSource) {
+                        "No audio effects copied from ${copied.sourceClipName}"
+                    } else {
+                        "Nothing to paste from ${copied.sourceClipName}"
+                    }
                 )
             }
             return
         }
+
+        val srcDur = copied.sourceDurationMs
+        val appliedParts = mutableListOf<String>()
+
         commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
             proj.copy(clips = proj.clips.map { c ->
                 if (c.id != clipId) c
                 else {
-                    val dur = c.durationMs.coerceAtLeast(300L)
-                    val clonedFx = copied.effects.map { fx ->
-                        fx.copy(
-                            id = UUID.randomUUID().toString(),
-                            rangeStartMs = fx.rangeStartMs.coerceIn(0L, (dur - 150L).coerceAtLeast(0L)),
-                            rangeEndMs = fx.rangeEndMs.coerceIn(150L.coerceAtMost(dur), dur)
-                        )
+                    val dur = c.durationMs.coerceAtLeast(150L)
+                    val clonedVisualFx = if (canPasteVisual) {
+                        copiedVisualFx.map { remapEffectToDuration(it, srcDur, dur) }
+                    } else {
+                        c.effects.filterNot { it.type.isAudioEffect }
                     }
+                    val clonedAudioFx = if (canPasteAudio) {
+                        copiedAudioFx.map { remapEffectToDuration(it, srcDur, dur) }
+                    } else {
+                        c.effects.filter { it.type.isAudioEffect }
+                    }
+                    val clonedMasks = if (!isDestAudio && copied.masks.isNotEmpty()) {
+                        copied.masks.map { remapMaskToDuration(it, srcDur, dur) }
+                    } else {
+                        c.masks
+                    }
+
                     if (isDestAudio) {
-                        val preservedVisual = c.effects.filterNot { it.type.isAudioEffect }
                         c.copy(
-                            effects = preservedVisual + clonedFx,
-                            eqLowDb = copied.eqLowDb,
-                            eqMidDb = copied.eqMidDb,
-                            eqHighDb = copied.eqHighDb,
-                            pitchSemitones = copied.pitchSemitones,
-                            pan = copied.pan,
-                            fadeInMs = copied.fadeInMs.coerceIn(0L, dur / 2),
-                            fadeOutMs = copied.fadeOutMs.coerceIn(0L, dur / 2),
-                            transitionIn = copied.transitionIn,
-                            transitionOut = copied.transitionOut
+                            effects = clonedAudioFx,
+                            eqLowDb = if (copied.hasAudioMix || copied.isAudioSource) copied.eqLowDb else c.eqLowDb,
+                            eqMidDb = if (copied.hasAudioMix || copied.isAudioSource) copied.eqMidDb else c.eqMidDb,
+                            eqHighDb = if (copied.hasAudioMix || copied.isAudioSource) copied.eqHighDb else c.eqHighDb,
+                            pitchSemitones = if (copied.hasAudioMix || copied.isAudioSource) copied.pitchSemitones else c.pitchSemitones,
+                            pan = if (copied.hasAudioMix || copied.isAudioSource) copied.pan else c.pan,
+                            fadeInMs = if (copied.hasAudioMix || copied.isAudioSource) copied.fadeInMs.coerceIn(0L, dur / 2) else c.fadeInMs,
+                            fadeOutMs = if (copied.hasAudioMix || copied.isAudioSource) copied.fadeOutMs.coerceIn(0L, dur / 2) else c.fadeOutMs,
+                            transitionIn = copied.transitionIn ?: c.transitionIn,
+                            transitionOut = copied.transitionOut ?: c.transitionOut
                         )
                     } else {
-                        val preservedAudio = c.effects.filter { it.type.isAudioEffect }
-                        val clonedMasks = copied.masks.map { m ->
-                            m.copy(
-                                id = UUID.randomUUID().toString(),
-                                rangeStartMs = m.rangeStartMs.coerceIn(0L, (dur - 150L).coerceAtLeast(0L)),
-                                rangeEndMs = m.rangeEndMs.coerceIn(150L.coerceAtMost(dur), dur)
-                            )
-                        }
                         c.copy(
-                            effects = preservedAudio + clonedFx,
+                            effects = clonedVisualFx + clonedAudioFx,
                             colorGrade = copied.colorGrade ?: c.colorGrade,
                             chromaKeyColorHex = copied.chromaKeyColorHex ?: c.chromaKeyColorHex,
                             masks = clonedMasks,
-                            transitionIn = copied.transitionIn,
-                            transitionOut = copied.transitionOut
+                            eqLowDb = if (isDestVideo && copied.hasAudioMix) copied.eqLowDb else c.eqLowDb,
+                            eqMidDb = if (isDestVideo && copied.hasAudioMix) copied.eqMidDb else c.eqMidDb,
+                            eqHighDb = if (isDestVideo && copied.hasAudioMix) copied.eqHighDb else c.eqHighDb,
+                            pitchSemitones = if (isDestVideo && copied.hasAudioMix) copied.pitchSemitones else c.pitchSemitones,
+                            pan = if (isDestVideo && copied.hasAudioMix) copied.pan else c.pan,
+                            fadeInMs = if (isDestVideo && copied.hasAudioMix) copied.fadeInMs.coerceIn(0L, dur / 2) else c.fadeInMs,
+                            fadeOutMs = if (isDestVideo && copied.hasAudioMix) copied.fadeOutMs.coerceIn(0L, dur / 2) else c.fadeOutMs,
+                            transitionIn = copied.transitionIn ?: c.transitionIn,
+                            transitionOut = copied.transitionOut ?: c.transitionOut
                         )
                     }
                 }
             })
         }
+
+        if (canPasteVisual && copiedVisualFx.isNotEmpty()) appliedParts.add("${copiedVisualFx.size} visual FX")
+        if (canPasteAudio && copiedAudioFx.isNotEmpty()) appliedParts.add("${copiedAudioFx.size} audio FX")
+        if (canPasteVisual && copied.colorGrade != null) appliedParts.add("Color Grade")
+        if (!isDestAudio && copied.masks.isNotEmpty()) appliedParts.add("${copied.masks.size} ${if (copied.masks.size == 1) "mask" else "masks"}")
+        if (canPasteTransitions) appliedParts.add("Transitions")
+        if (canPasteAudio && copied.hasAudioMix && copiedAudioFx.isEmpty()) appliedParts.add("Audio Mix")
+
         _uiState.update {
             it.copy(
                 contextMenuClipId = null,
-                statusToast = "Pasted effects from ${copied.sourceClipName}"
+                statusToast = "Pasted ${appliedParts.joinToString(" + ").ifBlank { "effects" }} onto ${destClip.name}"
             )
         }
     }
@@ -3877,15 +4077,19 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     fun createNewProject(
         name: String,
         aspectPreset: SocialAspectPreset = SocialAspectPreset.LANDSCAPE_16_9,
-        fps: Int = 30
+        fps: Int = 30,
+        customWidth: Int? = null,
+        customHeight: Int? = null
     ) {
         viewModelScope.launch {
             val cleanName = name.trim().ifBlank { "Cweaver ${aspectPreset.ratioLabel}" }
+            val resolvedWidth = customWidth?.coerceAtLeast(320) ?: aspectPreset.width
+            val resolvedHeight = customHeight?.coerceAtLeast(320) ?: aspectPreset.height
             val fresh = GradenProject(
                 name = cleanName,
                 fps = fps,
-                width = aspectPreset.width,
-                height = aspectPreset.height,
+                width = resolvedWidth,
+                height = resolvedHeight,
                 aspectLabel = aspectPreset.ratioLabel,
                 proxyEnabled = true,
                 tracks = listOf(
@@ -3905,7 +4109,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                     selectedClipIds = emptySet(),
                     showProjectsSheet = false,
                     showNewProjectDialog = false,
-                    exportSettings = it.exportSettings.copy(fps = fps, customWidth = aspectPreset.width, customHeight = aspectPreset.height),
+                    exportSettings = it.exportSettings.copy(fps = fps, customWidth = resolvedWidth, customHeight = resolvedHeight),
                     hasUnsavedChanges = false,
                     canUndo = false,
                     canRedo = false

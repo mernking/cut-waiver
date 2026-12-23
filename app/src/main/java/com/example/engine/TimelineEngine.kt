@@ -642,62 +642,276 @@ object TimelineEngine {
         }
 
         return clips.flatMap { c ->
-            if (c.id !in idsToSplit) {
+            if (c.id !in idsToSplit) listOf(c)
+            else splitSingleClip(c, playheadMs, newRightGroupId)
+        }
+    }
+
+    /**
+     * Splits every clip across all unlocked tracks that spans [playheadMs] (with a 150ms edge guard).
+     * Linked video/audio pairs that are both cut at [playheadMs] keep matching right-half group IDs.
+     * Returns Pair(updatedClips, numberOfClipsSplit).
+     */
+    fun splitAllAtPlayhead(
+        tracks: List<TimelineTrack>,
+        clips: List<TimelineClip>,
+        playheadMs: Long
+    ): Pair<List<TimelineClip>, Int> {
+        val lockedTrackIds = tracks.filter { it.isLocked }.map { it.id }.toSet()
+        val rightGroupByOldGroup = HashMap<String, String>()
+        var splitCount = 0
+
+        val updated = clips.flatMap { c ->
+            if (c.trackId in lockedTrackIds ||
+                playheadMs <= c.startTimeMs + 150L ||
+                playheadMs >= c.endTimeMs - 150L
+            ) {
                 listOf(c)
             } else {
-                val firstDuration = playheadMs - c.startTimeMs
-                val secondDuration = c.durationMs - firstDuration
-
-                val leftKeyframes = c.keyframes.filter { it.timeOffsetMs < firstDuration }
-                val rightKeyframes = c.keyframes
-                    .filter { it.timeOffsetMs >= firstDuration }
-                    .map { it.copy(timeOffsetMs = (it.timeOffsetMs - firstDuration).coerceAtLeast(0L)) }
-
-                val leftEffects = c.effects.mapNotNull { eff ->
-                    if (eff.rangeStartMs >= firstDuration) null
-                    else eff.copy(
-                        rangeEndMs = eff.rangeEndMs.coerceAtMost(firstDuration),
-                        keyframes = eff.keyframes.filter { it.timeOffsetMs < firstDuration }
-                    )
+                splitCount++
+                val rightGroupId = c.linkedGroupId?.let { oldGid ->
+                    rightGroupByOldGroup.getOrPut(oldGid) { UUID.randomUUID().toString() }
                 }
-                val rightEffects = c.effects.mapNotNull { eff ->
-                    if (eff.rangeEndMs <= firstDuration) null
-                    else eff.copy(
-                        id = UUID.randomUUID().toString(),
-                        rangeStartMs = (eff.rangeStartMs - firstDuration).coerceAtLeast(0L),
-                        rangeEndMs = (eff.rangeEndMs - firstDuration).coerceIn(0L, secondDuration),
-                        keyframes = eff.keyframes
-                            .filter { it.timeOffsetMs >= firstDuration }
-                            .map { it.copy(timeOffsetMs = (it.timeOffsetMs - firstDuration).coerceAtLeast(0L)) }
-                    )
-                }
-
-                val leftHalf = c.copy(
-                    durationMs = firstDuration,
-                    fadeInMs = c.fadeInMs.coerceAtMost(firstDuration / 2L),
-                    fadeOutMs = 0L,
-                    keyframes = leftKeyframes,
-                    effects = leftEffects,
-                    transitionOut = null,
-                    thumbnailPaths = emptyList()
-                )
-                val rightHalf = c.copy(
-                    id = UUID.randomUUID().toString(),
-                    startTimeMs = playheadMs,
-                    trimStartMs = c.trimStartMs + (firstDuration * c.speed).toLong(),
-                    durationMs = secondDuration,
-                    fadeInMs = 0L,
-                    fadeOutMs = c.fadeOutMs.coerceAtMost(secondDuration / 2L),
-                    linkedGroupId = newRightGroupId,
-                    keyframes = rightKeyframes,
-                    effects = rightEffects,
-                    transitionIn = null,
-                    transitionOut = c.transitionOut,
-                    thumbnailPaths = emptyList()
-                )
-                listOf(leftHalf, rightHalf)
+                splitSingleClip(c, playheadMs, rightGroupId)
             }
         }
+        return updated to splitCount
+    }
+
+    data class CutCompositionResult(
+        val clips: List<TimelineClip>,
+        val deletedCount: Int,
+        val trimmedCount: Int
+    )
+
+    /**
+     * Removes everything before [playheadMs] on all unlocked tracks, trims spanning clips
+     * cleanly from the left (advancing trimStartMs & shifting keyframes/effects/masks),
+     * and shifts remaining unlocked clips left so [playheadMs] becomes 0:00.
+     */
+    fun deleteBackwardAtPlayhead(
+        tracks: List<TimelineTrack>,
+        clips: List<TimelineClip>,
+        playheadMs: Long
+    ): CutCompositionResult {
+        val cutMs = playheadMs.coerceAtLeast(0L)
+        if (cutMs <= 0L) return CutCompositionResult(clips, 0, 0)
+        val lockedTrackIds = tracks.filter { it.isLocked }.map { it.id }.toSet()
+        var deletedCount = 0
+        var trimmedCount = 0
+
+        val updated = clips.mapNotNull { c ->
+            if (c.trackId in lockedTrackIds) return@mapNotNull c
+            when {
+                c.endTimeMs <= cutMs -> {
+                    deletedCount++
+                    null
+                }
+                c.startTimeMs < cutMs -> {
+                    val removedLocal = cutMs - c.startTimeMs
+                    val remaining = c.durationMs - removedLocal
+                    if (remaining < 150L) {
+                        deletedCount++
+                        null
+                    } else {
+                        trimmedCount++
+                        c.copy(
+                            startTimeMs = 0L,
+                            trimStartMs = c.trimStartMs + (removedLocal * c.speed).toLong(),
+                            durationMs = remaining,
+                            fadeInMs = 0L,
+                            fadeOutMs = c.fadeOutMs.coerceAtMost(remaining / 2L),
+                            keyframes = c.keyframes
+                                .filter { it.timeOffsetMs >= removedLocal }
+                                .map { it.copy(timeOffsetMs = (it.timeOffsetMs - removedLocal).coerceAtLeast(0L)) },
+                            effects = c.effects.mapNotNull { eff ->
+                                if (eff.rangeEndMs <= removedLocal) null
+                                else eff.copy(
+                                    rangeStartMs = (eff.rangeStartMs - removedLocal).coerceAtLeast(0L),
+                                    rangeEndMs = (eff.rangeEndMs - removedLocal).coerceIn(0L, remaining),
+                                    keyframes = eff.keyframes
+                                        .filter { it.timeOffsetMs >= removedLocal }
+                                        .map { it.copy(timeOffsetMs = (it.timeOffsetMs - removedLocal).coerceAtLeast(0L)) }
+                                )
+                            },
+                            masks = c.masks.mapNotNull { m ->
+                                if (m.rangeEndMs <= removedLocal) null
+                                else m.copy(
+                                    rangeStartMs = (m.rangeStartMs - removedLocal).coerceAtLeast(0L),
+                                    rangeEndMs = (m.rangeEndMs - removedLocal).coerceIn(0L, remaining),
+                                    keyframes = m.keyframes
+                                        .filter { it.timeOffsetMs >= removedLocal }
+                                        .map { it.copy(timeOffsetMs = (it.timeOffsetMs - removedLocal).coerceAtLeast(0L)) }
+                                )
+                            },
+                            wordTimings = c.wordTimings
+                                .filter { it.endMs > removedLocal }
+                                .map { w ->
+                                    w.copy(
+                                        startMs = (w.startMs - removedLocal).coerceAtLeast(0L),
+                                        endMs = (w.endMs - removedLocal).coerceIn(1L, remaining)
+                                    )
+                                },
+                            transitionIn = null,
+                            thumbnailPaths = emptyList()
+                        )
+                    }
+                }
+                else -> c.copy(startTimeMs = (c.startTimeMs - cutMs).coerceAtLeast(0L))
+            }
+        }
+        return CutCompositionResult(updated, deletedCount, trimmedCount)
+    }
+
+    /**
+     * Removes everything after [playheadMs] on all unlocked tracks and trims spanning clips
+     * cleanly at [playheadMs] to give a crisp end to the composition.
+     */
+    fun deleteForwardAtPlayhead(
+        tracks: List<TimelineTrack>,
+        clips: List<TimelineClip>,
+        playheadMs: Long
+    ): CutCompositionResult {
+        val cutMs = playheadMs.coerceAtLeast(0L)
+        val lockedTrackIds = tracks.filter { it.isLocked }.map { it.id }.toSet()
+        var deletedCount = 0
+        var trimmedCount = 0
+
+        val updated = clips.mapNotNull { c ->
+            if (c.trackId in lockedTrackIds) return@mapNotNull c
+            when {
+                c.startTimeMs >= cutMs -> {
+                    deletedCount++
+                    null
+                }
+                c.endTimeMs > cutMs -> {
+                    val keepDuration = cutMs - c.startTimeMs
+                    if (keepDuration < 150L) {
+                        deletedCount++
+                        null
+                    } else {
+                        trimmedCount++
+                        c.copy(
+                            durationMs = keepDuration,
+                            fadeInMs = c.fadeInMs.coerceAtMost(keepDuration / 2L),
+                            fadeOutMs = 0L,
+                            keyframes = c.keyframes.filter { it.timeOffsetMs <= keepDuration },
+                            effects = c.effects.mapNotNull { eff ->
+                                if (eff.rangeStartMs >= keepDuration) null
+                                else eff.copy(
+                                    rangeEndMs = eff.rangeEndMs.coerceAtMost(keepDuration),
+                                    keyframes = eff.keyframes.filter { it.timeOffsetMs <= keepDuration }
+                                )
+                            },
+                            masks = c.masks.mapNotNull { m ->
+                                if (m.rangeStartMs >= keepDuration) null
+                                else m.copy(
+                                    rangeEndMs = m.rangeEndMs.coerceAtMost(keepDuration),
+                                    keyframes = m.keyframes.filter { it.timeOffsetMs <= keepDuration }
+                                )
+                            },
+                            wordTimings = c.wordTimings
+                                .filter { it.startMs < keepDuration }
+                                .map { w -> w.copy(endMs = w.endMs.coerceAtMost(keepDuration)) },
+                            transitionOut = null,
+                            thumbnailPaths = emptyList()
+                        )
+                    }
+                }
+                else -> c
+            }
+        }
+        return CutCompositionResult(updated, deletedCount, trimmedCount)
+    }
+
+    private fun splitSingleClip(
+        c: TimelineClip,
+        playheadMs: Long,
+        newRightGroupId: String?
+    ): List<TimelineClip> {
+        val firstDuration = playheadMs - c.startTimeMs
+        val secondDuration = c.durationMs - firstDuration
+
+        val leftKeyframes = c.keyframes.filter { it.timeOffsetMs < firstDuration }
+        val rightKeyframes = c.keyframes
+            .filter { it.timeOffsetMs >= firstDuration }
+            .map { it.copy(timeOffsetMs = (it.timeOffsetMs - firstDuration).coerceAtLeast(0L)) }
+
+        val leftEffects = c.effects.mapNotNull { eff ->
+            if (eff.rangeStartMs >= firstDuration) null
+            else eff.copy(
+                rangeEndMs = eff.rangeEndMs.coerceAtMost(firstDuration),
+                keyframes = eff.keyframes.filter { it.timeOffsetMs < firstDuration }
+            )
+        }
+        val rightEffects = c.effects.mapNotNull { eff ->
+            if (eff.rangeEndMs <= firstDuration) null
+            else eff.copy(
+                id = UUID.randomUUID().toString(),
+                rangeStartMs = (eff.rangeStartMs - firstDuration).coerceAtLeast(0L),
+                rangeEndMs = (eff.rangeEndMs - firstDuration).coerceIn(0L, secondDuration),
+                keyframes = eff.keyframes
+                    .filter { it.timeOffsetMs >= firstDuration }
+                    .map { it.copy(timeOffsetMs = (it.timeOffsetMs - firstDuration).coerceAtLeast(0L)) }
+            )
+        }
+
+        val leftMasks = c.masks.mapNotNull { m ->
+            if (m.rangeStartMs >= firstDuration) null
+            else m.copy(
+                rangeEndMs = m.rangeEndMs.coerceAtMost(firstDuration),
+                keyframes = m.keyframes.filter { it.timeOffsetMs < firstDuration }
+            )
+        }
+        val rightMasks = c.masks.mapNotNull { m ->
+            if (m.rangeEndMs <= firstDuration) null
+            else m.copy(
+                id = UUID.randomUUID().toString(),
+                rangeStartMs = (m.rangeStartMs - firstDuration).coerceAtLeast(0L),
+                rangeEndMs = (m.rangeEndMs - firstDuration).coerceIn(0L, secondDuration),
+                keyframes = m.keyframes
+                    .filter { it.timeOffsetMs >= firstDuration }
+                    .map { it.copy(timeOffsetMs = (it.timeOffsetMs - firstDuration).coerceAtLeast(0L)) }
+            )
+        }
+
+        val leftHalf = c.copy(
+            durationMs = firstDuration,
+            fadeInMs = c.fadeInMs.coerceAtMost(firstDuration / 2L),
+            fadeOutMs = 0L,
+            keyframes = leftKeyframes,
+            effects = leftEffects,
+            masks = leftMasks,
+            wordTimings = c.wordTimings
+                .filter { it.startMs < firstDuration }
+                .map { w -> w.copy(endMs = w.endMs.coerceAtMost(firstDuration)) },
+            transitionOut = null,
+            thumbnailPaths = emptyList()
+        )
+        val rightHalf = c.copy(
+            id = UUID.randomUUID().toString(),
+            startTimeMs = playheadMs,
+            trimStartMs = c.trimStartMs + (firstDuration * c.speed).toLong(),
+            durationMs = secondDuration,
+            fadeInMs = 0L,
+            fadeOutMs = c.fadeOutMs.coerceAtMost(secondDuration / 2L),
+            linkedGroupId = newRightGroupId,
+            keyframes = rightKeyframes,
+            effects = rightEffects,
+            masks = rightMasks,
+            wordTimings = c.wordTimings
+                .filter { it.endMs > firstDuration }
+                .map { w ->
+                    w.copy(
+                        startMs = (w.startMs - firstDuration).coerceAtLeast(0L),
+                        endMs = (w.endMs - firstDuration).coerceIn(1L, secondDuration)
+                    )
+                },
+            transitionIn = null,
+            transitionOut = c.transitionOut,
+            thumbnailPaths = emptyList()
+        )
+        return listOf(leftHalf, rightHalf)
     }
 
     data class TimelineClipBarLayout(

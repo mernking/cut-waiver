@@ -103,6 +103,7 @@ fun HomeScreen(
     onOpenRenderQueue: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onCreateProject: (String, SocialAspectPreset, Int) -> Unit,
+    onCreateProjectDetailed: ((String, SocialAspectPreset, Int, Int, Int) -> Unit)? = null,
     onImportProjectClick: () -> Unit,
     onOpenProject: (String) -> Unit,
     onRenameProject: (String, String) -> Unit,
@@ -464,7 +465,8 @@ fun HomeScreen(
         NewProjectSetupDialog(
             defaultIndex = projects.size + 1,
             onDismiss = { onSetShowNewProjectDialog(false) },
-            onCreate = onCreateProject
+            onCreate = onCreateProject,
+            onCreateDetailed = onCreateProjectDetailed
         )
     }
 

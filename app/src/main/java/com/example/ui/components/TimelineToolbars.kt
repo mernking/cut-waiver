@@ -35,6 +35,8 @@ import androidx.compose.material.icons.rounded.Diamond
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.IosShare
+import androidx.compose.material.icons.rounded.KeyboardDoubleArrowLeft
+import androidx.compose.material.icons.rounded.KeyboardDoubleArrowRight
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.Palette
@@ -55,6 +57,7 @@ import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -459,6 +462,9 @@ fun ContextualBottomToolbar(
     onOpenExportClick: () -> Unit,
     onEditTextClick: (TimelineClip) -> Unit,
     onSplitClick: () -> Unit,
+    onSplitAllClick: () -> Unit = {},
+    onDeleteBackwardClick: () -> Unit = {},
+    onDeleteForwardClick: () -> Unit = {},
     onRippleDeleteClick: () -> Unit,
     onOpenInspectorTab: (ActiveInspectorTab) -> Unit,
     onResetTransform: () -> Unit,
@@ -495,6 +501,26 @@ fun ContextualBottomToolbar(
                 highlighted = true,
                 onClick = onAddMediaClick,
                 testTag = "toolbar_default_media"
+            )
+            ToolbarPill(
+                icon = Icons.Rounded.ContentCut,
+                label = "Split All",
+                onClick = onSplitAllClick,
+                testTag = "toolbar_default_split_all"
+            )
+            ToolbarPill(
+                icon = Icons.Rounded.KeyboardDoubleArrowLeft,
+                label = "Del Back",
+                isDanger = true,
+                onClick = onDeleteBackwardClick,
+                testTag = "toolbar_default_delete_backward"
+            )
+            ToolbarPill(
+                icon = Icons.Rounded.KeyboardDoubleArrowRight,
+                label = "Del Fwd",
+                isDanger = true,
+                onClick = onDeleteForwardClick,
+                testTag = "toolbar_default_delete_forward"
             )
             Box {
                 ToolbarPill(
@@ -902,6 +928,7 @@ private fun ToolbarPill(
     }
     Row(
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(18.dp))
             .background(bg)
             .border(0.6.dp, if (highlighted) colors.accent else colors.border, RoundedCornerShape(18.dp))

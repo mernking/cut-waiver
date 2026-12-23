@@ -91,6 +91,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -1131,27 +1132,134 @@ private fun TimelineClipBlock(
             .testTag("timeline_clip_${clip.id}")
     ) {
         if (clip.thumbnailPaths.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clipToBounds()
-            ) {
-                clip.thumbnailPaths.forEach { path ->
-                    val bmp = remember(path) { BitmapFactory.decodeFile(path) }
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            alpha = 0.72f,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
+            Box(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clipToBounds()
+                ) {
+                    clip.thumbnailPaths.forEach { path ->
+                        val bmp = remember(path) { BitmapFactory.decodeFile(path) }
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                alpha = 0.72f,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            )
+                        }
+                    }
+                }
+                if (clip.type == MediaType.VIDEO && clip.waveformPeaks.any { it > 0.001f }) {
+                    val waveWidthPx = barLayout.widthPx
+                    val barStepPx = with(density) { 2.8.dp.toPx() }.coerceAtLeast(2.8f)
+                    val barCount = (waveWidthPx / barStepPx).toInt().coerceIn(8, 4096)
+                    val slicedWave = remember(
+                        clip.waveformPeaks,
+                        clip.trimStartMs,
+                        clip.durationMs,
+                        clip.speed,
+                        clip.sourceDurationMs,
+                        barCount
+                    ) {
+                        AudioWaveformExtractor.sliceWaveformForClip(
+                            sourcePeaks = clip.waveformPeaks,
+                            trimStartMs = clip.trimStartMs,
+                            clipDurationMs = clip.durationMs,
+                            speed = clip.speed,
+                            sourceDurationMs = clip.sourceDurationMs,
+                            targetBars = barCount
                         )
+                    }
+                    val effectivelyMuted = clip.muted || isTrackMuted
+                    val wavePrimary = if (effectivelyMuted) colors.textMuted.copy(alpha = 0.35f) else colors.audioGreen.copy(alpha = 0.92f)
+                    val wavePeak = if (effectivelyMuted) colors.textMuted.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.92f)
+
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .fillMaxHeight(0.42f)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color.Transparent,
+                                        Color.Black.copy(alpha = 0.62f)
+                                    )
+                                )
+                            )
+                    ) {
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 3.dp, vertical = 2.dp)
+                                .testTag("video_waveform_${clip.id}")
+                        ) {
+                            val w = size.width
+                            val h = size.height
+                            if (w <= 2f || h <= 2f) return@Canvas
+
+                            val count = if (slicedWave.isNotEmpty()) slicedWave.size else barCount
+                            val step = w / count.toFloat()
+                            val barW = 1.25.dp.toPx().coerceAtMost(step * 0.55f)
+                            val halfCap = barW * 0.5f
+                            val baseY = (h - halfCap).coerceAtLeast(halfCap)
+                            val maxRise = (baseY - halfCap).coerceAtLeast(1f)
+                            val volScale = clip.volume.coerceIn(0f, 1.5f)
+                            val durMs = clip.durationMs.coerceAtLeast(1L).toFloat()
+
+                            for (idx in 0 until count) {
+                                val rawAmp = slicedWave.getOrElse(idx) { 0f }
+                                val frac = idx.toFloat() / count.coerceAtLeast(1).toFloat()
+                                val localMs = frac * durMs
+                                val remainMs = durMs - localMs
+                                var env = volScale
+                                if (clip.fadeInMs > 0L && localMs < clip.fadeInMs) {
+                                    env *= (localMs / clip.fadeInMs.toFloat()).coerceIn(0f, 1f)
+                                }
+                                if (clip.fadeOutMs > 0L && remainMs < clip.fadeOutMs) {
+                                    env *= (remainMs / clip.fadeOutMs.toFloat()).coerceIn(0f, 1f)
+                                }
+                                val amp = (rawAmp * env).coerceIn(0f, 1f)
+                                val x = idx * step + step * 0.5f
+                                if (amp > 0.025f) {
+                                    val risePx = (amp * maxRise).coerceAtLeast(barW * 0.85f)
+                                    val topY = (baseY - risePx).coerceAtLeast(halfCap)
+                                    drawLine(
+                                        color = if (amp > 0.68f) wavePeak else wavePrimary,
+                                        start = Offset(x, baseY),
+                                        end = Offset(x, topY),
+                                        strokeWidth = barW,
+                                        cap = StrokeCap.Round
+                                    )
+                                }
+                            }
+                            if (clip.fadeInMs > 0L && clip.durationMs > 0L) {
+                                val fadeW = ((clip.fadeInMs.toFloat() / clip.durationMs.toFloat()) * w).coerceIn(4f, w * 0.5f)
+                                drawLine(
+                                    color = colors.accent.copy(alpha = 0.85f),
+                                    start = Offset(0f, h),
+                                    end = Offset(fadeW, 0f),
+                                    strokeWidth = 1.2.dp.toPx()
+                                )
+                            }
+                            if (clip.fadeOutMs > 0L && clip.durationMs > 0L) {
+                                val fadeW = ((clip.fadeOutMs.toFloat() / clip.durationMs.toFloat()) * w).coerceIn(4f, w * 0.5f)
+                                drawLine(
+                                    color = colors.accent.copy(alpha = 0.85f),
+                                    start = Offset(w - fadeW, 0f),
+                                    end = Offset(w, h),
+                                    strokeWidth = 1.2.dp.toPx()
+                                )
+                            }
+                        }
                     }
                 }
             }
-        } else if (clip.type == MediaType.AUDIO) {
+        } else if (clip.type == MediaType.AUDIO || (clip.type == MediaType.VIDEO && clip.waveformPeaks.any { it > 0.001f })) {
             val waveWidthPx = barLayout.widthPx
             val barStepPx = with(density) { 2.6.dp.toPx() }.coerceAtLeast(2.6f)
             val barCount = (waveWidthPx / barStepPx).toInt().coerceIn(8, 4096)
@@ -1486,7 +1594,7 @@ private fun TimelineClipBlock(
                 leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, tint = colors.accent) },
                 onClick = onCopyEffects
             )
-            if (hasCopiedEffects && copiedEffectsIsAudio == (clip.type == MediaType.AUDIO)) {
+            if (hasCopiedEffects) {
                 DropdownMenuItem(
                     text = { Text("Paste Effects", color = colors.accent) },
                     leadingIcon = { Icon(Icons.Rounded.ContentPaste, null, tint = colors.accent) },

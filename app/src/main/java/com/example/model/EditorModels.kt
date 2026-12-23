@@ -4172,10 +4172,12 @@ data class MediaFolder(
 data class CopiedClipEffects(
     val isAudioSource: Boolean,
     val sourceClipName: String,
+    val sourceDurationMs: Long = 0L,
     val effects: List<ClipEffect> = emptyList(),
     val colorGrade: ColorGrade? = null,
     val chromaKeyColorHex: Long? = null,
     val masks: List<ClipMask> = emptyList(),
+    val hasAudioMix: Boolean = false,
     val eqLowDb: Float = 0f,
     val eqMidDb: Float = 0f,
     val eqHighDb: Float = 0f,

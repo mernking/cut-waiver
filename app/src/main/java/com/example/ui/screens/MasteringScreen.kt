@@ -116,7 +116,13 @@ fun MasteringScreen(
     onToggleTrackMute: (String) -> Unit,
     onToggleTrackSolo: (String) -> Unit,
     onUpdateMasterVolume: (Float) -> Unit,
-    onSelectPlatformTarget: (MasterPlatformTarget) -> Unit
+    onSelectPlatformTarget: (MasterPlatformTarget) -> Unit,
+    onToggleSnap: () -> Unit = {},
+    onOpenMedia: () -> Unit = onDone,
+    onOpenInfo: () -> Unit = {},
+    onSaveProject: () -> Unit = {},
+    onOpenExport: () -> Unit = {},
+    onToggleLayoutFlip: () -> Unit = {}
 ) {
     val colors = LocalGradenColors.current
     val audioCapableTracks = uiState.project.tracks.filter {
@@ -141,70 +147,26 @@ fun MasteringScreen(
                 .windowInsetsPadding(WindowInsets.navigationBars)
                 .testTag("sound_screen_root")
         ) {
-            // Sound Top Header Bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.panel)
-                    .border(0.5.dp, colors.borderSubtle)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    IconButton(
-                        onClick = onDone,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("sound_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back to Editor",
-                            tint = colors.textPrimary
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.Rounded.GraphicEq,
-                        contentDescription = null,
-                        tint = colors.audioGreen,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Column {
-                        Text(
-                            text = "Sound",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = colors.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${formatTimecode(uiState.playheadMs, uiState.project.fps)} · ${uiState.project.masterPlatformTarget.subtitle}",
-                            style = TimecodeSmallStyle,
-                            color = colors.textSecondary,
-                            maxLines = 1
-                        )
-                    }
-                }
+            // Maintain the original EditorTopBar (no redundant Sound header or Done button)
+            EditorTopBar(
+                projectName = uiState.project.name,
+                aspectLabel = uiState.project.aspectLabel,
+                fps = uiState.project.fps,
+                hasUnsavedChanges = uiState.hasUnsavedChanges,
+                isSnapEnabled = uiState.isSnapEnabled,
+                isMediaOpen = uiState.showMediaSheet,
+                isLayoutFlipped = uiState.isLayoutFlipped,
+                onExitClick = onDone,
+                onProjectsClick = onDone,
+                onSnapClick = onToggleSnap,
+                onMediaClick = onOpenMedia,
+                onInfoClick = onOpenInfo,
+                onSaveClick = onSaveProject,
+                onExportClick = onOpenExport,
+                onLayoutFlipClick = onToggleLayoutFlip
+            )
 
-                Button(
-                    onClick = onDone,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.accent,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    ),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.testTag("sound_done_button")
-                ) {
-                    Text("Done", style = MaterialTheme.typography.labelMedium)
-                }
-            }
-
-            // Resizable Split-Screen Studio: Live Preview + Transport & Sound Mixer Console
+            // Resizable Split-Screen Studio: Exact Editor Playback Viewport + Mastering Faders Console
             val previewPane: @Composable (Modifier) -> Unit = { mod ->
                 Column(modifier = mod) {
                     PreviewViewport(
@@ -218,7 +180,7 @@ fun MasteringScreen(
                         onToggleFullscreen = onToggleFullscreen,
                         onHitTestTap = onHitTestTap,
                         onApplyGroupTransformDelta = onApplyGroupTransformDelta,
-                        onImportMediaClick = {},
+                        onImportMediaClick = onOpenMedia,
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                         activeInspectorTab = uiState.activeInspectorTab,
                         isPlaying = uiState.isPlaying,
@@ -228,13 +190,6 @@ fun MasteringScreen(
                         laneActiveByTrack = laneActiveByTrack,
                         renderProject = renderProject,
                         bypassGradeForClipId = bypassGradeForClipId
-                    )
-                    SoundTimelineScrubber(
-                        playheadMs = uiState.playheadMs,
-                        totalDurationMs = uiState.project.totalDurationMs,
-                        fps = uiState.project.fps,
-                        clips = uiState.project.clips,
-                        onSeek = onSeek
                     )
                     TransportBar(
                         playheadMs = uiState.playheadMs,
@@ -269,8 +224,17 @@ fun MasteringScreen(
                     modifier = mod
                         .background(colors.canvas)
                         .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    // Scrubbing slider moved to the top of the mastering faders console (no timeline strip)
+                    SoundTimelineScrubber(
+                        playheadMs = uiState.playheadMs,
+                        totalDurationMs = uiState.project.totalDurationMs,
+                        fps = uiState.project.fps,
+                        clips = uiState.project.clips,
+                        onSeek = onSeek
+                    )
+
                     // Compact Platform Loudness Dropdown + Live LUFS Readout
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -918,8 +882,9 @@ private fun SoundTimelineScrubber(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
             .background(colors.panel)
-            .border(0.5.dp, colors.borderSubtle)
+            .border(0.6.dp, colors.borderSubtle, RoundedCornerShape(10.dp))
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)

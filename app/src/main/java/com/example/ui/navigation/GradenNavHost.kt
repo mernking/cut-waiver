@@ -244,6 +244,10 @@ fun GradenNavHost(
                     viewModel.createNewProject(name, aspect, fps)
                     navController.navigate(EditorRoute) { launchSingleTop = true }
                 },
+                onCreateProjectDetailed = { name, aspect, w, h, fps ->
+                    viewModel.createNewProject(name, aspect, fps, customWidth = w, customHeight = h)
+                    navController.navigate(EditorRoute) { launchSingleTop = true }
+                },
                 onImportProjectClick = {
                     importProjectLauncher.launch(
                         arrayOf(
@@ -531,6 +535,9 @@ fun GradenNavHost(
                 onConfirmMatchAudio = viewModel::matchAudioClipToReference,
                 onDismissMatchAudio = { viewModel.requestMatchAudioClip(null) },
                 onSplitClip = viewModel::splitSelectedClipAtPlayhead,
+                onSplitAllClick = viewModel::splitAllTracksAtPlayhead,
+                onDeleteBackwardClick = viewModel::deleteBackwardAtPlayhead,
+                onDeleteForwardClick = viewModel::deleteForwardAtPlayhead,
                 onRippleDeleteClip = viewModel::rippleDeleteSelectedClip,
                 onCycleSpeed = {
                     uiState.selectedClip?.let { viewModel.cycleClipSpeed(it.id) }
@@ -549,7 +556,10 @@ fun GradenNavHost(
                 onDropAssetOnTimeline = viewModel::dropAssetOnTimeline,
                 onAddOrUpdateTextOverlay = viewModel::addOrUpdateTextOverlay,
                 onSaveProject = viewModel::saveProjectNow,
-                onCreateProject = viewModel::createNewProject,
+                onCreateProject = { name, aspect, fps -> viewModel.createNewProject(name, aspect, fps) },
+                onCreateProjectDetailed = { name, aspect, w, h, fps ->
+                    viewModel.createNewProject(name, aspect, fps, customWidth = w, customHeight = h)
+                },
                 onOpenProject = viewModel::openProject,
                 onDeleteProject = viewModel::deleteProject,
                 onOpenSettings = { navController.navigate(SettingsRoute) { launchSingleTop = true } },
@@ -673,7 +683,19 @@ fun GradenNavHost(
                 onToggleTrackMute = viewModel::toggleTrackMute,
                 onToggleTrackSolo = viewModel::toggleTrackSolo,
                 onUpdateMasterVolume = viewModel::updateMasterVolume,
-                onSelectPlatformTarget = viewModel::updateMasterPlatformTarget
+                onSelectPlatformTarget = viewModel::updateMasterPlatformTarget,
+                onToggleSnap = viewModel::toggleSnap,
+                onOpenMedia = {
+                    viewModel.setShowMediaSheet(true)
+                    navController.popBackStack()
+                },
+                onOpenInfo = {
+                    viewModel.setShowInfoSheet(true)
+                    navController.popBackStack()
+                },
+                onSaveProject = viewModel::saveProjectNow,
+                onOpenExport = { navController.navigate(ExportRoute) { launchSingleTop = true } },
+                onToggleLayoutFlip = viewModel::toggleLayoutFlip
             )
         }
 

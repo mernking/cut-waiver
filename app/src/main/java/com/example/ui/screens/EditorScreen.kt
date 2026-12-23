@@ -297,6 +297,9 @@ fun EditorScreen(
     onConfirmMatchAudio: (String, String) -> Unit = { _, _ -> },
     onDismissMatchAudio: () -> Unit = {},
     onSplitClip: () -> Unit,
+    onSplitAllClick: () -> Unit = {},
+    onDeleteBackwardClick: () -> Unit = {},
+    onDeleteForwardClick: () -> Unit = {},
     onRippleDeleteClip: () -> Unit,
     onCycleSpeed: () -> Unit,
     onUpdateSpeedCurve: (String, Boolean, com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?) -> Unit = { _, _, _, _, _ -> },
@@ -312,6 +315,7 @@ fun EditorScreen(
     onAddOrUpdateTextOverlay: (String, Long) -> Unit,
     onSaveProject: () -> Unit,
     onCreateProject: (String, SocialAspectPreset, Int) -> Unit,
+    onCreateProjectDetailed: ((String, SocialAspectPreset, Int, Int, Int) -> Unit)? = null,
     onOpenProject: (String) -> Unit,
     onDeleteProject: (String) -> Unit,
     onOpenSettings: () -> Unit = {},
@@ -426,6 +430,9 @@ fun EditorScreen(
                             onOpenTextDialog(clip.type == com.example.model.MediaType.CAPTION, clip.id)
                         },
                         onSplitClick = onSplitClip,
+                        onSplitAllClick = onSplitAllClick,
+                        onDeleteBackwardClick = onDeleteBackwardClick,
+                        onDeleteForwardClick = onDeleteForwardClick,
                         onRippleDeleteClick = onRippleDeleteClip,
                         onOpenInspectorTab = onOpenInspectorTab,
                         onResetTransform = onResetTransform,
@@ -1032,7 +1039,8 @@ fun EditorScreen(
         NewProjectSetupDialog(
             defaultIndex = uiState.savedProjects.size + 1,
             onDismiss = { onSetShowNewProjectDialog(false) },
-            onCreate = onCreateProject
+            onCreate = onCreateProject,
+            onCreateDetailed = onCreateProjectDetailed
         )
     }
 
@@ -2258,7 +2266,7 @@ private fun AiToolActionRow(
 }
 
 @Composable
-private fun EditorTopBar(
+internal fun EditorTopBar(
     projectName: String,
     aspectLabel: String,
     fps: Int,

@@ -9,20 +9,30 @@ import com.example.engine.ReframeAspectTarget
 import com.example.engine.ReframeSmoothness
 import com.example.engine.SmartBrollEngine
 import com.example.engine.SrtParserAndFontEngine
+import com.example.engine.TimelineEngine
 import com.example.engine.TransformMath
 import com.example.model.CaptionStylePreset
 import com.example.model.ClipEffect
 import com.example.model.ClipKeyframe
+import com.example.model.ClipMask
+import com.example.model.ClipTransition
+import com.example.model.ColorGrade
 import com.example.model.CubicBezier
 import com.example.model.EffectKeyframe
 import com.example.model.EffectType
 import com.example.model.ExportSettings
+import com.example.model.GLTransitionType
 import com.example.model.KeyframeEase
+import com.example.model.MaskKeyframe
+import com.example.model.MaskType
 import com.example.model.MediaAsset
 import com.example.model.MediaType
 import com.example.model.RenderJobStatus
 import com.example.model.TextAlignMode
 import com.example.model.TimelineClip
+import com.example.model.TimelineTrack
+import com.example.model.TrackCategory
+import com.example.model.WheelGrade
 import com.example.viewmodel.GradenViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -383,5 +393,247 @@ class CweaverNewFeaturesTest {
         vm.cancelRenderQueueJob(jobId)
         vm.clearCompletedRenderJobs()
         assertNotEquals(jobId, vm.uiState.value.renderQueue.firstOrNull()?.id)
+    }
+
+    @Test
+    fun `copy and paste effects remaps durations and keyframes, shares audio FX across video and audio, and preserves destination attributes`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = GradenViewModel(app)
+        vm.createNewProject("CopyPasteFX Test", com.example.model.SocialAspectPreset.LANDSCAPE_16_9, 30)
+
+        // Add source video (10s), dest video (4s), and dest audio (5s)
+        val srcAsset = MediaAsset(id = "src_v", name = "Source.mp4", uriString = "file:///src.mp4", type = MediaType.VIDEO, durationMs = 10_000L)
+        val dstVideoAsset = MediaAsset(id = "dst_v", name = "Dest.mp4", uriString = "file:///dst.mp4", type = MediaType.VIDEO, durationMs = 4_000L)
+        val dstAudioAsset = MediaAsset(id = "dst_a", name = "Audio.wav", uriString = "file:///aud.wav", type = MediaType.AUDIO, durationMs = 5_000L)
+        vm.addAssetToTimeline(srcAsset)
+        val srcId = vm.uiState.value.selectedClipId!!
+        vm.addAssetToTimeline(dstVideoAsset)
+        val dstVideoId = vm.uiState.value.selectedClipId!!
+        vm.addAssetToTimeline(dstAudioAsset)
+        val dstAudioId = vm.uiState.value.selectedClipId!!
+
+        // Attach audio FX (Voice Isolation), full-range visual FX with midpoint keyframe, and partial-range visual FX
+        vm.applyVoiceIsolationAndDenoise(
+            clipId = srcId,
+            isolationEnabled = true,
+            isolationStrength = 0.85f,
+            isolationClarity = 0.6f,
+            isolationFloor = 0.2f,
+            denoiseEnabled = false,
+            denoiseAmount = 0f,
+            denoiseSensitivity = 0f,
+            denoiseTone = 0f,
+            noiseGateEnabled = false,
+            noiseGateThreshold = 0f
+        )
+        vm.toggleEffectTypeSwitch(srcId, EffectType.GLOW)
+        val srcGlowId = vm.uiState.value.project.clips.first { it.id == srcId }.effects.first { it.type == EffectType.GLOW }.id
+        vm.updateEffectRange(srcId, srcGlowId, 0L, 10_000L)
+        val srcStartMs = vm.uiState.value.project.clips.first { it.id == srcId }.startTimeMs
+        vm.seekTo(srcStartMs + 5_000L)
+        vm.toggleEffectKeyframeAtPlayhead(srcId, srcGlowId)
+        vm.updateEffectIntensity(srcId, srcGlowId, 0.9f)
+
+        vm.toggleEffectTypeSwitch(srcId, EffectType.DRIFT_BLUR)
+        val srcBlurId = vm.uiState.value.project.clips.first { it.id == srcId }.effects.first { it.type == EffectType.DRIFT_BLUR }.id
+        vm.updateEffectRange(srcId, srcBlurId, 2_000L, 6_000L)
+
+        // Put a mask, non-neutral color grade, and transition on dest video (source has none)
+        vm.addMaskToClip(dstVideoId, MaskType.CIRCLE)
+        vm.setClipTransition(dstVideoId, ClipTransition(type = GLTransitionType.CROSS_ZOOM, durationMs = 600L), isOut = false)
+        val customGrade = ColorGrade(exposure = 0.6f, gain = WheelGrade(hueX = 0.2f, hueY = 0.1f, luma = 0.1f))
+        vm.updateColorGrade(dstVideoId, customGrade)
+
+        // Verify source does not have grade/masks/transitions before copying
+        val srcBefore = vm.uiState.value.project.clips.first { it.id == srcId }
+        assertTrue(srcBefore.colorGrade.isNeutral)
+        assertTrue(srcBefore.masks.isEmpty())
+
+        // Copy from src (10s) and paste onto dstVideo (4s)
+        vm.copyClipEffects(srcId)
+        val toastCopy = vm.uiState.value.statusToast
+        assertNotNull(toastCopy)
+        assertTrue("Copy toast should summarize FX: $toastCopy", toastCopy!!.contains("FX"))
+
+        vm.pasteClipEffects(dstVideoId)
+        val dstAfter = vm.uiState.value.project.clips.first { it.id == dstVideoId }
+        val pastedGlow = dstAfter.effects.firstOrNull { it.type == EffectType.GLOW }
+        val pastedBlur = dstAfter.effects.firstOrNull { it.type == EffectType.DRIFT_BLUR }
+        val pastedIso = dstAfter.effects.firstOrNull { it.type == EffectType.VOICE_ISOLATION }
+
+        assertNotNull("GLOW should paste onto dest video", pastedGlow)
+        assertNotNull("DRIFT_BLUR should paste onto dest video", pastedBlur)
+        assertNotNull("VOICE_ISOLATION audio FX should paste from video to video", pastedIso)
+
+        // Full-range GLOW remaps to full dest duration (0..4000) and midpoint keyframe scales proportionally (~2000ms)
+        assertEquals(0L, pastedGlow!!.rangeStartMs)
+        assertEquals(4_000L, pastedGlow.rangeEndMs)
+        assertTrue("Expected remapped keyframe around 2000ms, got ${pastedGlow.keyframes}", pastedGlow.keyframes.any { it.timeOffsetMs in 1_850L..2_150L })
+
+        // Partial-range DRIFT_BLUR (20%..60% of 10s = 2s..6s) remaps to 800..2400ms on 4s dest
+        assertEquals(800L, pastedBlur!!.rangeStartMs)
+        assertEquals(2_400L, pastedBlur.rangeEndMs)
+
+        // Destination mask, transition, and color grade must be preserved when source lacks them
+        assertEquals(1, dstAfter.masks.size)
+        assertEquals(GLTransitionType.CROSS_ZOOM, dstAfter.transitionIn?.type)
+        assertEquals(0.6f, dstAfter.colorGrade.exposure, 1e-4f)
+
+        // Paste same copied video effects onto AUDIO clip -> audio FX applies and visual FX is ignored
+        vm.pasteClipEffects(dstAudioId)
+        val dstAudioAfter = vm.uiState.value.project.clips.first { it.id == dstAudioId }
+        assertTrue("VOICE_ISOLATION should paste from video onto audio clip", dstAudioAfter.effects.any { it.type == EffectType.VOICE_ISOLATION })
+        assertFalse("Visual FX must not paste onto audio clip", dstAudioAfter.effects.any { !it.type.isAudioEffect })
+        assertEquals(5_000L, dstAudioAfter.effects.first { it.type == EffectType.VOICE_ISOLATION }.rangeEndMs)
+    }
+
+    @Test
+    fun `TimelineEngine splitAllAtPlayhead cuts unlocked tracks preserves linked pairs and skips locked tracks`() {
+        val tracks = listOf(
+            TimelineTrack(id = "v1", label = "V1", category = TrackCategory.VIDEO, isLocked = false),
+            TimelineTrack(id = "a1", label = "A1", category = TrackCategory.AUDIO, isAudio = true, isLocked = false),
+            TimelineTrack(id = "v_lock", label = "V2", category = TrackCategory.VIDEO, isLocked = true)
+        )
+        val clips = listOf(
+            TimelineClip(
+                id = "c_v1", assetId = "av", trackId = "v1", name = "V1",
+                type = MediaType.VIDEO, uriString = "", startTimeMs = 0L, durationMs = 4000L,
+                sourceDurationMs = 4000L, linkedGroupId = "grp_1",
+                masks = listOf(ClipMask(id = "m1", rangeStartMs = 0L, rangeEndMs = 4000L, keyframes = listOf(MaskKeyframe(timeOffsetMs = 1000L), MaskKeyframe(timeOffsetMs = 3000L))))
+            ),
+            TimelineClip(
+                id = "c_a1", assetId = "aa", trackId = "a1", name = "A1",
+                type = MediaType.AUDIO, uriString = "", startTimeMs = 0L, durationMs = 4000L,
+                sourceDurationMs = 4000L, linkedGroupId = "grp_1"
+            ),
+            TimelineClip(
+                id = "c_lock", assetId = "al", trackId = "v_lock", name = "Locked",
+                type = MediaType.VIDEO, uriString = "", startTimeMs = 0L, durationMs = 4000L,
+                sourceDurationMs = 4000L
+            )
+        )
+
+        val (result, splitCount) = TimelineEngine.splitAllAtPlayhead(tracks, clips, 2000L)
+        assertEquals(2, splitCount)
+        assertEquals(5, result.size)
+
+        val rightVideo = result.first { it.trackId == "v1" && it.startTimeMs == 2000L }
+        val rightAudio = result.first { it.trackId == "a1" && it.startTimeMs == 2000L }
+        assertNotNull(rightVideo.linkedGroupId)
+        assertEquals("Linked right halves must share a new group ID", rightVideo.linkedGroupId, rightAudio.linkedGroupId)
+        assertNotEquals("grp_1", rightVideo.linkedGroupId)
+
+        // Mask keyframes sliced cleanly across split boundary
+        val leftVideo = result.first { it.trackId == "v1" && it.startTimeMs == 0L }
+        assertEquals(1000L, leftVideo.masks.first().keyframes.single().timeOffsetMs)
+        assertEquals(1000L, rightVideo.masks.first().keyframes.single().timeOffsetMs)
+
+        // Locked track clip untouched
+        val lockedClips = result.filter { it.trackId == "v_lock" }
+        assertEquals(1, lockedClips.size)
+        assertEquals(4000L, lockedClips.first().durationMs)
+    }
+
+    @Test
+    fun `TimelineEngine deleteBackwardAtPlayhead deletes trims shifts to zero and skips locked tracks`() {
+        val tracks = listOf(
+            TimelineTrack(id = "v1", label = "V1", category = TrackCategory.VIDEO, isLocked = false),
+            TimelineTrack(id = "v_lock", label = "V2", category = TrackCategory.VIDEO, isLocked = true)
+        )
+        val clips = listOf(
+            TimelineClip(
+                id = "early", assetId = "a1", trackId = "v1", name = "Early",
+                type = MediaType.VIDEO, uriString = "", startTimeMs = 0L, durationMs = 1500L,
+                sourceDurationMs = 1500L
+            ),
+            TimelineClip(
+                id = "span", assetId = "a2", trackId = "v1", name = "Span",
+                type = MediaType.VIDEO, uriString = "", startTimeMs = 1500L, durationMs = 4000L,
+                sourceDurationMs = 4000L, trimStartMs = 200L, fadeInMs = 500L,
+                transitionIn = ClipTransition(type = GLTransitionType.CROSS_ZOOM, durationMs = 400L),
+                keyframes = listOf(ClipKeyframe(timeOffsetMs = 1000L), ClipKeyframe(timeOffsetMs = 2500L)),
+                effects = listOf(ClipEffect(id = "fx1", type = EffectType.GLOW, rangeStartMs = 0L, rangeEndMs = 4000L)),
+                masks = listOf(ClipMask(id = "m1", rangeStartMs = 0L, rangeEndMs = 4000L))
+            ),
+            TimelineClip(
+                id = "late", assetId = "a3", trackId = "v1", name = "Late",
+                type = MediaType.VIDEO, uriString = "", startTimeMs = 6000L, durationMs = 2000L,
+                sourceDurationMs = 2000L
+            ),
+            TimelineClip(
+                id = "locked", assetId = "al", trackId = "v_lock", name = "Locked",
+                type = MediaType.VIDEO, uriString = "", startTimeMs = 500L, durationMs = 5000L,
+                sourceDurationMs = 5000L
+            )
+        )
+
+        val res = TimelineEngine.deleteBackwardAtPlayhead(tracks, clips, 3000L)
+        assertEquals(1, res.deletedCount)
+        assertEquals(1, res.trimmedCount)
+
+        val span = res.clips.first { it.id == "span" }
+        assertEquals(0L, span.startTimeMs)
+        assertEquals(2500L, span.durationMs)
+        assertEquals(1700L, span.trimStartMs)
+        assertEquals(0L, span.fadeInMs)
+        assertEquals(null, span.transitionIn)
+        assertEquals(1000L, span.keyframes.single().timeOffsetMs)
+        assertEquals(0L, span.effects.single().rangeStartMs)
+        assertEquals(2500L, span.effects.single().rangeEndMs)
+        assertEquals(2500L, span.masks.single().rangeEndMs)
+
+        val late = res.clips.first { it.id == "late" }
+        assertEquals(3000L, late.startTimeMs)
+
+        val locked = res.clips.first { it.id == "locked" }
+        assertEquals(500L, locked.startTimeMs)
+        assertEquals(5000L, locked.durationMs)
+    }
+
+    @Test
+    fun `TimelineEngine deleteForwardAtPlayhead deletes trims cleanly and skips locked tracks`() {
+        val tracks = listOf(
+            TimelineTrack(id = "v1", label = "V1", category = TrackCategory.VIDEO, isLocked = false),
+            TimelineTrack(id = "v_lock", label = "V2", category = TrackCategory.VIDEO, isLocked = true)
+        )
+        val clips = listOf(
+            TimelineClip(
+                id = "span", assetId = "a1", trackId = "v1", name = "Span",
+                type = MediaType.VIDEO, uriString = "", startTimeMs = 1000L, durationMs = 4000L,
+                sourceDurationMs = 4000L, fadeOutMs = 600L,
+                transitionOut = ClipTransition(type = GLTransitionType.CROSS_ZOOM, durationMs = 400L),
+                keyframes = listOf(ClipKeyframe(timeOffsetMs = 1000L), ClipKeyframe(timeOffsetMs = 3500L)),
+                effects = listOf(ClipEffect(id = "fx1", type = EffectType.SHARPEN, rangeStartMs = 0L, rangeEndMs = 4000L)),
+                masks = listOf(ClipMask(id = "m1", rangeStartMs = 0L, rangeEndMs = 4000L))
+            ),
+            TimelineClip(
+                id = "after", assetId = "a2", trackId = "v1", name = "After",
+                type = MediaType.VIDEO, uriString = "", startTimeMs = 5000L, durationMs = 2000L,
+                sourceDurationMs = 2000L
+            ),
+            TimelineClip(
+                id = "locked", assetId = "al", trackId = "v_lock", name = "Locked",
+                type = MediaType.VIDEO, uriString = "", startTimeMs = 4500L, durationMs = 3000L,
+                sourceDurationMs = 3000L
+            )
+        )
+
+        val res = TimelineEngine.deleteForwardAtPlayhead(tracks, clips, 3000L)
+        assertEquals(1, res.deletedCount)
+        assertEquals(1, res.trimmedCount)
+        assertFalse(res.clips.any { it.id == "after" })
+
+        val span = res.clips.first { it.id == "span" }
+        assertEquals(1000L, span.startTimeMs)
+        assertEquals(2000L, span.durationMs)
+        assertEquals(0L, span.fadeOutMs)
+        assertEquals(null, span.transitionOut)
+        assertEquals(1000L, span.keyframes.single().timeOffsetMs)
+        assertEquals(2000L, span.effects.single().rangeEndMs)
+        assertEquals(2000L, span.masks.single().rangeEndMs)
+
+        val locked = res.clips.first { it.id == "locked" }
+        assertEquals(4500L, locked.startTimeMs)
+        assertEquals(3000L, locked.durationMs)
     }
 }
