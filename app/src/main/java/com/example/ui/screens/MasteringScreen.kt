@@ -95,6 +95,7 @@ fun MasteringScreen(
     laneActiveByTrack: Map<String, Int> = emptyMap(),
     renderProject: RenderProject? = null,
     bypassGradeForClipId: String? = null,
+    previewBitmapPlayheadMs: Long? = null,
     onDone: () -> Unit,
     onTogglePlay: () -> Unit,
     onStepFrames: (Int) -> Unit = {},
@@ -171,6 +172,7 @@ fun MasteringScreen(
                 Column(modifier = mod) {
                     PreviewViewport(
                         bitmap = previewBitmap,
+                        previewBitmapPlayheadMs = previewBitmapPlayheadMs,
                         projectWidth = uiState.project.width,
                         projectHeight = uiState.project.height,
                         playheadMs = uiState.playheadMs,

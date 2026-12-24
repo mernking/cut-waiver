@@ -824,6 +824,220 @@ object TimelineEngine {
         return CutCompositionResult(updated, deletedCount, trimmedCount)
     }
 
+    /**
+     * Deletes the time region [[startMs], [endMs]] across all unlocked tracks while leaving a gap.
+     */
+    fun deleteThroughRange(
+        tracks: List<TimelineTrack>,
+        clips: List<TimelineClip>,
+        startMs: Long,
+        endMs: Long
+    ): CutCompositionResult = cutThroughRange(
+        tracks = tracks,
+        clips = clips,
+        startMs = startMs,
+        endMs = endMs,
+        rippleCloseGap = false
+    )
+
+    /**
+     * Deletes the time region [[startMs], [endMs]] across all unlocked tracks (upwards and downwards)
+     * and shifts all subsequent unlocked clips left to close the gap.
+     */
+    fun rippleThroughRange(
+        tracks: List<TimelineTrack>,
+        clips: List<TimelineClip>,
+        startMs: Long,
+        endMs: Long
+    ): CutCompositionResult = cutThroughRange(
+        tracks = tracks,
+        clips = clips,
+        startMs = startMs,
+        endMs = endMs,
+        rippleCloseGap = true
+    )
+
+    private fun cutThroughRange(
+        tracks: List<TimelineTrack>,
+        clips: List<TimelineClip>,
+        startMs: Long,
+        endMs: Long,
+        rippleCloseGap: Boolean
+    ): CutCompositionResult {
+        val cutStart = startMs.coerceAtLeast(0L)
+        val cutEnd = endMs.coerceAtLeast(cutStart)
+        val gapMs = cutEnd - cutStart
+        if (gapMs <= 0L) return CutCompositionResult(clips, 0, 0)
+
+        val lockedTrackIds = tracks.filter { it.isLocked }.map { it.id }.toSet()
+        val rightLinkGroupMap = mutableMapOf<String, String>()
+        var deletedCount = 0
+        var trimmedCount = 0
+
+        val updated = buildList<TimelineClip> {
+            for (c in clips) {
+                if (c.trackId in lockedTrackIds) {
+                    add(c)
+                    continue
+                }
+                when {
+                    // Completely before cut region
+                    c.endTimeMs <= cutStart -> add(c)
+
+                    // Completely after cut region
+                    c.startTimeMs >= cutEnd -> {
+                        if (rippleCloseGap) {
+                            add(c.copy(startTimeMs = (c.startTimeMs - gapMs).coerceAtLeast(0L)))
+                        } else {
+                            add(c)
+                        }
+                    }
+
+                    // Completely inside cut region
+                    c.startTimeMs >= cutStart && c.endTimeMs <= cutEnd -> {
+                        deletedCount++
+                    }
+
+                    // Spanning across [cutStart, cutEnd] -> split into left & right parts
+                    c.startTimeMs < cutStart && c.endTimeMs > cutEnd -> {
+                        val leftDuration = cutStart - c.startTimeMs
+                        val rightLocalOffset = cutEnd - c.startTimeMs
+                        val rightDuration = c.endTimeMs - cutEnd
+
+                        val keepLeft = leftDuration >= 150L
+                        val keepRight = rightDuration >= 150L
+                        if (!keepLeft && !keepRight) {
+                            deletedCount++
+                        } else {
+                            trimmedCount++
+                            if (keepLeft) {
+                                add(trimClipRightHalf(c, leftDuration))
+                            }
+                            if (keepRight) {
+                                val rightGroupId = c.linkedGroupId?.let { oldId ->
+                                    rightLinkGroupMap.getOrPut(oldId) { UUID.randomUUID().toString() }
+                                }
+                                val rightStart = if (rippleCloseGap) cutStart else cutEnd
+                                val baseRight = trimClipLeftHalf(c, rightLocalOffset, rightStart)
+                                add(
+                                    if (keepLeft) {
+                                        baseRight.copy(
+                                            id = UUID.randomUUID().toString(),
+                                            linkedGroupId = rightGroupId
+                                        )
+                                    } else {
+                                        baseRight
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    // Partial overlap on left side (starts before cutStart, ends inside region)
+                    c.startTimeMs < cutStart && c.endTimeMs > cutStart -> {
+                        val keepDuration = cutStart - c.startTimeMs
+                        if (keepDuration < 150L) {
+                            deletedCount++
+                        } else {
+                            trimmedCount++
+                            add(trimClipRightHalf(c, keepDuration))
+                        }
+                    }
+
+                    // Partial overlap on right side (starts inside region, ends after cutEnd)
+                    else -> {
+                        val removedLocal = cutEnd - c.startTimeMs
+                        val remaining = c.durationMs - removedLocal
+                        if (remaining < 150L) {
+                            deletedCount++
+                        } else {
+                            trimmedCount++
+                            val newStart = if (rippleCloseGap) cutStart else cutEnd
+                            add(trimClipLeftHalf(c, removedLocal, newStart))
+                        }
+                    }
+                }
+            }
+        }
+        return CutCompositionResult(updated, deletedCount, trimmedCount)
+    }
+
+    private fun trimClipRightHalf(c: TimelineClip, keepDuration: Long): TimelineClip = c.copy(
+        durationMs = keepDuration,
+        fadeInMs = c.fadeInMs.coerceAtMost(keepDuration / 2L),
+        fadeOutMs = 0L,
+        keyframes = c.keyframes.filter { it.timeOffsetMs <= keepDuration },
+        effects = c.effects.mapNotNull { eff ->
+            if (eff.rangeStartMs >= keepDuration) null
+            else eff.copy(
+                rangeEndMs = eff.rangeEndMs.coerceAtMost(keepDuration),
+                keyframes = eff.keyframes.filter { it.timeOffsetMs <= keepDuration }
+            )
+        },
+        masks = c.masks.mapNotNull { m ->
+            if (m.rangeStartMs >= keepDuration) null
+            else m.copy(
+                rangeEndMs = m.rangeEndMs.coerceAtMost(keepDuration),
+                keyframes = m.keyframes.filter { it.timeOffsetMs <= keepDuration }
+            )
+        },
+        wordTimings = c.wordTimings
+            .filter { it.startMs < keepDuration }
+            .map { w -> w.copy(endMs = w.endMs.coerceAtMost(keepDuration)) },
+        transitionOut = null,
+        thumbnailPaths = emptyList()
+    )
+
+    private fun trimClipLeftHalf(
+        c: TimelineClip,
+        removedLocal: Long,
+        newStartMs: Long
+    ): TimelineClip {
+        val remaining = c.durationMs - removedLocal
+        return c.copy(
+            startTimeMs = newStartMs.coerceAtLeast(0L),
+            trimStartMs = c.trimStartMs + (removedLocal * c.speed).toLong(),
+            durationMs = remaining,
+            fadeInMs = 0L,
+            fadeOutMs = c.fadeOutMs.coerceAtMost(remaining / 2L),
+            keyframes = c.keyframes
+                .filter { it.timeOffsetMs >= removedLocal }
+                .map { it.copy(timeOffsetMs = (it.timeOffsetMs - removedLocal).coerceAtLeast(0L)) },
+            effects = c.effects.mapNotNull { eff ->
+                if (eff.rangeEndMs <= removedLocal) null
+                else eff.copy(
+                    id = UUID.randomUUID().toString(),
+                    rangeStartMs = (eff.rangeStartMs - removedLocal).coerceAtLeast(0L),
+                    rangeEndMs = (eff.rangeEndMs - removedLocal).coerceIn(0L, remaining),
+                    keyframes = eff.keyframes
+                        .filter { it.timeOffsetMs >= removedLocal }
+                        .map { it.copy(timeOffsetMs = (it.timeOffsetMs - removedLocal).coerceAtLeast(0L)) }
+                )
+            },
+            masks = c.masks.mapNotNull { m ->
+                if (m.rangeEndMs <= removedLocal) null
+                else m.copy(
+                    id = UUID.randomUUID().toString(),
+                    rangeStartMs = (m.rangeStartMs - removedLocal).coerceAtLeast(0L),
+                    rangeEndMs = (m.rangeEndMs - removedLocal).coerceIn(0L, remaining),
+                    keyframes = m.keyframes
+                        .filter { it.timeOffsetMs >= removedLocal }
+                        .map { it.copy(timeOffsetMs = (it.timeOffsetMs - removedLocal).coerceAtLeast(0L)) }
+                )
+            },
+            wordTimings = c.wordTimings
+                .filter { it.endMs > removedLocal }
+                .map { w ->
+                    w.copy(
+                        startMs = (w.startMs - removedLocal).coerceAtLeast(0L),
+                        endMs = (w.endMs - removedLocal).coerceIn(1L, remaining)
+                    )
+                },
+            transitionIn = null,
+            thumbnailPaths = emptyList()
+        )
+    }
+
     private fun splitSingleClip(
         c: TimelineClip,
         playheadMs: Long,

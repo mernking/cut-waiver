@@ -164,6 +164,7 @@ fun EditorScreen(
     laneActiveByTrack: Map<String, Int> = emptyMap(),
     renderProject: RenderProject? = null,
     bypassGradeForClipId: String? = null,
+    previewBitmapPlayheadMs: Long? = null,
     onOpenColorGrade: () -> Unit,
     onOpenMastering: () -> Unit = {},
     onOpenExport: () -> Unit,
@@ -302,6 +303,8 @@ fun EditorScreen(
     onDeleteBackwardClick: () -> Unit = {},
     onDeleteForwardClick: () -> Unit = {},
     onRippleDeleteClip: () -> Unit,
+    onRippleThroughClip: (String) -> Unit = {},
+    onDeleteThroughClip: (String) -> Unit = {},
     onCycleSpeed: () -> Unit,
     onUpdateSpeedCurve: (String, Boolean, com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?) -> Unit = { _, _, _, _, _ -> },
     onToggleClipMute: () -> Unit,
@@ -450,6 +453,7 @@ fun EditorScreen(
                 if (uiState.isFullscreenPreview) {
                     PreviewViewport(
                         bitmap = previewBitmap,
+                        previewBitmapPlayheadMs = previewBitmapPlayheadMs,
                         projectWidth = uiState.project.width,
                         projectHeight = uiState.project.height,
                         playheadMs = uiState.playheadMs,
@@ -621,6 +625,8 @@ fun EditorScreen(
                                     onEditTextClick = { clip -> onOpenTextDialog(clip.type == com.example.model.MediaType.CAPTION, clip.id) },
                                     onSplitClick = onSplitClip,
                                     onRippleDeleteClick = onRippleDeleteClip,
+                                    onRippleThroughClick = onRippleThroughClip,
+                                    onDeleteThroughClick = onDeleteThroughClip,
                                     onOpenColorClick = onOpenColorGrade,
                                     onOpenMasteringClick = onOpenMastering,
                                     onOpenExportClick = onOpenExport,
@@ -695,6 +701,7 @@ fun EditorScreen(
                                 } else {
                                     PreviewViewport(
                                         bitmap = previewBitmap,
+                                        previewBitmapPlayheadMs = previewBitmapPlayheadMs,
                                         projectWidth = uiState.project.width,
                                         projectHeight = uiState.project.height,
                                         playheadMs = uiState.playheadMs,

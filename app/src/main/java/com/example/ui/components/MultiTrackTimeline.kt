@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -72,9 +73,18 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material.icons.rounded.Category
+import androidx.compose.material.icons.rounded.HorizontalSplit
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -193,6 +203,8 @@ fun MultiTrackTimeline(
     onEditTextClick: (TimelineClip) -> Unit,
     onSplitClick: () -> Unit,
     onRippleDeleteClick: () -> Unit,
+    onRippleThroughClick: (String) -> Unit = {},
+    onDeleteThroughClick: (String) -> Unit = {},
     onOpenColorClick: () -> Unit,
     onOpenMasteringClick: () -> Unit = {},
     onOpenExportClick: () -> Unit,
@@ -621,6 +633,7 @@ fun MultiTrackTimeline(
                                                     TimelineClipBlock(
                                                         clip = clip,
                                                         nextClipStartMs = nextClipStartById[clip.id],
+                                                        trackLabel = track.label,
                                                         trackIndex = trackIdx,
                                                         totalTracks = tracks.size,
                                                         isSelected = clip.id in selectedClipIds,
@@ -637,6 +650,8 @@ fun MultiTrackTimeline(
                                                         onToggleMultiSelect = { onToggleClipMultiSelect(clip.id) },
                                                         onSplit = onSplitClick,
                                                         onRippleDelete = onRippleDeleteClick,
+                                                        onRippleThrough = { onRippleThroughClick(clip.id) },
+                                                        onDeleteThrough = { onDeleteThroughClick(clip.id) },
                                                         onDelete = onDeleteClick,
                                                         onDuplicate = onDuplicateClick,
                                                         onEffects = {
@@ -1011,6 +1026,7 @@ private fun TrackHeaderCell(
 private fun TimelineClipBlock(
     clip: TimelineClip,
     nextClipStartMs: Long?,
+    trackLabel: String = "",
     trackIndex: Int,
     totalTracks: Int,
     isSelected: Boolean,
@@ -1027,6 +1043,8 @@ private fun TimelineClipBlock(
     onToggleMultiSelect: () -> Unit,
     onSplit: () -> Unit,
     onRippleDelete: () -> Unit,
+    onRippleThrough: () -> Unit = {},
+    onDeleteThrough: () -> Unit = {},
     onDelete: () -> Unit,
     onDuplicate: () -> Unit,
     onEffects: () -> Unit,
@@ -1640,118 +1658,217 @@ private fun TimelineClipBlock(
             )
         }
 
-        // DaVinci-style Clip Context Menu on Long-Press
+        // Studio Clip Context Menu on Long-Press
         DropdownMenu(
             expanded = showContextMenu,
             onDismissRequest = onDismissMenu,
-            containerColor = colors.panel
+            shape = RoundedCornerShape(16.dp),
+            containerColor = colors.card,
+            tonalElevation = 0.dp,
+            shadowElevation = 12.dp,
+            border = androidx.compose.foundation.BorderStroke(0.8.dp, colors.border),
+            modifier = Modifier
+                .widthIn(min = 256.dp, max = 286.dp)
+                .testTag("clip_context_menu")
         ) {
-            DropdownMenuItem(
-                text = { Text(if (isMultiSelected) "Remove from Multi-Select" else "Add to Multi-Select", color = colors.accent) },
-                leadingIcon = { Icon(Icons.Rounded.SelectAll, null, tint = colors.accent) },
-                onClick = onToggleMultiSelect
-            )
-            DropdownMenuItem(
-                text = { Text("Split at Playhead", color = colors.textPrimary) },
-                leadingIcon = { Icon(Icons.Rounded.ContentCut, null, tint = colors.textPrimary) },
+            // ── Header Badge ───────────────────────────────────────────────
+            val (typeIcon, typeColor) = when (clip.type) {
+                MediaType.VIDEO -> Icons.Rounded.Videocam to colors.clipBlue
+                MediaType.IMAGE -> Icons.Rounded.Image to colors.clipBlue
+                MediaType.AUDIO -> Icons.Rounded.MusicNote to colors.audioGreen
+                MediaType.CAPTION -> Icons.Rounded.ClosedCaption to colors.textPurple
+                MediaType.TEXT -> Icons.Rounded.Title to colors.textPurple
+                MediaType.SHAPE -> Icons.Rounded.Category to colors.accent
+                else -> Icons.Rounded.Layers to colors.accent
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = typeColor.copy(alpha = 0.16f),
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = typeIcon,
+                            contentDescription = clip.type.name,
+                            tint = typeColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = clip.textContent.takeIf { it.isNotBlank() } ?: clip.name,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val metaParts = buildList {
+                        if (trackLabel.isNotBlank()) add(trackLabel)
+                        add(formatDurationShort(clip.durationMs))
+                        add(formatRulerTime(clip.startTimeMs))
+                    }
+                    Text(
+                        text = metaParts.joinToString(" · "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            HorizontalDivider(color = colors.borderSubtle)
+
+            // ── Edit Section ───────────────────────────────────────────────
+            ContextMenuSectionHeader("EDIT")
+            ContextMenuActionItem(
+                label = "Split at Playhead",
+                icon = Icons.Rounded.ContentCut,
+                iconTint = colors.textPrimary,
+                labelColor = colors.textPrimary,
+                testTag = "context_menu_split",
                 onClick = {
                     onSelect()
                     onDismissMenu()
                     onSplit()
                 }
             )
-            DropdownMenuItem(
-                text = { Text("Ripple Delete", color = colors.accent) },
-                leadingIcon = { Icon(Icons.Rounded.DeleteSweep, null, tint = colors.accent) },
-                onClick = {
-                    onSelect()
-                    onDismissMenu()
-                    onRippleDelete()
-                }
-            )
-            DropdownMenuItem(
-                text = { Text("Effects & Keyframes", color = colors.textPrimary) },
-                leadingIcon = { Icon(Icons.Rounded.AutoFixHigh, null, tint = colors.accent) },
-                onClick = onEffects
-            )
-            DropdownMenuItem(
-                text = { Text("Copy Effects", color = colors.textPrimary) },
-                leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, tint = colors.accent) },
-                onClick = onCopyEffects
-            )
-            if (hasCopiedEffects) {
-                DropdownMenuItem(
-                    text = { Text("Paste Effects", color = colors.accent) },
-                    leadingIcon = { Icon(Icons.Rounded.ContentPaste, null, tint = colors.accent) },
-                    onClick = onPasteEffects
-                )
-            }
-            DropdownMenuItem(
-                text = { Text("Duplicate", color = colors.textPrimary) },
-                leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, tint = colors.textPrimary) },
+            ContextMenuActionItem(
+                label = "Duplicate Clip",
+                icon = Icons.Rounded.ContentCopy,
+                iconTint = colors.textPrimary,
+                labelColor = colors.textPrimary,
+                testTag = "context_menu_duplicate",
                 onClick = {
                     onSelect()
                     onDismissMenu()
                     onDuplicate()
                 }
             )
-            if (clip.type == MediaType.AUDIO) {
-                DropdownMenuItem(
-                    text = { Text("Match to...", color = colors.audioGreen) },
-                    leadingIcon = { Icon(Icons.Rounded.GraphicEq, null, tint = colors.audioGreen) },
-                    onClick = onMatchAudio
-                )
-            } else if (clip.type == MediaType.VIDEO && clip.linkedGroupId == null) {
-                DropdownMenuItem(
-                    text = { Text(if (clip.muted) "Unmute Audio" else "Mute Audio", color = colors.audioGreen) },
-                    leadingIcon = {
-                        Icon(
-                            if (clip.muted) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
-                            null,
-                            tint = colors.audioGreen
-                        )
-                    },
-                    onClick = onToggleMute
-                )
-                DropdownMenuItem(
-                    text = { Text("Audio FX & Mix", color = colors.audioGreen) },
-                    leadingIcon = { Icon(Icons.Rounded.GraphicEq, null, tint = colors.audioGreen) },
-                    onClick = onOpenAudioMix
-                )
-                DropdownMenuItem(
-                    text = { Text("Extract Audio", color = colors.audioGreen) },
-                    leadingIcon = { Icon(Icons.Rounded.LinkOff, null, tint = colors.audioGreen) },
-                    onClick = onExtractAudio
-                )
-                DropdownMenuItem(
-                    text = { Text("Match Audio to...", color = colors.audioGreen) },
-                    leadingIcon = { Icon(Icons.Rounded.GraphicEq, null, tint = colors.audioGreen) },
-                    onClick = onMatchAudio
-                )
-            }
-            if (clip.linkedGroupId != null) {
-                DropdownMenuItem(
-                    text = { Text("Unlink Video / Audio", color = colors.textPrimary) },
-                    leadingIcon = { Icon(Icons.Rounded.LinkOff, null, tint = colors.textSecondary) },
-                    onClick = {
-                        onDismissMenu()
-                        onUnlink()
-                    }
+            ContextMenuActionItem(
+                label = if (isMultiSelected) "Remove from Selection" else "Add to Multi-Select",
+                icon = Icons.Rounded.SelectAll,
+                iconTint = colors.accent,
+                labelColor = colors.textPrimary,
+                testTag = "context_menu_multi_select",
+                onClick = onToggleMultiSelect
+            )
+
+            HorizontalDivider(color = colors.borderSubtle, modifier = Modifier.padding(top = 4.dp))
+
+            // ── Cut & Delete Section ───────────────────────────────────────
+            ContextMenuSectionHeader("CUT & DELETE")
+            ContextMenuActionItem(
+                label = "Ripple Through",
+                subtitle = "All tracks · close gap",
+                icon = Icons.Rounded.HorizontalSplit,
+                iconTint = colors.accent,
+                labelColor = colors.accent,
+                emphasize = true,
+                testTag = "context_menu_ripple_through",
+                onClick = {
+                    onSelect()
+                    onDismissMenu()
+                    onRippleThrough()
+                }
+            )
+            ContextMenuActionItem(
+                label = "Delete Through",
+                subtitle = "All tracks · leave gap",
+                icon = Icons.Rounded.Layers,
+                iconTint = colors.error,
+                labelColor = colors.error,
+                testTag = "context_menu_delete_through",
+                onClick = {
+                    onSelect()
+                    onDismissMenu()
+                    onDeleteThrough()
+                }
+            )
+            ContextMenuActionItem(
+                label = "Ripple Delete",
+                subtitle = "This track · close gap",
+                icon = Icons.Rounded.DeleteSweep,
+                iconTint = colors.accent,
+                labelColor = colors.textPrimary,
+                testTag = "context_menu_ripple_delete",
+                onClick = {
+                    onSelect()
+                    onDismissMenu()
+                    onRippleDelete()
+                }
+            )
+            ContextMenuActionItem(
+                label = "Delete Clip",
+                subtitle = "This track · leave gap",
+                icon = Icons.Rounded.DeleteOutline,
+                iconTint = colors.error,
+                labelColor = colors.error,
+                testTag = "context_menu_delete",
+                onClick = {
+                    onSelect()
+                    onDismissMenu()
+                    onDelete()
+                }
+            )
+
+            HorizontalDivider(color = colors.borderSubtle, modifier = Modifier.padding(top = 4.dp))
+
+            // ── FX & Motion Section ────────────────────────────────────────
+            ContextMenuSectionHeader("FX & MOTION")
+            ContextMenuActionItem(
+                label = "Effects & Keyframes",
+                icon = Icons.Rounded.AutoFixHigh,
+                iconTint = colors.accent,
+                labelColor = colors.textPrimary,
+                testTag = "context_menu_effects",
+                onClick = onEffects
+            )
+            ContextMenuActionItem(
+                label = "Copy Effects",
+                icon = Icons.Rounded.ContentCopy,
+                iconTint = colors.accent,
+                labelColor = colors.textPrimary,
+                testTag = "context_menu_copy_effects",
+                onClick = onCopyEffects
+            )
+            if (hasCopiedEffects) {
+                ContextMenuActionItem(
+                    label = "Paste Effects",
+                    icon = Icons.Rounded.ContentPaste,
+                    iconTint = colors.accent,
+                    labelColor = colors.accent,
+                    testTag = "context_menu_paste_effects",
+                    onClick = onPasteEffects
                 )
             }
             if (clip.type != MediaType.AUDIO) {
-                DropdownMenuItem(
-                    text = { Text("Color Grade", color = colors.textPrimary) },
-                    leadingIcon = { Icon(Icons.Rounded.Palette, null, tint = colors.accent) },
+                ContextMenuActionItem(
+                    label = "Color Grade",
+                    icon = Icons.Rounded.Palette,
+                    iconTint = colors.accent,
+                    labelColor = colors.textPrimary,
+                    testTag = "context_menu_color",
                     onClick = {
                         onSelect()
                         onDismissMenu()
                         onColor()
                     }
                 )
-                DropdownMenuItem(
-                    text = { Text("Toggle Keyframe ◆", color = colors.textPrimary) },
-                    leadingIcon = { Icon(Icons.Rounded.Diamond, null, tint = colors.accent) },
+                ContextMenuActionItem(
+                    label = "Toggle Keyframe",
+                    subtitle = "At playhead",
+                    icon = Icons.Rounded.Diamond,
+                    iconTint = colors.accent,
+                    labelColor = colors.textPrimary,
+                    testTag = "context_menu_keyframe",
                     onClick = {
                         onSelect()
                         onDismissMenu()
@@ -1759,45 +1876,25 @@ private fun TimelineClipBlock(
                     }
                 )
                 val easeSegment = com.example.engine.TransformMath.segmentAt(clip, playheadMs)
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            if (easeSegment != null) "Ease ▸" else "Ease (move playhead between keyframes)",
-                            color = if (easeSegment != null) colors.textPrimary else colors.textMuted
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            Icons.Rounded.Timeline,
-                            null,
-                            tint = if (easeSegment != null) colors.accent else colors.textMuted
-                        )
-                    },
+                ContextMenuActionItem(
+                    label = "Keyframe Ease",
+                    subtitle = if (easeSegment != null) "Adjust curve" else "Move between keys",
+                    icon = Icons.Rounded.Timeline,
+                    iconTint = if (easeSegment != null) colors.accent else colors.textMuted,
+                    labelColor = if (easeSegment != null) colors.textPrimary else colors.textMuted,
                     enabled = easeSegment != null,
+                    testTag = "context_menu_ease",
                     onClick = {
                         onSelect()
                         onOpenEase()
                     }
                 )
-                DropdownMenuItem(
-                    text = { Text("Move Track Up", color = colors.textPrimary) },
-                    leadingIcon = { Icon(Icons.Rounded.KeyboardArrowUp, null, tint = colors.textSecondary) },
-                    onClick = {
-                        onDismissMenu()
-                        onMoveTrackUp()
-                    }
-                )
-                DropdownMenuItem(
-                    text = { Text("Move Track Down", color = colors.textPrimary) },
-                    leadingIcon = { Icon(Icons.Rounded.KeyboardArrowDown, null, tint = colors.textSecondary) },
-                    onClick = {
-                        onDismissMenu()
-                        onMoveTrackDown()
-                    }
-                )
-                DropdownMenuItem(
-                    text = { Text("Reset Transform", color = colors.textPrimary) },
-                    leadingIcon = { Icon(Icons.Rounded.RestartAlt, null, tint = colors.textSecondary) },
+                ContextMenuActionItem(
+                    label = "Reset Transform",
+                    icon = Icons.Rounded.RestartAlt,
+                    iconTint = colors.textSecondary,
+                    labelColor = colors.textSecondary,
+                    testTag = "context_menu_reset_transform",
                     onClick = {
                         onSelect()
                         onDismissMenu()
@@ -1805,16 +1902,213 @@ private fun TimelineClipBlock(
                     }
                 )
             }
-            HorizontalDivider(color = colors.borderSubtle)
-            DropdownMenuItem(
-                text = { Text("Delete (Leave Gap)", color = colors.error) },
-                leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = colors.error) },
-                onClick = {
-                    onSelect()
-                    onDismissMenu()
-                    onDelete()
+
+            // ── Audio & Track Section ──────────────────────────────────────
+            HorizontalDivider(color = colors.borderSubtle, modifier = Modifier.padding(top = 4.dp))
+            ContextMenuSectionHeader("AUDIO & TRACK")
+            if (clip.type == MediaType.AUDIO) {
+                ContextMenuActionItem(
+                    label = "Match Audio to…",
+                    icon = Icons.Rounded.GraphicEq,
+                    iconTint = colors.audioGreen,
+                    labelColor = colors.audioGreen,
+                    testTag = "context_menu_match_audio",
+                    onClick = onMatchAudio
+                )
+            } else if (clip.type == MediaType.VIDEO && clip.linkedGroupId == null) {
+                ContextMenuActionItem(
+                    label = if (clip.muted) "Unmute Audio" else "Mute Audio",
+                    icon = if (clip.muted) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                    iconTint = colors.audioGreen,
+                    labelColor = colors.textPrimary,
+                    testTag = "context_menu_toggle_mute",
+                    onClick = onToggleMute
+                )
+                ContextMenuActionItem(
+                    label = "Audio FX & Mix",
+                    icon = Icons.Rounded.GraphicEq,
+                    iconTint = colors.audioGreen,
+                    labelColor = colors.textPrimary,
+                    testTag = "context_menu_audio_mix",
+                    onClick = onOpenAudioMix
+                )
+                ContextMenuActionItem(
+                    label = "Extract Audio",
+                    icon = Icons.Rounded.LinkOff,
+                    iconTint = colors.audioGreen,
+                    labelColor = colors.textPrimary,
+                    testTag = "context_menu_extract_audio",
+                    onClick = onExtractAudio
+                )
+                ContextMenuActionItem(
+                    label = "Match Audio to…",
+                    icon = Icons.Rounded.GraphicEq,
+                    iconTint = colors.audioGreen,
+                    labelColor = colors.audioGreen,
+                    testTag = "context_menu_match_audio",
+                    onClick = onMatchAudio
+                )
+            }
+            if (clip.linkedGroupId != null) {
+                ContextMenuActionItem(
+                    label = "Unlink Video / Audio",
+                    icon = Icons.Rounded.LinkOff,
+                    iconTint = colors.textSecondary,
+                    labelColor = colors.textPrimary,
+                    testTag = "context_menu_unlink",
+                    onClick = {
+                        onDismissMenu()
+                        onUnlink()
+                    }
+                )
+            }
+            if (clip.type != MediaType.AUDIO) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.cardHigh,
+                        border = androidx.compose.foundation.BorderStroke(0.6.dp, colors.borderSubtle),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clickable {
+                                onDismissMenu()
+                                onMoveTrackUp()
+                            }
+                            .testTag("context_menu_move_track_up")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                Icons.Rounded.KeyboardArrowUp,
+                                contentDescription = "Move Track Up",
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Track Up",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textPrimary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.cardHigh,
+                        border = androidx.compose.foundation.BorderStroke(0.6.dp, colors.borderSubtle),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clickable {
+                                onDismissMenu()
+                                onMoveTrackDown()
+                            }
+                            .testTag("context_menu_move_track_down")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "Move Track Down",
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Track Down",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textPrimary,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
+            }
+            Spacer(Modifier.height(4.dp))
+        }
+    }
+}
+
+@Composable
+private fun ContextMenuSectionHeader(title: String) {
+    val colors = LocalGradenColors.current
+    Text(
+        text = title,
+        style = MaterialTheme.typography.labelSmall.copy(
+            fontWeight = FontWeight.Bold,
+            fontSize = 10.sp,
+            letterSpacing = 0.8.sp
+        ),
+        color = colors.textMuted,
+        modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 2.dp)
+    )
+}
+
+@Composable
+private fun ContextMenuActionItem(
+    label: String,
+    icon: ImageVector,
+    iconTint: Color,
+    labelColor: Color,
+    subtitle: String? = null,
+    enabled: Boolean = true,
+    emphasize: Boolean = false,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    val colors = LocalGradenColors.current
+    val bgColor = if (emphasize && enabled) colors.accent.copy(alpha = 0.10f) else Color.Transparent
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp, vertical = 1.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(bgColor)
+            .heightIn(min = 48.dp)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = if (enabled) iconTint else colors.textMuted.copy(alpha = 0.55f),
+            modifier = Modifier.size(19.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = if (emphasize) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = if (enabled) labelColor else colors.textMuted.copy(alpha = 0.65f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

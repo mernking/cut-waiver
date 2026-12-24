@@ -248,6 +248,9 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     private val _previewBitmap = MutableStateFlow<Bitmap?>(null)
     val previewBitmap: StateFlow<Bitmap?> = _previewBitmap.asStateFlow()
 
+    private val _previewBitmapPlayheadMs = MutableStateFlow<Long?>(null)
+    val previewBitmapPlayheadMs: StateFlow<Long?> = _previewBitmapPlayheadMs.asStateFlow()
+
     private val _scopeData = MutableStateFlow(ScopeData())
     val scopeData: StateFlow<ScopeData> = _scopeData.asStateFlow()
 
@@ -344,7 +347,8 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                 proxyRetries = state.proxyRetries - (assetId to kind)
             )
         }
-        // The lanes' item keys embed the source uri, so a new proxy resyncs them onto it.
+        // The lanes' item keys embed the source uri, so invalidate cached paths and resync onto the new proxy.
+        layerEngine.invalidateSourceCache()
         val st = _uiState.value
         layerEngine.sync(
             project = st.project,
@@ -492,21 +496,23 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             for (req in renderChannel) {
                 val state = _uiState.value
                 if (state.isPlaying) continue
+                val renderPlayheadMs = state.playheadMs
                 val bypassId = if (state.bypassGrade) state.activeGradingClip?.id else null
                 val bmp = MediaPipeline.renderCompositeFrame(
                     context = appContext,
                     project = state.project,
-                    playheadMs = state.playheadMs,
+                    playheadMs = renderPlayheadMs,
                     bypassGradeForClipId = bypassId,
                     fastPlaybackMode = req.fastMode || state.isPlaying,
                     previewRatio = state.appSettings.previewQualityRatio,
                     proxyRatio = state.appSettings.proxyRatio
                 )
-                // Always publish the completed frame. On slower phones a decode can take longer
-                // than one playback tick; dropping every frame whose request was superseded makes
-                // the preview freeze while audio continues. The conflated channel already bounds
-                // queued work to the newest request.
-                _previewBitmap.value = bmp
+                // Always publish the completed paused frame tagged with the exact playhead it
+                // was rendered at, so the viewport never flashes a stale frame on pause/cut.
+                if (!_uiState.value.isPlaying) {
+                    _previewBitmap.value = bmp
+                    _previewBitmapPlayheadMs.value = renderPlayheadMs
+                }
                 if (req.computeScopes && state.isColorWorkspaceActive && state.scopeMode != ScopeMode.TIMELINE) {
                     val analyzed = withContext(Dispatchers.Default) {
                         ScopeAnalyzer.analyze(bmp)
@@ -530,6 +536,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         recordUndo: Boolean = true,
         fastMode: Boolean = false,
         pruneEmpty: Boolean = true,
+        syncPlayers: Boolean = true,
         coalesceKey: String? = null,
         mutate: (GradenProject) -> GradenProject
     ) {
@@ -573,7 +580,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         val st = _uiState.value
-        syncPlayerLayers(exact = true)
+        if (syncPlayers) syncPlayerLayers(exact = true)
         requestRenderFrame(
             computeScopes = st.isColorWorkspaceActive && st.scopeMode != ScopeMode.TIMELINE,
             fastMode = fastMode && st.isPlaying
@@ -1040,6 +1047,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleProxyMode() {
+        layerEngine.invalidateSourceCache()
         commitProjectMutation(recordUndo = false, pruneEmpty = false) { proj ->
             proj.copy(proxyEnabled = !proj.proxyEnabled)
         }
@@ -1070,6 +1078,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         val desiredSide = playShortSideForRatio(ratio)
         proxyBuilder.cancelStaleShortSides(desiredSide)
         // Re-sync immediately in case a PLAY proxy at the new ratio already exists on disk.
+        layerEngine.invalidateSourceCache()
         syncPlayerLayers(exact = true)
         requestRenderFrame(computeScopes = false, fastMode = false)
     }
@@ -2038,16 +2047,18 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             .map { it.uriString }
         val state = _uiState.value
         val bypassId = if (state.bypassGrade) state.activeGradingClip?.id else null
+        val initPlayheadMs = _uiState.value.playheadMs
         val initBmp = MediaPipeline.renderCompositeFrame(
             context = appContext,
             project = _uiState.value.project,
-            playheadMs = _uiState.value.playheadMs,
+            playheadMs = initPlayheadMs,
             bypassGradeForClipId = bypassId,
             fastPlaybackMode = false,
             previewRatio = state.appSettings.previewQualityRatio,
             proxyRatio = state.appSettings.proxyRatio
         )
         _previewBitmap.value = initBmp
+        _previewBitmapPlayheadMs.value = initPlayheadMs
         requestRenderFrame(
             computeScopes = state.isColorWorkspaceActive && state.scopeMode != ScopeMode.TIMELINE,
             fastMode = false
@@ -3196,6 +3207,59 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun rippleThroughClip(clipId: String) = applyThroughClipCut(clipId, rippleCloseGap = true)
+
+    fun deleteThroughClip(clipId: String) = applyThroughClipCut(clipId, rippleCloseGap = false)
+
+    private fun applyThroughClipCut(clipId: String, rippleCloseGap: Boolean) {
+        val state = _uiState.value
+        val current = state.project
+        val clip = current.clips.firstOrNull { it.id == clipId } ?: state.selectedClip ?: return
+        val targetTrack = current.tracks.firstOrNull { it.id == clip.trackId }
+        if (targetTrack?.isLocked == true) {
+            _uiState.update { it.copy(contextMenuClipId = null, statusToast = "Track is locked") }
+            return
+        }
+        val startMs = clip.startTimeMs
+        val endMs = clip.endTimeMs
+        val gapMs = (endMs - startMs).coerceAtLeast(0L)
+        val result = if (rippleCloseGap) {
+            TimelineEngine.rippleThroughRange(current.tracks, current.clips, startMs, endMs)
+        } else {
+            TimelineEngine.deleteThroughRange(current.tracks, current.clips, startMs, endMs)
+        }
+        if (result.deletedCount == 0 && result.trimmedCount == 0) {
+            _uiState.update { it.copy(contextMenuClipId = null, statusToast = "Nothing to remove in clip region") }
+            return
+        }
+        val newPlayhead = if (rippleCloseGap) {
+            when {
+                state.playheadMs >= endMs -> (state.playheadMs - gapMs).coerceAtLeast(0L)
+                state.playheadMs > startMs -> startMs
+                else -> state.playheadMs
+            }
+        } else {
+            state.playheadMs
+        }
+        val actionLabel = if (rippleCloseGap) "Ripple Through" else "Delete Through"
+        commitProjectMutation(recordUndo = true, pruneEmpty = true) { proj ->
+            proj.copy(clips = result.clips)
+        }
+        _uiState.update {
+            it.copy(
+                playheadMs = newPlayhead,
+                selectedClipIds = emptySet(),
+                contextMenuClipId = null,
+                activeInspectorTab = ActiveInspectorTab.NONE,
+                selectedEffectId = null,
+                statusToast = "$actionLabel: ${result.deletedCount} removed, ${result.trimmedCount} trimmed"
+            )
+        }
+        syncPlayerLayers(exact = true)
+        requestRenderFrame(computeScopes = false, fastMode = false)
+        refreshMissingThumbnails()
+    }
+
     fun moveClipTrack(clipId: String, deltaTrack: Int) {
         val state = _uiState.value
         val curIdx = state.project.tracks.indexOfFirst { it.id == state.project.clips.firstOrNull { c -> c.id == clipId }?.trackId }
@@ -4022,6 +4086,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             recordUndo = recordUndo,
             fastMode = !recordUndo,
             pruneEmpty = false,
+            syncPlayers = false,
             coalesceKey = if (!recordUndo) "grade:$clipId" else null
         ) { proj ->
             proj.copy(clips = proj.clips.map { c ->
@@ -5338,14 +5403,14 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
 
         if (!foregroundExportScreen) {
             showRenderToast("Rendering ${job.projectName} ($formatLabel) in background", job.id)
-            BackgroundRenderService.start(
-                context = appContext,
-                projectName = serviceTitle,
-                formatLabel = formatLabel,
-                progressPercent = 0,
-                stageLabel = "Preparing export…"
-            )
         }
+        BackgroundRenderService.start(
+            context = appContext,
+            projectName = serviceTitle,
+            formatLabel = formatLabel,
+            progressPercent = 0,
+            stageLabel = "Preparing export…"
+        )
 
         var lastNotifPct = -1
         var lastNotifTimeMs = 0L
@@ -5358,7 +5423,6 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             onStatus = { status ->
                 if (activeRenderQueueJobId != job.id) return@start
                 BackgroundRenderCoordinator.updateStatus(status)
-                val bgActive = _uiState.value.isBackgroundRendering
                 when (status) {
                     is ExportStatus.Rendering -> {
                         _uiState.update { st ->
@@ -5374,24 +5438,22 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                                 }
                             )
                         }
-                        if (bgActive) {
-                            val now = SystemClock.elapsedRealtime()
-                            if (status.progressPercent != lastNotifPct ||
-                                status.stageLabel != lastNotifStage ||
-                                now - lastNotifTimeMs >= 450L
-                            ) {
-                                lastNotifPct = status.progressPercent
-                                lastNotifStage = status.stageLabel
-                                lastNotifTimeMs = now
-                                BackgroundRenderService.updateProgress(
-                                    context = appContext,
-                                    projectName = serviceTitle,
-                                    formatLabel = formatLabel,
-                                    progressPercent = status.progressPercent,
-                                    stageLabel = status.stageLabel,
-                                    estimatedRemainingMs = status.estimatedRemainingMs
-                                )
-                            }
+                        val now = SystemClock.elapsedRealtime()
+                        if (status.progressPercent != lastNotifPct ||
+                            status.stageLabel != lastNotifStage ||
+                            now - lastNotifTimeMs >= 450L
+                        ) {
+                            lastNotifPct = status.progressPercent
+                            lastNotifStage = status.stageLabel
+                            lastNotifTimeMs = now
+                            BackgroundRenderService.updateProgress(
+                                context = appContext,
+                                projectName = serviceTitle,
+                                formatLabel = formatLabel,
+                                progressPercent = status.progressPercent,
+                                stageLabel = status.stageLabel,
+                                estimatedRemainingMs = status.estimatedRemainingMs
+                            )
                         }
                     }
                     is ExportStatus.Completed -> {
@@ -5414,7 +5476,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                             )
                         }
                         val hasMore = _uiState.value.renderQueue.any { it.status == RenderJobStatus.QUEUED }
-                        if (bgActive && !hasMore) {
+                        if (!hasMore) {
                             BackgroundRenderService.notifyCompleted(
                                 context = appContext,
                                 projectName = job.projectName,
@@ -5446,7 +5508,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                             )
                         }
                         val hasMore = _uiState.value.renderQueue.any { it.status == RenderJobStatus.QUEUED }
-                        if (bgActive && !hasMore) {
+                        if (!hasMore) {
                             BackgroundRenderService.notifyFailed(
                                 context = appContext,
                                 projectName = job.projectName,
@@ -5547,11 +5609,14 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         renderChannel.close()
-        cancelExportFn?.invoke()
-        activeRenderQueueJobId = null
+        val keepBackgroundRender = _uiState.value.isBackgroundRendering && activeRenderQueueJobId != null
+        if (!keepBackgroundRender) {
+            cancelExportFn?.invoke()
+            activeRenderQueueJobId = null
+            BackgroundRenderCoordinator.clearSession()
+            BackgroundRenderService.stop(appContext)
+        }
         ttsVoiceEngine.release()
-        BackgroundRenderCoordinator.clearSession()
-        BackgroundRenderService.stop(appContext)
         proxyBuilder.release()
         audioEngine.releaseAll()
         layerEngine.releaseAll()

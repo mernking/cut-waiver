@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
@@ -88,12 +89,26 @@ object BackgroundRenderCoordinator {
  */
 class BackgroundRenderService : Service() {
 
+    private var wakeLock: PowerManager.WakeLock? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        activeInstance = this
+    }
+
+    override fun onDestroy() {
+        releaseWakeLock()
+        if (activeInstance === this) activeInstance = null
+        super.onDestroy()
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureNotificationChannels()
         when (intent?.action) {
             ACTION_START -> {
+                acquireWakeLock()
                 val projectName = intent.getStringExtra(EXTRA_PROJECT_NAME).orEmpty().ifBlank { "Project" }
                 val formatLabel = intent.getStringExtra(EXTRA_FORMAT_LABEL).orEmpty().ifBlank { "MP4" }
                 val progress = intent.getIntExtra(EXTRA_PROGRESS, 0).coerceIn(0, 100)
@@ -102,6 +117,7 @@ class BackgroundRenderService : Service() {
                 startForegroundCompat(notif)
             }
             ACTION_UPDATE -> {
+                acquireWakeLock()
                 val snap = BackgroundRenderCoordinator.snapshot.value
                 val projectName = intent.getStringExtra(EXTRA_PROJECT_NAME) ?: snap.projectName.ifBlank { "Project" }
                 val formatLabel = intent.getStringExtra(EXTRA_FORMAT_LABEL) ?: snap.formatLabel.ifBlank { "MP4" }
@@ -181,8 +197,51 @@ class BackgroundRenderService : Service() {
         }
     }
 
+    private fun acquireWakeLock() {
+        runCatching {
+            val existing = wakeLock
+            if (existing != null && existing.isHeld) {
+                return
+            }
+            val pm = getSystemService(PowerManager::class.java) ?: return
+            val wl = pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "Cweaver:BackgroundRenderWakeLock"
+            ).apply {
+                setReferenceCounted(false)
+                // Safety timeout of 30 minutes so a hung job never drains battery indefinitely.
+                acquire(30L * 60L * 1000L)
+            }
+            wakeLock = wl
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            wakeLock?.let { wl ->
+                if (wl.isHeld) wl.release()
+            }
+        }
+        wakeLock = null
+    }
+
     private fun stopForegroundCompat() {
+        releaseWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
+    }
+
+    private fun updateNotificationDirectly(
+        projectName: String,
+        formatLabel: String,
+        progress: Int,
+        stage: String,
+        etaMs: Long?
+    ) {
+        ensureNotificationChannels()
+        if (!canPostNotifications()) return
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        val notif = buildProgressNotification(projectName, formatLabel, progress, stage, etaMs)
+        nm.notify(NOTIF_ID_PROGRESS, notif)
     }
 
     private fun canPostNotifications(): Boolean {
@@ -287,6 +346,9 @@ class BackgroundRenderService : Service() {
     }
 
     companion object {
+        @Volatile
+        private var activeInstance: BackgroundRenderService? = null
+
         private const val CHANNEL_PROGRESS = "cweaver_export_progress"
         private const val CHANNEL_RESULT = "cweaver_export_result"
         private const val NOTIF_ID_PROGRESS = 4041
@@ -335,6 +397,19 @@ class BackgroundRenderService : Service() {
             stageLabel: String,
             estimatedRemainingMs: Long?
         ) {
+            val inst = activeInstance
+            if (inst != null) {
+                runCatching {
+                    inst.updateNotificationDirectly(
+                        projectName = projectName,
+                        formatLabel = formatLabel,
+                        progress = progressPercent,
+                        stage = stageLabel,
+                        etaMs = estimatedRemainingMs
+                    )
+                }
+                return
+            }
             runCatching {
                 val intent = Intent(context, BackgroundRenderService::class.java).apply {
                     action = ACTION_UPDATE
@@ -344,7 +419,7 @@ class BackgroundRenderService : Service() {
                     putExtra(EXTRA_STAGE, stageLabel)
                     putExtra(EXTRA_ETA_MS, estimatedRemainingMs ?: -1L)
                 }
-                context.startService(intent)
+                ContextCompat.startForegroundService(context, intent)
             }
         }
 
@@ -354,6 +429,24 @@ class BackgroundRenderService : Service() {
             outputPath: String,
             fileSizeBytes: Long
         ) {
+            val inst = activeInstance
+            if (inst != null) {
+                runCatching {
+                    inst.ensureNotificationChannels()
+                    inst.postResultNotification(
+                        title = "$projectName exported",
+                        text = if (fileSizeBytes > 0L) {
+                            "Saved (${formatBytesHuman(fileSizeBytes)}) · $outputPath"
+                        } else {
+                            "Saved to $outputPath"
+                        },
+                        isError = false
+                    )
+                    inst.stopForegroundCompat()
+                    inst.stopSelf()
+                }
+                return
+            }
             runCatching {
                 val intent = Intent(context, BackgroundRenderService::class.java).apply {
                     action = ACTION_COMPLETE
@@ -361,7 +454,7 @@ class BackgroundRenderService : Service() {
                     putExtra(EXTRA_OUTPUT_PATH, outputPath)
                     putExtra(EXTRA_FILE_BYTES, fileSizeBytes)
                 }
-                context.startService(intent)
+                ContextCompat.startForegroundService(context, intent)
             }
         }
 
@@ -370,22 +463,44 @@ class BackgroundRenderService : Service() {
             projectName: String,
             message: String
         ) {
+            val inst = activeInstance
+            if (inst != null) {
+                runCatching {
+                    inst.ensureNotificationChannels()
+                    inst.postResultNotification(
+                        title = "$projectName export failed",
+                        text = message,
+                        isError = true
+                    )
+                    inst.stopForegroundCompat()
+                    inst.stopSelf()
+                }
+                return
+            }
             runCatching {
                 val intent = Intent(context, BackgroundRenderService::class.java).apply {
                     action = ACTION_FAIL
                     putExtra(EXTRA_PROJECT_NAME, projectName)
                     putExtra(EXTRA_ERROR_MSG, message)
                 }
-                context.startService(intent)
+                ContextCompat.startForegroundService(context, intent)
             }
         }
 
         fun stop(context: Context) {
+            val inst = activeInstance
+            if (inst != null) {
+                runCatching {
+                    inst.stopForegroundCompat()
+                    inst.stopSelf()
+                }
+                return
+            }
             runCatching {
                 val intent = Intent(context, BackgroundRenderService::class.java).apply {
                     action = ACTION_STOP
                 }
-                context.startService(intent)
+                context.stopService(intent)
             }
         }
     }

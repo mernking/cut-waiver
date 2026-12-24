@@ -283,47 +283,61 @@ private fun TimelineVideoLane(
     val fitY = if (sourceAspect > projectAspect) projectAspect / sourceAspect else 1f
 
     for (slot in 0..1) {
-        val player = lanePlayer?.invoke(track.id, slot)
-        val isActiveSlot = clip != null && slot == activeSlot
-        val viewHolder = remember(track.id, slot) { arrayOfNulls<GradedVideoView>(1) }
+        key(track.id, slot) {
+            val player = lanePlayer?.invoke(track.id, slot)
+            val isActiveSlot = clip != null && slot == activeSlot
+            val viewHolder = remember(track.id, slot) { arrayOfNulls<GradedVideoView>(1) }
 
-        val lookLayer = if (transitionLayer != null && transitionLayer.clipId == clip?.id) transitionLayer else null
-        val activeLook = if (isActiveSlot && showLiveVideo) playbackLook else null
+            val lookLayer = if (transitionLayer != null && transitionLayer.clipId == clip?.id) transitionLayer else null
+            val activeLook = if (isActiveSlot && showLiveVideo) playbackLook else null
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .applyTransitionClip(activeLook, active = isActiveSlot && showLiveVideo)
-        ) {
-            AndroidView(
-                factory = { ctx ->
-                    GradedVideoView(ctx).also { view ->
-                        viewHolder[0] = view
-                        view.setDrawEnabled(showLiveVideo && isActiveSlot)
-                        if (isActiveSlot && player != null) {
-                            val mainHandler = Handler(Looper.getMainLooper())
-                            view.onSurfaceReady = { surface ->
-                                mainHandler.post {
-                                    if (viewHolder[0] === view) runCatching { player.setVideoSurface(surface) }
-                                }
-                            }
-                            view.onSurfaceRelease = {
-                                val releasedSurface = view.videoSurface
-                                if (Looper.myLooper() == Looper.getMainLooper()) {
-                                    runCatching { player.clearVideoSurface(releasedSurface) }
-                                } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .applyTransitionClip(activeLook, active = isActiveSlot && showLiveVideo)
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        GradedVideoView(ctx).also { view ->
+                            viewHolder[0] = view
+                            view.setDrawEnabled(showLiveVideo && isActiveSlot)
+                            if (player != null) {
+                                view.tag = player
+                                val mainHandler = Handler(Looper.getMainLooper())
+                                view.onSurfaceReady = { surface ->
                                     mainHandler.post {
-                                        runCatching { player.clearVideoSurface(releasedSurface) }
+                                        if (viewHolder[0] === view && view.tag === player) {
+                                            runCatching { player.setVideoSurface(surface) }
+                                        }
+                                    }
+                                }
+                                view.onSurfaceRelease = {
+                                    val releasedSurface = view.videoSurface
+                                    if (Looper.myLooper() == Looper.getMainLooper()) {
+                                        if (viewHolder[0] === view && view.tag === player) {
+                                            runCatching { player.clearVideoSurface(releasedSurface) }
+                                        }
+                                    } else {
+                                        mainHandler.post {
+                                            if (viewHolder[0] === view && view.tag === player) {
+                                                runCatching { player.clearVideoSurface(releasedSurface) }
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                },
-                update = { view ->
-                    view.setDrawEnabled(showLiveVideo && isActiveSlot)
-                    if (player != null) {
-                        if (isActiveSlot && view.tag !== player) {
+                    },
+                    update = { view ->
+                        view.setDrawEnabled(showLiveVideo && isActiveSlot)
+                        // Keep each persistent slot's ExoPlayer permanently bound to its own
+                        // GradedVideoView surface so MediaCodec never tears down / reconfigures
+                        // at clip cuts. Parked slots continue draining into their SurfaceTexture.
+                        if (player != null && view.tag !== player) {
+                            val previous = view.tag as? ExoPlayer
+                            if (previous != null && previous !== player) {
+                                runCatching { previous.clearVideoSurface(view.videoSurface) }
+                            }
                             view.tag = player
                             val mainHandler = Handler(Looper.getMainLooper())
                             view.onSurfaceReady = { surface ->
@@ -350,35 +364,29 @@ private fun TimelineVideoLane(
                             view.videoSurface?.let { surface ->
                                 runCatching { player.setVideoSurface(surface) }
                             }
-                        } else if (!isActiveSlot && view.tag === player) {
-                            view.tag = null
-                            view.onSurfaceReady = null
-                            view.onSurfaceRelease = null
-                            runCatching { player.clearVideoSurface(view.videoSurface) }
                         }
-                    }
-                    if (isActiveSlot && clip != null) {
-                        view.setLook(
-                            grade = lookLayer?.grade ?: RenderMath.gradeAt(clip, bypassGradeForClipId),
-                            fx = lookLayer?.fx ?: RenderMath.fxAt(clip, playheadMs),
-                            masks = lookLayer?.masks ?: RenderMath.masksAt(clip, playheadMs),
-                            localMs = TransformMath.clampClipLocalMs(clip, playheadMs),
-                            chromaHex = clip.chromaKeyColorHex,
-                            cropLeft = transform.cropLeft,
-                            cropTop = transform.cropTop,
-                            cropRight = transform.cropRight,
-                            cropBottom = transform.cropBottom
-                        )
-                    }
-                },
-                onRelease = { view ->
-                    viewHolder[0] = null
-                    val attached = view.tag as? ExoPlayer
-                    view.onSurfaceReady = null
-                    view.onSurfaceRelease = null
-                    runCatching { attached?.clearVideoSurface(view.videoSurface) }
-                    view.tag = null
-                },
+                        if (isActiveSlot && clip != null) {
+                            view.setLook(
+                                grade = lookLayer?.grade ?: RenderMath.gradeAt(clip, bypassGradeForClipId),
+                                fx = lookLayer?.fx ?: RenderMath.fxAt(clip, playheadMs),
+                                masks = lookLayer?.masks ?: RenderMath.masksAt(clip, playheadMs),
+                                localMs = TransformMath.clampClipLocalMs(clip, playheadMs),
+                                chromaHex = clip.chromaKeyColorHex,
+                                cropLeft = transform.cropLeft,
+                                cropTop = transform.cropTop,
+                                cropRight = transform.cropRight,
+                                cropBottom = transform.cropBottom
+                            )
+                        }
+                    },
+                    onRelease = { view ->
+                        viewHolder[0] = null
+                        val attached = view.tag as? ExoPlayer
+                        view.onSurfaceReady = null
+                        view.onSurfaceRelease = null
+                        runCatching { attached?.clearVideoSurface(view.videoSurface) }
+                        view.tag = null
+                    },
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
@@ -417,6 +425,7 @@ private fun TimelineVideoLane(
                         }
                     }
             )
+            }
         }
     }
 }
@@ -536,7 +545,8 @@ fun PreviewViewport(
     lanePlayer: ((String, Int) -> ExoPlayer?)? = null,
     laneActiveByTrack: Map<String, Int> = emptyMap(),
     renderProject: RenderProject? = null,
-    bypassGradeForClipId: String? = null
+    bypassGradeForClipId: String? = null,
+    previewBitmapPlayheadMs: Long? = null
 ) {
     val context = LocalContext.current
     val colors = LocalGradenColors.current
@@ -928,7 +938,8 @@ fun PreviewViewport(
                         }
                         .testTag("preview_aspect_frame")
                 ) {
-                    val showPausedComposite = !isPlaying && bitmap != null
+                    val bitmapIsFresh = previewBitmapPlayheadMs == null || abs(previewBitmapPlayheadMs - playheadMs) <= 80L
+                    val showPausedComposite = !isPlaying && bitmap != null && bitmapIsFresh
                     val laneTracks = if (timelineTracks.isNotEmpty()) timelineTracks.filter { !it.isAudio && it.isVisible } else videoTrackOrder.mapNotNull { id -> TimelineTrack(id = id, label = id, isAudio = false) }
                     // Snapshot for RenderMath. Callers pass a frozen RenderProject; this fallback
                     // covers call sites that only hand over clips/tracks (e.g. MasteringScreen).
@@ -947,9 +958,10 @@ fun PreviewViewport(
                         if (!isPlaying) emptyMap()
                         else extractTrackTransitions(RenderMath.layers(snapshot, playheadMs, bypassGradeForClipId))
                     }
-                    val showLiveVideo = isPlaying || bitmap == null
+                    val showLiveVideo = isPlaying || !showPausedComposite
                     // The compositor draws reversed tracks so the top UI track lands on top; match it here.
                     laneTracks.reversed().forEach { track ->
+                        key(track.id) {
                         val clip = timelineClips.firstOrNull { it.trackId == track.id && (it.type == MediaType.VIDEO || it.type == MediaType.IMAGE) && playheadMs >= it.startTimeMs && playheadMs < it.endTimeMs }
                         val trPair = transitionPairsByTrack[track.id]
                         val (activeLayer, counterpartLayer) = when {
@@ -1062,7 +1074,8 @@ fun PreviewViewport(
                             val overlayH = canvasSize.height.coerceAtLeast(2)
                             timelineClips.filter { it.trackId == track.id && (it.type == MediaType.TEXT || it.type == MediaType.CAPTION || it.type == MediaType.SHAPE) && playheadMs >= it.startTimeMs && playheadMs < it.endTimeMs }
                                 .forEach { overlay ->
-                                    val overlayBmp = remember(overlay.id, overlay.hashCode(), playheadMs / 250L, overlayW, overlayH) {
+                                    val overlayTimeBucket = if (overlay.wordTimings.isNotEmpty() || overlay.type == MediaType.SHAPE) playheadMs / 100L else 0L
+                                    val overlayBmp = remember(overlay.id, overlay.hashCode(), overlayTimeBucket, overlayW, overlayH) {
                                         val local = (playheadMs - overlay.startTimeMs).coerceIn(0L, overlay.durationMs)
                                         when {
                                             overlay.type == MediaType.SHAPE && overlay.shapeSpec != null ->
@@ -1087,6 +1100,7 @@ fun PreviewViewport(
                                         }
                                     )
                                 }
+                        }
                         }
                     }
                     // Single-renderer rule: while paused, the exact composite (GLTransitions, AI masks,

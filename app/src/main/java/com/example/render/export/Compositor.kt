@@ -174,35 +174,65 @@ class Compositor(
         val croppedW = (displayedW * (1f - transform.cropLeft - transform.cropRight)).coerceAtLeast(1f)
         val croppedH = (displayedH * (1f - transform.cropTop - transform.cropBottom)).coerceAtLeast(1f)
         val fit = min(canvasW.toFloat() / croppedW, canvasH.toFloat() / croppedH)
+        val quadW = croppedW * fit * transform.scale
+        val quadH = croppedH * fit * transform.scale
+        val uMin = transform.cropLeft
+        val vMin = transform.cropTop
+        val uMax = 1f - transform.cropRight
+        val vMax = 1f - transform.cropBottom
+        val flipV = layer.media.mediaType == MediaType.VIDEO
         val vertices = quadVertices(
-            halfW = croppedW * fit * transform.scale / 2f,
-            halfH = croppedH * fit * transform.scale / 2f,
+            halfW = quadW / 2f,
+            halfH = quadH / 2f,
             centerX = canvasW * (0.5f + transform.offsetX),
             centerY = canvasH * (0.5f + transform.offsetY),
             rotationDeg = transform.rotationDeg + processed.rotationDeg,
             // Bitmap textures have v=0 at the image top; OES/FBO textures have v=0 at the
             // image bottom. Pass flipV=true for video layers so ndcY=+1 (top) samples v=1 (top).
-            flipV = layer.media.mediaType == MediaType.VIDEO,
-            uMin = transform.cropLeft,
-            vMin = transform.cropTop,
-            uMax = 1f - transform.cropRight,
-            vMax = 1f - transform.cropBottom
+            flipV = flipV,
+            uMin = uMin,
+            vMin = vMin,
+            uMax = uMax,
+            vMax = vMax
         )
+        val cropV0 = if (flipV) 1f - vMax else vMin
+        val cropV1 = if (flipV) 1f - vMin else vMax
         val target = canvasA
         clearTarget(target)
         if (processed.fromOes) {
-            // Shaded (or not) but resolved through a 2D FBO texture: always drawTexture2D.
-            // Binding a 2D texture as GL_TEXTURE_EXTERNAL_OES (the old `processed.oes` branch)
-            // was invalid and produced the upside-down/garbled export.
-            drawTexture2D(processed.texture, target, vertices, transform.opacity, premultiply = true)
+            drawTexture2D(
+                texture = processed.texture,
+                target = target,
+                vertices = vertices,
+                alpha = transform.opacity,
+                premultiply = !processed.premultiplied,
+                cornerRadius = transform.cropCornerRadius,
+                cropRect = floatArrayOf(uMin, cropV0, uMax, cropV1),
+                quadW = quadW,
+                quadH = quadH
+            )
         } else if (processed.oes) {
-            // Neutral OES straight from the decoder: draw the external texture with its matrix.
             drawOes(
                 processed.texture, target, vertices,
-                texMatrix = sourceFor(layer.clipId)?.texMatrix, alpha = transform.opacity
+                texMatrix = sourceFor(layer.clipId)?.texMatrix,
+                alpha = transform.opacity,
+                cornerRadius = transform.cropCornerRadius,
+                cropRect = floatArrayOf(uMin, cropV0, uMax, cropV1),
+                quadW = quadW,
+                quadH = quadH
             )
         } else {
-            drawTexture2D(processed.texture, target, vertices, transform.opacity, premultiply = true)
+            drawTexture2D(
+                texture = processed.texture,
+                target = target,
+                vertices = vertices,
+                alpha = transform.opacity,
+                premultiply = !processed.premultiplied,
+                cornerRadius = transform.cropCornerRadius,
+                cropRect = floatArrayOf(uMin, cropV0, uMax, cropV1),
+                quadW = quadW,
+                quadH = quadH
+            )
         }
         return target.texture
     }
@@ -245,7 +275,9 @@ class Compositor(
         if (source.texture == 0) return source
 
         // Nothing to shade and texture is already upright: draw straight onto the canvas.
-        if (layer.fx.isEmpty() && layer.grade.isNeutral && layer.masks.isEmpty() && source.rotationDeg == 0f) {
+        if (layer.fx.isEmpty() && layer.grade.isNeutral && layer.masks.isEmpty() &&
+            source.rotationDeg == 0f && layer.transform.cropCornerRadius <= 0.001f
+        ) {
             return source
         }
 
@@ -300,9 +332,11 @@ class Compositor(
             Bitmap.createBitmap(basePixels, procW, procH, Bitmap.Config.ARGB_8888)
         } else null
 
+        var premultiplied = false
         for (pass in layer.fx) {
             val target = otherTarget(currentTarget, proc)
             runFxPass(current, target, procW, procH, pass, layer.chromaKeyHex)
+            if (pass.type == EffectType.CHROMA_KEY) premultiplied = true
             current = target.texture
             currentTarget = target
         }
@@ -339,6 +373,7 @@ class Compositor(
                 withMatteTexture(matte, procW, procH) { matteTex ->
                     val target = otherTarget(currentTarget, proc)
                     runCutoutPass(current, matteTex, target, procW, procH)
+                    premultiplied = true
                     current = target.texture
                     currentTarget = target
                 }
@@ -346,7 +381,7 @@ class Compositor(
         }
 
         aiBitmap?.recycle()
-        return Processed(current, procW, procH, 0f, fromOes = source.oes)
+        return Processed(current, procW, procH, 0f, fromOes = source.oes, premultiplied = premultiplied)
     }
 
     /**
@@ -401,7 +436,9 @@ class Compositor(
         val rotationDeg: Float,
         val oes: Boolean = false,
         /** True when the pixels ultimately came from a decoder OES texture (needs V flip). */
-        val fromOes: Boolean = false
+        val fromOes: Boolean = false,
+        /** True when RGB has already been premultiplied by alpha (chroma key / cutout matte). */
+        val premultiplied: Boolean = false
     ) {
         val displayWidth: Int get() = rawWidth
         val displayHeight: Int get() = rawHeight
@@ -520,6 +557,7 @@ class Compositor(
     private fun runGradePass(inputTex: Int, target: Target, w: Int, h: Int, grade: ColorGrade) {
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, target.fbo)
         GLES20.glViewport(0, 0, w, h)
+        GLES20.glDisable(GLES20.GL_BLEND)
         useProgram(gradeProgram)
         bind(inputTex, 0, "uTex")
         uniform3("uLift", grade.lift.r, grade.lift.g, grade.lift.b)
@@ -554,24 +592,10 @@ class Compositor(
     ) {
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, target.fbo)
         GLES20.glViewport(0, 0, w, h)
+        GLES20.glDisable(GLES20.GL_BLEND)
         useProgram(fxProgram)
         bind(inputTex, 0, "uTex")
-        val code = when (pass.type) {
-            EffectType.CHROMA_KEY -> 1
-            EffectType.DRIFT_BLUR -> 2
-            EffectType.CINEMA_DOF -> 3
-            EffectType.GLOW -> 4
-            EffectType.VIGNETTE -> 5
-            EffectType.FILM_GRAIN -> 6
-            EffectType.CHROMATIC -> 7
-            EffectType.SHARPEN -> 8
-            EffectType.GLITCH_VHS -> 9
-            EffectType.RADIAL_BLUR -> 10
-            EffectType.PIXELATE -> 11
-            EffectType.MIRROR_FLIP -> 12
-            EffectType.POSTERIZE -> 13
-            else -> 0
-        }
+        val code = ShaderLib.fxCode(pass.type)
         val key = chromaHex.toInt()
         uniform1i("uFxType", code)
         uniform3("uParams", pass.p1, pass.p2, pass.p3)
@@ -589,6 +613,7 @@ class Compositor(
     private fun runIsolatePass(origTex: Int, fxTex: Int, matteTex: Int, target: Target, w: Int, h: Int) {
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, target.fbo)
         GLES20.glViewport(0, 0, w, h)
+        GLES20.glDisable(GLES20.GL_BLEND)
         useProgram(isolateProgram)
         bind(origTex, 0, "uOrigTex")
         bind(fxTex, 1, "uFxTex")
@@ -599,6 +624,7 @@ class Compositor(
     private fun runCutoutPass(srcTex: Int, matteTex: Int, target: Target, w: Int, h: Int) {
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, target.fbo)
         GLES20.glViewport(0, 0, w, h)
+        GLES20.glDisable(GLES20.GL_BLEND)
         useProgram(cutoutProgram)
         bind(srcTex, 0, "uTex")
         bind(matteTex, 1, "uMatteTex")
@@ -652,20 +678,47 @@ class Compositor(
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
     }
 
+    private fun applyCornerUniforms(
+        cornerRadius: Float,
+        cropRect: FloatArray?,
+        quadW: Float,
+        quadH: Float
+    ) {
+        val rLoc = GLES20.glGetUniformLocation(activeProgram, "uCornerRadius")
+        if (rLoc >= 0) GLES20.glUniform1f(rLoc, cornerRadius.coerceIn(0f, 0.5f))
+        val cLoc = GLES20.glGetUniformLocation(activeProgram, "uCropRect")
+        if (cLoc >= 0) {
+            val cr = cropRect
+            if (cr != null && cr.size >= 4) {
+                GLES20.glUniform4f(cLoc, cr[0], cr[1], cr[2], cr[3])
+            } else {
+                GLES20.glUniform4f(cLoc, 0f, 0f, 1f, 1f)
+            }
+        }
+        val qLoc = GLES20.glGetUniformLocation(activeProgram, "uQuadSize")
+        if (qLoc >= 0) GLES20.glUniform2f(qLoc, quadW.coerceAtLeast(1f), quadH.coerceAtLeast(1f))
+    }
+
     private fun drawTexture2D(
         texture: Int,
         target: Target,
         vertices: FloatArray,
         alpha: Float,
-        premultiply: Boolean
+        premultiply: Boolean,
+        cornerRadius: Float = 0f,
+        cropRect: FloatArray? = null,
+        quadW: Float = target.width.toFloat(),
+        quadH: Float = target.height.toFloat()
     ) {
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, target.fbo)
         GLES20.glViewport(0, 0, target.width, target.height)
-        useProgram(drawProgram)
-        enablePremultipliedBlend(premultiply)
+        val prog = if (premultiply) drawProgram else premultDrawProgram
+        useProgram(prog)
+        enablePremultipliedBlend(true)
         bind(texture, 0, "uTex")
         uniform1("uAlpha", alpha)
-        GlUtil.drawQuad(drawProgram, vertices)
+        applyCornerUniforms(cornerRadius, cropRect, quadW, quadH)
+        GlUtil.drawQuad(prog, vertices)
     }
 
     private fun drawOes(
@@ -673,7 +726,11 @@ class Compositor(
         target: Target,
         vertices: FloatArray,
         texMatrix: FloatArray?,
-        alpha: Float
+        alpha: Float,
+        cornerRadius: Float = 0f,
+        cropRect: FloatArray? = null,
+        quadW: Float = target.width.toFloat(),
+        quadH: Float = target.height.toFloat()
     ) {
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, target.fbo)
         GLES20.glViewport(0, 0, target.width, target.height)
@@ -688,6 +745,7 @@ class Compositor(
             )
         }
         uniform1("uAlpha", alpha)
+        applyCornerUniforms(cornerRadius, cropRect, quadW, quadH)
         GlUtil.drawQuad(oesProgram, vertices)
     }
 
@@ -708,6 +766,7 @@ class Compositor(
         enablePremultipliedBlend(true)
         bind(texture, 0, "uTex")
         uniform1("uAlpha", alpha)
+        applyCornerUniforms(0f, null, target.width.toFloat(), target.height.toFloat())
         GlUtil.drawQuad(premultDrawProgram, GlUtil.FULL_QUAD)
     }
 

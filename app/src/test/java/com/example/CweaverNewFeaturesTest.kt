@@ -15,6 +15,7 @@ import com.example.engine.SrtParserAndFontEngine
 import com.example.engine.TimelineEngine
 import com.example.engine.TransformMath
 import com.example.engine.TransitionPreview
+import com.example.render.gl.ShaderLib
 import com.example.model.CaptionStylePreset
 import com.example.model.ClipEffect
 import com.example.model.ClipKeyframe
@@ -799,4 +800,260 @@ class CweaverNewFeaturesTest {
         val reparentedChild = remaining.single { it.id == childFolder.id }
         assertEquals(null, reparentedChild.parentFolderId)
     }
+
+    @Test
+    fun `every visual EffectType maps to a valid export shader code or geometric zoom`() {
+        val visualTypes = EffectType.entries.filter { !it.isAudioEffect }
+        val expectedCodes = mutableSetOf<Int>()
+        for (type in visualTypes) {
+            val code = ShaderLib.fxCode(type)
+            if (type == EffectType.ZOOM_DRIFT) {
+                assertEquals("ZOOM_DRIFT is handled geometrically in RenderMath", 0, code)
+            } else {
+                assertTrue("Visual effect $type must have fxCode in 1..13, got $code", code in 1..13)
+                expectedCodes.add(code)
+            }
+        }
+        assertEquals("Expected all 13 shader FX codes to be mapped", (1..13).toSet(), expectedCodes)
+        for (code in 1..13) {
+            assertTrue(
+                "VISUAL_FX_FRAGMENT must handle uFxType == $code",
+                ShaderLib.VISUAL_FX_FRAGMENT.contains("uFxType == $code")
+            )
+        }
+        // Rounded-corner crop clipping must be present in all draw fragment shaders
+        assertTrue(ShaderLib.DRAW_FRAGMENT.contains("uCornerRadius"))
+        assertTrue(ShaderLib.PREMULTIPLIED_DRAW_FRAGMENT.contains("uCornerRadius"))
+        assertTrue(ShaderLib.OES_DRAW_FRAGMENT.contains("uCornerRadius"))
+        // Audio effects must return 0 for visual shader FX code
+        for (type in EffectType.entries.filter { it.isAudioEffect }) {
+            assertEquals("Audio effect $type must not map to a visual shader code", 0, ShaderLib.fxCode(type))
+        }
+    }
+
+    @Test
+    fun `EffectPresetsCatalog keeps constant categories and genuinely distinct preset styles`() {
+        val expectedCategories = listOf(
+            EffectPresetCategory.ALL,
+            EffectPresetCategory.RETRO,
+            EffectPresetCategory.GLITCH,
+            EffectPresetCategory.GLOW,
+            EffectPresetCategory.BLUR,
+            EffectPresetCategory.NEON,
+            EffectPresetCategory.COMIC,
+            EffectPresetCategory.DREAM,
+            EffectPresetCategory.FILM
+        )
+        assertEquals(expectedCategories, EffectPresetCategory.entries)
+
+        val all = EffectPresetsCatalog.byCategory(EffectPresetCategory.ALL)
+        assertTrue("Expected >= 25 distinct presets, got ${all.size}", all.size >= 25)
+        assertEquals("Preset IDs must be unique", all.size, all.map { it.id }.toSet().size)
+
+        val modesUsed = all.map { it.preview.mode }.toSet()
+        assertTrue("Expected >= 8 distinct preview render modes, got ${modesUsed.size}", modesUsed.size >= 8)
+
+        for (cat in expectedCategories.filter { it != EffectPresetCategory.ALL }) {
+            val list = EffectPresetsCatalog.byCategory(cat)
+            assertTrue("Category $cat should have >= 2 presets", list.size >= 2)
+            // Verify presets inside each category are genuinely differentiated (tint, mode, or FX signature)
+            val signatures = list.map { p ->
+                "${p.preview.mode}|${p.preview.tintHex}|${p.preview.rGain}|${p.preview.gGain}|${p.preview.bGain}|${p.effects.joinToString(",") { it.type.name }}"
+            }.toSet()
+            assertEquals("All presets in $cat must have distinct visual signatures", list.size, signatures.size)
+        }
+    }
+
+    @Test
+    fun `TimelineEngine deleteThroughRange and rippleThroughRange handle spanning overlaps and locked tracks`() {
+        val tracks = listOf(
+            TimelineTrack(id = "v1", label = "V1", category = TrackCategory.VIDEO, isLocked = false),
+            TimelineTrack(id = "v2", label = "V2", category = TrackCategory.VIDEO, isLocked = false),
+            TimelineTrack(id = "a1", label = "A1", category = TrackCategory.AUDIO, isAudio = true, isLocked = false),
+            TimelineTrack(id = "v_lock", label = "V3", category = TrackCategory.VIDEO, isLocked = true)
+        )
+        val clips = listOf(
+            // Target clip on V1: [2000, 4000]
+            TimelineClip(
+                id = "target", assetId = "a0", trackId = "v1", name = "Target",
+                type = MediaType.VIDEO, uriString = "", startTimeMs = 2000L, durationMs = 2000L,
+                sourceDurationMs = 2000L
+            ),
+            // After clip on V1: [4000, 6000]
+            TimelineClip(
+                id = "after_v1", assetId = "a1", trackId = "v1", name = "AfterV1",
+                type = MediaType.VIDEO, uriString = "", startTimeMs = 4000L, durationMs = 2000L,
+                sourceDurationMs = 2000L
+            ),
+            // Spanning clip on V2: [0, 7000] linked with A1
+            TimelineClip(
+                id = "span_v2", assetId = "a2", trackId = "v2", name = "SpanV2",
+                type = MediaType.VIDEO, uriString = "", startTimeMs = 0L, durationMs = 7000L,
+                sourceDurationMs = 7000L, linkedGroupId = "grp_x",
+                keyframes = listOf(ClipKeyframe(timeOffsetMs = 1000L), ClipKeyframe(timeOffsetMs = 5500L)),
+                effects = listOf(ClipEffect(id = "fx_s", type = EffectType.GLOW, rangeStartMs = 0L, rangeEndMs = 7000L))
+            ),
+            // Spanning audio on A1: [0, 7000] linked with V2
+            TimelineClip(
+                id = "span_a1", assetId = "aa", trackId = "a1", name = "SpanA1",
+                type = MediaType.AUDIO, uriString = "", startTimeMs = 0L, durationMs = 7000L,
+                sourceDurationMs = 7000L, linkedGroupId = "grp_x"
+            ),
+            // Partial left overlap on V1: [1000, 2800] (Wait — put on another unlocked track to avoid track collision semantics)
+            TimelineClip(
+                id = "locked_c", assetId = "al", trackId = "v_lock", name = "Locked",
+                type = MediaType.VIDEO, uriString = "", startTimeMs = 1000L, durationMs = 5000L,
+                sourceDurationMs = 5000L
+            )
+        )
+
+        // Delete Through (leave gap)
+        val delRes = TimelineEngine.deleteThroughRange(tracks, clips, 2000L, 4000L)
+        assertEquals(1, delRes.deletedCount)
+        assertEquals(2, delRes.trimmedCount)
+        assertFalse(delRes.clips.any { it.id == "target" })
+        // After clip stays at 4000 (gap left)
+        assertEquals(4000L, delRes.clips.first { it.id == "after_v1" }.startTimeMs)
+        // Spanning V2 split into [0, 2000] and [4000, 7000]
+        val v2Del = delRes.clips.filter { it.trackId == "v2" }.sortedBy { it.startTimeMs }
+        assertEquals(2, v2Del.size)
+        assertEquals(0L, v2Del[0].startTimeMs)
+        assertEquals(2000L, v2Del[0].durationMs)
+        assertEquals(4000L, v2Del[1].startTimeMs)
+        assertEquals(3000L, v2Del[1].durationMs)
+        assertEquals(4000L, v2Del[1].trimStartMs)
+        assertEquals(1500L, v2Del[1].keyframes.single().timeOffsetMs)
+        // Locked track untouched
+        val lockedDel = delRes.clips.single { it.id == "locked_c" }
+        assertEquals(1000L, lockedDel.startTimeMs)
+        assertEquals(5000L, lockedDel.durationMs)
+
+        // Ripple Through (close gap)
+        val ripRes = TimelineEngine.rippleThroughRange(tracks, clips, 2000L, 4000L)
+        assertEquals(1, ripRes.deletedCount)
+        assertEquals(2, ripRes.trimmedCount)
+        assertFalse(ripRes.clips.any { it.id == "target" })
+        // After clip shifts left from 4000 -> 2000
+        assertEquals(2000L, ripRes.clips.first { it.id == "after_v1" }.startTimeMs)
+        // Spanning V2 split into [0, 2000] and [2000, 5000] (gap closed!)
+        val v2Rip = ripRes.clips.filter { it.trackId == "v2" }.sortedBy { it.startTimeMs }
+        assertEquals(2, v2Rip.size)
+        assertEquals(0L, v2Rip[0].startTimeMs)
+        assertEquals(2000L, v2Rip[0].durationMs)
+        assertEquals(2000L, v2Rip[1].startTimeMs)
+        assertEquals(3000L, v2Rip[1].durationMs)
+        // Linked right halves share a new group ID distinct from grp_x
+        val a1RipRight = ripRes.clips.filter { it.trackId == "a1" }.maxBy { it.startTimeMs }
+        assertNotNull(v2Rip[1].linkedGroupId)
+        assertEquals(v2Rip[1].linkedGroupId, a1RipRight.linkedGroupId)
+        assertNotEquals("grp_x", v2Rip[1].linkedGroupId)
+        // Locked track still untouched
+        val lockedRip = ripRes.clips.single { it.id == "locked_c" }
+        assertEquals(1000L, lockedRip.startTimeMs)
+        assertEquals(5000L, lockedRip.durationMs)
+    }
+
+    @Test
+    fun `GradenViewModel rippleThroughClip and deleteThroughClip mutate across tracks and support undo`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = GradenViewModel(app)
+        vm.createNewProject("Through Cut Test", com.example.model.SocialAspectPreset.LANDSCAPE_16_9, 30)
+
+        val v1a = MediaAsset(id = "v1a", name = "A.mp4", uriString = "file:///a.mp4", type = MediaType.VIDEO, durationMs = 2000L)
+        val v1b = MediaAsset(id = "v1b", name = "B.mp4", uriString = "file:///b.mp4", type = MediaType.VIDEO, durationMs = 2000L)
+        val v1c = MediaAsset(id = "v1c", name = "C.mp4", uriString = "file:///c.mp4", type = MediaType.VIDEO, durationMs = 2000L)
+        vm.seekTo(0L)
+        vm.addAssetToTimeline(v1a)
+        vm.seekTo(2000L)
+        vm.addAssetToTimeline(v1b)
+        val middleId = vm.uiState.value.selectedClipId!!
+        vm.seekTo(4000L)
+        vm.addAssetToTimeline(v1c)
+        // Place an overlay text spanning the entire 6s timeline
+        vm.seekTo(0L)
+        vm.addOrUpdateTextOverlay("Full Banner", 0xFFFFFFFFL)
+        val textId = vm.uiState.value.selectedClipId!!
+        val initialTextDur = vm.uiState.value.project.clips.first { it.id == textId }.durationMs
+        vm.trimClipEdges(textId, 0L, 6000L - initialTextDur)
+
+        // Delete Through middle clip (2000..4000) -> leaves gap at 2000..4000 and splits banner
+        vm.deleteThroughClip(middleId)
+        val afterDelete = vm.uiState.value.project.clips
+        assertFalse(afterDelete.any { it.id == middleId })
+        assertEquals(4000L, afterDelete.first { it.name == "C.mp4" }.startTimeMs)
+        val bannerDel = afterDelete.filter { it.type == MediaType.TEXT }.sortedBy { it.startTimeMs }
+        assertEquals(2, bannerDel.size)
+        assertEquals(0L, bannerDel[0].startTimeMs)
+        assertEquals(2000L, bannerDel[0].durationMs)
+        assertEquals(4000L, bannerDel[1].startTimeMs)
+        assertEquals(2000L, bannerDel[1].durationMs)
+        assertTrue(vm.uiState.value.statusToast?.contains("Delete Through") == true)
+
+        // Undo restores middle clip & original banner
+        vm.undo()
+        assertTrue(vm.uiState.value.project.clips.any { it.id == middleId })
+
+        // Ripple Through middle clip (2000..4000) -> closes gap so C.mp4 moves to 2000ms and banner joins seamlessly
+        vm.seekTo(5000L)
+        vm.rippleThroughClip(middleId)
+        val afterRipple = vm.uiState.value.project.clips
+        assertFalse(afterRipple.any { it.id == middleId })
+        assertEquals(2000L, afterRipple.first { it.name == "C.mp4" }.startTimeMs)
+        val bannerRip = afterRipple.filter { it.type == MediaType.TEXT }.sortedBy { it.startTimeMs }
+        assertEquals(2, bannerRip.size)
+        assertEquals(0L, bannerRip[0].startTimeMs)
+        assertEquals(2000L, bannerRip[0].durationMs)
+        assertEquals(2000L, bannerRip[1].startTimeMs)
+        assertEquals(2000L, bannerRip[1].durationMs)
+        assertEquals(3000L, vm.uiState.value.playheadMs)
+        assertTrue(vm.uiState.value.statusToast?.contains("Ripple Through") == true)
+    }
+
+    @Test
+    fun `COLOR_GRADE_FRAGMENT guards pow against zero base to prevent GLSL ES NaN flicker`() {
+        val frag = ShaderLib.COLOR_GRADE_FRAGMENT
+        assertFalse(
+            "COLOR_GRADE_FRAGMENT must not pass clamp(c, 0.0, 1.0) directly into pow()",
+            frag.contains("pow(clamp(c, 0.0, 1.0)")
+        )
+        assertTrue(
+            "COLOR_GRADE_FRAGMENT must clamp pow base strictly positive",
+            frag.contains("pow(max(clamp(c, 0.0, 1.0), vec3(0.0001)), gammaExp)")
+        )
+    }
+
+    @Test
+    fun `AppStorageManager caches activeDataRoot and invalidateRootCache refreshes cleanly`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val first = com.example.engine.AppStorageManager.activeDataRoot(app)
+        val second = com.example.engine.AppStorageManager.activeDataRoot(app)
+        assertEquals(first.absolutePath, second.absolutePath)
+        com.example.engine.AppStorageManager.invalidateRootCache()
+        val third = com.example.engine.AppStorageManager.activeDataRoot(app)
+        assertEquals(first.absolutePath, third.absolutePath)
+    }
+
+    @Test
+    fun `GradenViewModel updateColorGrade applies grade without shifting playhead and coalesces undo`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = GradenViewModel(app)
+        vm.createNewProject("Grade Stability Test", com.example.model.SocialAspectPreset.LANDSCAPE_16_9, 30)
+        vm.addOrUpdateTextOverlay("Grade Target", 0xFFFFFFFFL)
+        val clipId = vm.uiState.value.selectedClipId!!
+        vm.seekTo(1200L)
+        val playheadBefore = vm.uiState.value.playheadMs
+
+        vm.updateColorGrade(clipId, ColorGrade(exposure = 0.25f, contrast = 1.15f), recordUndo = false)
+        vm.updateColorGrade(clipId, ColorGrade(exposure = 0.65f, contrast = 1.25f), recordUndo = false)
+
+        assertEquals(playheadBefore, vm.uiState.value.playheadMs)
+        val updated = vm.uiState.value.project.clips.single { it.id == clipId }
+        assertEquals(0.65f, updated.colorGrade.exposure, 1e-4f)
+        assertEquals(1.25f, updated.colorGrade.contrast, 1e-4f)
+
+        vm.undo()
+        val reverted = vm.uiState.value.project.clips.single { it.id == clipId }
+        assertEquals(0f, reverted.colorGrade.exposure, 1e-4f)
+    }
 }
+

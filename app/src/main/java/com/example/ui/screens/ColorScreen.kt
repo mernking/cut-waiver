@@ -104,6 +104,7 @@ fun ColorScreen(
     laneActiveByTrack: Map<String, Int> = emptyMap(),
     renderProject: RenderProject? = null,
     bypassGradeForClipId: String? = null,
+    previewBitmapPlayheadMs: Long? = null,
     onDone: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
@@ -286,6 +287,7 @@ fun ColorScreen(
             ) {
                 PreviewViewport(
                     bitmap = previewBitmap,
+                    previewBitmapPlayheadMs = previewBitmapPlayheadMs,
                     projectWidth = uiState.project.width,
                     projectHeight = uiState.project.height,
                     playheadMs = uiState.playheadMs,

@@ -111,6 +111,7 @@ fun GradenNavHost(
     val currentBackStackEntry by navController.currentBackStackEntryAsState()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val previewBitmap by viewModel.previewBitmap.collectAsStateWithLifecycle()
+    val previewBitmapPlayheadMs by viewModel.previewBitmapPlayheadMs.collectAsStateWithLifecycle()
     val scopeData by viewModel.scopeData.collectAsStateWithLifecycle()
     val meterSnapshot by viewModel.audioMeterSnapshot.collectAsStateWithLifecycle()
 
@@ -289,6 +290,7 @@ fun GradenNavHost(
             EditorScreen(
                 uiState = uiState,
                 previewBitmap = previewBitmap,
+                previewBitmapPlayheadMs = previewBitmapPlayheadMs,
                 isWideLayout = isWideLayout,
                 onDisplayFrame = viewModel::onDisplayFrame,
                 lanePlayer = viewModel::lanePlayer,
@@ -543,6 +545,8 @@ fun GradenNavHost(
                 onDeleteBackwardClick = viewModel::deleteBackwardAtPlayhead,
                 onDeleteForwardClick = viewModel::deleteForwardAtPlayhead,
                 onRippleDeleteClip = viewModel::rippleDeleteSelectedClip,
+                onRippleThroughClip = viewModel::rippleThroughClip,
+                onDeleteThroughClip = viewModel::deleteThroughClip,
                 onCycleSpeed = {
                     uiState.selectedClip?.let { viewModel.cycleClipSpeed(it.id) }
                 },
@@ -659,6 +663,7 @@ fun GradenNavHost(
             MasteringScreen(
                 uiState = uiState,
                 previewBitmap = previewBitmap,
+                previewBitmapPlayheadMs = previewBitmapPlayheadMs,
                 meterSnapshot = meterSnapshot,
                 lanePlayer = viewModel::lanePlayer,
                 laneActiveByTrack = viewModel.laneActiveByTrack,
@@ -705,6 +710,7 @@ fun GradenNavHost(
             ColorScreen(
                 uiState = uiState,
                 previewBitmap = previewBitmap,
+                previewBitmapPlayheadMs = previewBitmapPlayheadMs,
                 scopeData = scopeData,
                 lanePlayer = viewModel::lanePlayer,
                 laneActiveByTrack = viewModel.laneActiveByTrack,

@@ -65,6 +65,10 @@ object AppStorageManager {
 
     private const val CONFIG_FILE_NAME = "app_storage_config.json"
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    @Volatile
+    private var cachedRoot: File? = null
+    @Volatile
+    private var cachedRootConfigPath: String? = null
 
     val DATA_SUBDIRS: List<String> = listOf(
         "graden_projects",
@@ -89,6 +93,12 @@ object AppStorageManager {
         runCatching {
             configFile(context).writeText(json.encodeToString(config))
         }
+        invalidateRootCache()
+    }
+
+    fun invalidateRootCache() {
+        cachedRoot = null
+        cachedRootConfigPath = null
     }
 
     fun activeStorageId(context: Context): String {
@@ -105,18 +115,29 @@ object AppStorageManager {
      * SD card was unmounted.
      */
     fun activeDataRoot(context: Context): File {
+        val cfgPath = context.filesDir.absolutePath
+        val hit = cachedRoot
+        if (hit != null && cachedRootConfigPath == cfgPath) {
+            return hit
+        }
         val cfg = loadConfig(context)
         val path = cfg.rootPath.trim()
-        if (path.isNotEmpty() && path != context.filesDir.absolutePath) {
+        val resolved = if (path.isNotEmpty() && path != cfgPath) {
             val candidate = File(path)
             val mounted = runCatching {
                 Environment.getExternalStorageState(candidate) == Environment.MEDIA_MOUNTED
             }.getOrDefault(false)
             if (mounted && (candidate.exists() || candidate.mkdirs()) && candidate.canWrite()) {
-                return candidate
+                candidate
+            } else {
+                context.filesDir
             }
+        } else {
+            context.filesDir
         }
-        return context.filesDir
+        cachedRoot = resolved
+        cachedRootConfigPath = cfgPath
+        return resolved
     }
 
     fun availableVolumes(context: Context): List<StorageVolumeOption> {

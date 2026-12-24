@@ -57,6 +57,15 @@ class LayerPlaybackEngine(context: Context) {
     private var cachedLinkedVideoByGroup: Map<String, TimelineClip> = emptyMap()
     private var cachedAssetById: Map<String, com.example.model.MediaAsset> = emptyMap()
     private var cachedAnyTrackSolo: Boolean = false
+    private val sourceCache = HashMap<String, Pair<String, Boolean>>()
+    private val missingSourceKeys = HashSet<String>()
+    private val itemCache = HashMap<String, LanePlayer.Item>()
+
+    fun invalidateSourceCache() {
+        sourceCache.clear()
+        missingSourceKeys.clear()
+        itemCache.clear()
+    }
 
     private fun ensureIndex(project: GradenProject) {
         if (indexedProjectRef === project) return
@@ -121,6 +130,7 @@ class LayerPlaybackEngine(context: Context) {
         activeByTrack.clear()
         currentProject = null
         indexedProjectRef = null
+        invalidateSourceCache()
     }
 
     fun pauseAll() {
@@ -284,41 +294,54 @@ class LayerPlaybackEngine(context: Context) {
      */
     private fun sourceFor(clip: TimelineClip, project: GradenProject, preferredPlayShortSide: Int?): Pair<String, Boolean>? {
         if (clip.type == MediaType.IMAGE) return clip.uriString.ifBlank { null }?.let { it to false }
-        if (clip.type == MediaType.VIDEO && project.proxyEnabled) {
-            val asset = cachedAssetById[clip.assetId] ?: project.assets.firstOrNull { it.id == clip.assetId }
-            val onDiskPreferred = if (asset != null && preferredPlayShortSide != null) {
-                val dir = com.example.render.proxy.ProxyStore.dir(AppStorageManager.activeDataRoot(appContext))
-                com.example.render.proxy.ProxyStore.existing(
-                    dir = dir,
-                    assetId = asset.id,
-                    durationMs = asset.durationMs,
-                    kind = com.example.render.proxy.ProxyStore.Kind.PLAY,
-                    playShortSide = preferredPlayShortSide
-                )
-            } else null
-            if (onDiskPreferred != null) return android.net.Uri.fromFile(onDiskPreferred).toString() to true
+        val cacheKey = "${clip.id}|${clip.assetId}|${clip.uriString}|${clip.proxyUriString.orEmpty()}|${project.proxyEnabled}|${preferredPlayShortSide ?: -1}"
+        sourceCache[cacheKey]?.let { return it }
+        if (cacheKey in missingSourceKeys) return null
 
-            val recorded = clip.proxyUriString?.takeIf { it.isNotBlank() && it != clip.uriString }
-                ?: asset?.proxyVideoPath?.takeIf { it.isNotBlank() && it != clip.uriString }
-            if (recorded != null && proxyFileUsable(recorded)) return recorded to true
-
-            val onDisk = asset?.let { a ->
-                val dir = com.example.render.proxy.ProxyStore.dir(AppStorageManager.activeDataRoot(appContext))
-                val sides = (listOfNotNull(preferredPlayShortSide, com.example.render.proxy.DeviceProfiler.proxyShortSide(a.tier)) +
-                    com.example.render.proxy.ProxyStore.ALL_PLAY_SHORT_SIDES).distinct()
-                sides.firstNotNullOfOrNull { side ->
+        val resolved: Pair<String, Boolean>? = run {
+            if (clip.type == MediaType.VIDEO && project.proxyEnabled) {
+                val asset = cachedAssetById[clip.assetId] ?: project.assets.firstOrNull { it.id == clip.assetId }
+                val onDiskPreferred = if (asset != null && preferredPlayShortSide != null) {
+                    val dir = com.example.render.proxy.ProxyStore.dir(AppStorageManager.activeDataRoot(appContext))
                     com.example.render.proxy.ProxyStore.existing(
                         dir = dir,
-                        assetId = a.id,
-                        durationMs = a.durationMs,
+                        assetId = asset.id,
+                        durationMs = asset.durationMs,
                         kind = com.example.render.proxy.ProxyStore.Kind.PLAY,
-                        playShortSide = side
+                        playShortSide = preferredPlayShortSide
                     )
+                } else null
+                if (onDiskPreferred != null) return@run android.net.Uri.fromFile(onDiskPreferred).toString() to true
+
+                val recorded = clip.proxyUriString?.takeIf { it.isNotBlank() && it != clip.uriString }
+                    ?: asset?.proxyVideoPath?.takeIf { it.isNotBlank() && it != clip.uriString }
+                if (recorded != null && proxyFileUsable(recorded)) return@run recorded to true
+
+                val onDisk = asset?.let { a ->
+                    val dir = com.example.render.proxy.ProxyStore.dir(AppStorageManager.activeDataRoot(appContext))
+                    val sides = (listOfNotNull(preferredPlayShortSide, com.example.render.proxy.DeviceProfiler.proxyShortSide(a.tier)) +
+                        com.example.render.proxy.ProxyStore.ALL_PLAY_SHORT_SIDES).distinct()
+                    sides.firstNotNullOfOrNull { side ->
+                        com.example.render.proxy.ProxyStore.existing(
+                            dir = dir,
+                            assetId = a.id,
+                            durationMs = a.durationMs,
+                            kind = com.example.render.proxy.ProxyStore.Kind.PLAY,
+                            playShortSide = side
+                        )
+                    }
                 }
+                if (onDisk != null) return@run android.net.Uri.fromFile(onDisk).toString() to true
             }
-            if (onDisk != null) return android.net.Uri.fromFile(onDisk).toString() to true
+            clip.uriString.ifBlank { null }?.let { it to false }
         }
-        return clip.uriString.ifBlank { null }?.let { it to false }
+        if (resolved != null) {
+            if (sourceCache.size > 256) sourceCache.clear()
+            sourceCache[cacheKey] = resolved
+        } else {
+            missingSourceKeys.add(cacheKey)
+        }
+        return resolved
     }
 
     /** True when [uri] names a readable file. `content://` cannot be checked this way and is trusted. */
@@ -335,6 +358,17 @@ class LayerPlaybackEngine(context: Context) {
         preferredPlayShortSide: Int?
     ): LanePlayer.Item? {
         val (source, isProxy) = sourceFor(clip, project, preferredPlayShortSide) ?: return null
+        val itemCacheKey = "$source|${clip.id}|${clip.uriString}|${clip.trimStartMs}|${clip.sourceDurationMs}|${clip.durationMs}|${clip.speed}|${clip.type}"
+        itemCache[itemCacheKey]?.let { cached ->
+            if (cached.clip.startTimeMs == clip.startTimeMs &&
+                cached.clip.durationMs == clip.durationMs &&
+                cached.clip.speed == clip.speed &&
+                cached.clip.trimStartMs == clip.trimStartMs &&
+                cached.clip.sourceDurationMs == clip.sourceDurationMs
+            ) {
+                return cached
+            }
+        }
         val mediaItem = if (clip.type == MediaType.IMAGE) {
             null
         } else {
@@ -350,13 +384,16 @@ class LayerPlaybackEngine(context: Context) {
                 )
                 .build()
         }
-        return LanePlayer.Item(
+        val built = LanePlayer.Item(
             clip = clip,
             source = source,
             mediaItem = mediaItem,
             imageMime = if (clip.type == MediaType.IMAGE) "image/*" else null,
             isProxy = isProxy
         )
+        if (itemCache.size > 256) itemCache.clear()
+        itemCache[itemCacheKey] = built
+        return built
     }
 
     private fun soundFor(

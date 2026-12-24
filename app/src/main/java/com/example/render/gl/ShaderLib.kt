@@ -1,5 +1,6 @@
 package com.example.render.gl
 
+import com.example.model.EffectType
 import com.example.model.GLTransitionType
 
 /**
@@ -64,9 +65,23 @@ object ShaderLib {
         varying vec2 vUv;
         uniform sampler2D uTex;
         uniform float uAlpha;
+        uniform float uCornerRadius;
+        uniform vec4 uCropRect;
+        uniform vec2 uQuadSize;
+        float roundedAlpha() {
+            if (uCornerRadius <= 0.001) return 1.0;
+            vec2 span = max(uCropRect.zw - uCropRect.xy, vec2(0.001));
+            vec2 local = (vUv - uCropRect.xy) / span;
+            vec2 halfSz = max(uQuadSize * 0.5, vec2(1.0));
+            vec2 p = abs(local - 0.5) * uQuadSize;
+            float r = min(uCornerRadius * min(uQuadSize.x, uQuadSize.y), min(halfSz.x, halfSz.y));
+            vec2 q = p - (halfSz - vec2(r));
+            float dist = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+            return 1.0 - smoothstep(-1.0, 1.0, dist);
+        }
         void main() {
             vec4 c = texture2D(uTex, vUv);
-            float a = c.a * uAlpha;
+            float a = c.a * uAlpha * roundedAlpha();
             gl_FragColor = vec4(c.rgb * a, a);
         }
     """
@@ -77,8 +92,22 @@ object ShaderLib {
         varying vec2 vUv;
         uniform sampler2D uTex;
         uniform float uAlpha;
+        uniform float uCornerRadius;
+        uniform vec4 uCropRect;
+        uniform vec2 uQuadSize;
+        float roundedAlpha() {
+            if (uCornerRadius <= 0.001) return 1.0;
+            vec2 span = max(uCropRect.zw - uCropRect.xy, vec2(0.001));
+            vec2 local = (vUv - uCropRect.xy) / span;
+            vec2 halfSz = max(uQuadSize * 0.5, vec2(1.0));
+            vec2 p = abs(local - 0.5) * uQuadSize;
+            float r = min(uCornerRadius * min(uQuadSize.x, uQuadSize.y), min(halfSz.x, halfSz.y));
+            vec2 q = p - (halfSz - vec2(r));
+            float dist = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+            return 1.0 - smoothstep(-1.0, 1.0, dist);
+        }
         void main() {
-            gl_FragColor = texture2D(uTex, vUv) * uAlpha;
+            gl_FragColor = texture2D(uTex, vUv) * (uAlpha * roundedAlpha());
         }
     """
 
@@ -89,9 +118,23 @@ object ShaderLib {
         varying vec2 vUv;
         uniform samplerExternalOES uTex;
         uniform float uAlpha;
+        uniform float uCornerRadius;
+        uniform vec4 uCropRect;
+        uniform vec2 uQuadSize;
+        float roundedAlpha() {
+            if (uCornerRadius <= 0.001) return 1.0;
+            vec2 span = max(uCropRect.zw - uCropRect.xy, vec2(0.001));
+            vec2 local = (vUv - uCropRect.xy) / span;
+            vec2 halfSz = max(uQuadSize * 0.5, vec2(1.0));
+            vec2 p = abs(local - 0.5) * uQuadSize;
+            float r = min(uCornerRadius * min(uQuadSize.x, uQuadSize.y), min(halfSz.x, halfSz.y));
+            vec2 q = p - (halfSz - vec2(r));
+            float dist = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+            return 1.0 - smoothstep(-1.0, 1.0, dist);
+        }
         void main() {
             vec4 c = texture2D(uTex, vUv);
-            float a = c.a * uAlpha;
+            float a = c.a * uAlpha * roundedAlpha();
             gl_FragColor = vec4(c.rgb * a, a);
         }
     """
@@ -172,7 +215,7 @@ object ShaderLib {
             vec3 gainV = max(vec3(0.05), 1.0 + uGain);
             c = c * gainV + uLift * (1.0 - c) + uOffset;
             vec3 gammaExp = clamp(1.0 - uGamma * 0.65, 0.25, 2.5);
-            c = pow(clamp(c, 0.0, 1.0), gammaExp);
+            c = pow(max(clamp(c, 0.0, 1.0), vec3(0.0001)), gammaExp);
 
             // Exposure (stops)
             if (abs(uExposure) > 0.0005) {
@@ -188,15 +231,16 @@ object ShaderLib {
             c = (c - uPivot) * uContrast + uPivot;
 
             // Shadows & Highlights recovery
+            c = clamp(c, 0.0, 1.0);
             float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
             float shadW = clamp(1.0 - lum * 2.0, 0.0, 1.0);
             float hiW = clamp((lum - 0.5) * 2.0, 0.0, 1.0);
-            c += (uShadows * shadW + uHighlights * hiW) * 0.35;
+            c = clamp(c + (uShadows * shadW + uHighlights * hiW) * 0.35, 0.0, 1.0);
 
             // Saturation + Vibrance ColorBoost
             lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
             float satAmt = uSat + uColorBoost * (1.0 - abs(max(max(c.r, c.g), c.b) - min(min(c.r, c.g), c.b)));
-            c = mix(vec3(lum), clamp(c, 0.0, 1.0), clamp(satAmt, 0.0, 2.5));
+            c = clamp(mix(vec3(lum), c, clamp(satAmt, 0.0, 2.5)), 0.0, 1.0);
 
             // 8-channel selective HSL targeting (Red/Orange/Yellow/Green/Cyan/Blue/Purple/Magenta)
             if (uHslEnabled > 0.5) {
@@ -274,21 +318,21 @@ object ShaderLib {
             }
 
             if (uFxType == 2 || uFxType == 3) {
-                // DRIFT_BLUR (2) or CINEMA_DOF (3)
-                float rad = p1 * mix(2.0, 12.0, p2);
-                vec2 stepOff = uTexel * rad;
+                // DRIFT_BLUR (2) or CINEMA_DOF (3) — resolution-independent kernel so 1080p/4K matches preview
+                float rad = p1 * mix(2.2, 10.0, p2);
+                vec2 stepOff = max(uTexel, vec2(0.0014)) * rad;
                 vec4 sum = base * 0.227;
-                sum += texture2D(uTex, vUv + stepOff * 1.38) * 0.194;
-                sum += texture2D(uTex, vUv - stepOff * 1.38) * 0.194;
-                sum += texture2D(uTex, vUv + vec2(stepOff.x, -stepOff.y) * 2.3) * 0.121;
-                sum += texture2D(uTex, vUv - vec2(stepOff.x, -stepOff.y) * 2.3) * 0.121;
-                sum += texture2D(uTex, vUv + vec2(0.0, stepOff.y * 3.1)) * 0.071;
-                sum += texture2D(uTex, vUv - vec2(0.0, stepOff.y * 3.1)) * 0.071;
+                sum += texture2D(uTex, clamp(vUv + stepOff * 1.38, 0.0, 1.0)) * 0.194;
+                sum += texture2D(uTex, clamp(vUv - stepOff * 1.38, 0.0, 1.0)) * 0.194;
+                sum += texture2D(uTex, clamp(vUv + vec2(stepOff.x, -stepOff.y) * 2.3, 0.0, 1.0)) * 0.121;
+                sum += texture2D(uTex, clamp(vUv - vec2(stepOff.x, -stepOff.y) * 2.3, 0.0, 1.0)) * 0.121;
+                sum += texture2D(uTex, clamp(vUv + vec2(0.0, stepOff.y * 3.1), 0.0, 1.0)) * 0.071;
+                sum += texture2D(uTex, clamp(vUv - vec2(0.0, stepOff.y * 3.1), 0.0, 1.0)) * 0.071;
                 if (uFxType == 3) {
                     float d = length(vUv - 0.5);
                     float focusR = mix(0.16, 0.44, p2);
-                    float mask = smoothstep(focusR * 0.7, focusR * 1.25, d);
-                    gl_FragColor = mix(base, sum, mask * p1);
+                    float mask = smoothstep(focusR * 0.65, focusR * 1.25, d);
+                    gl_FragColor = mix(base, sum, mask * clamp(p1 * 1.15, 0.0, 1.0));
                 } else {
                     gl_FragColor = mix(base, sum, p3 * 0.4 + 0.6);
                 }
@@ -296,16 +340,20 @@ object ShaderLib {
             }
 
             if (uFxType == 4) {
-                // GLOW
-                vec2 off = uTexel * mix(4.0, 16.0, p1);
-                vec4 b = (texture2D(uTex, vUv + vec2(off.x, 0.0)) +
-                          texture2D(uTex, vUv - vec2(off.x, 0.0)) +
-                          texture2D(uTex, vUv + vec2(0.0, off.y)) +
-                          texture2D(uTex, vUv - vec2(0.0, off.y))) * 0.25;
+                // GLOW — 8-tap wide bloom scaled for resolution parity between preview and 1080p/4K export
+                vec2 off = max(uTexel, vec2(0.0018)) * mix(3.5, 11.0, p1);
+                vec4 b = (texture2D(uTex, clamp(vUv + vec2(off.x, 0.0), 0.0, 1.0)) +
+                          texture2D(uTex, clamp(vUv - vec2(off.x, 0.0), 0.0, 1.0)) +
+                          texture2D(uTex, clamp(vUv + vec2(0.0, off.y), 0.0, 1.0)) +
+                          texture2D(uTex, clamp(vUv - vec2(0.0, off.y), 0.0, 1.0)) +
+                          texture2D(uTex, clamp(vUv + vec2(off.x, off.y) * 0.72, 0.0, 1.0)) +
+                          texture2D(uTex, clamp(vUv - vec2(off.x, off.y) * 0.72, 0.0, 1.0)) +
+                          texture2D(uTex, clamp(vUv + vec2(off.x, -off.y) * 0.72, 0.0, 1.0)) +
+                          texture2D(uTex, clamp(vUv + vec2(-off.x, off.y) * 0.72, 0.0, 1.0))) * 0.125;
                 float lum = dot(b.rgb, vec3(0.299, 0.587, 0.114));
-                float thresh = mix(0.25, 0.85, p2);
-                float bloom = smoothstep(thresh, 1.0, lum) * p1 * 1.35;
-                vec3 warm = mix(vec3(1.0), vec3(1.08, 0.96, 0.82), p3);
+                float thresh = mix(0.18, 0.78, p2);
+                float bloom = smoothstep(thresh, 1.0, lum) * p1 * 1.45;
+                vec3 warm = mix(vec3(1.0), vec3(1.12, 0.96, 0.78), p3);
                 gl_FragColor = vec4(clamp(base.rgb + b.rgb * warm * bloom, 0.0, 1.0), base.a);
                 return;
             }
@@ -322,10 +370,11 @@ object ShaderLib {
 
             if (uFxType == 6) {
                 // FILM_GRAIN
-                vec2 cell = floor(vUv / max(uTexel * (1.0 + p2 * 3.0), vec2(0.0005)));
-                float n = (rand2(cell) - 0.5) * p1 * 0.28;
+                vec2 grainPx = max(uTexel, vec2(0.0009)) * (1.0 + p2 * 3.0);
+                vec2 cell = floor(vUv / grainPx);
+                float n = (rand2(cell) - 0.5) * p1 * 0.30;
                 float lum = dot(base.rgb, vec3(0.299, 0.587, 0.114));
-                float w = mix(1.0, 1.0 - lum * 0.7, p3);
+                float w = mix(1.0, 1.0 - lum * 0.68, p3);
                 gl_FragColor = vec4(clamp(base.rgb + vec3(n * w), 0.0, 1.0), base.a);
                 return;
             }
@@ -335,7 +384,7 @@ object ShaderLib {
                 float ang = p2 * 6.28318;
                 float d = length(vUv - 0.5);
                 float edge = mix(1.0, d * 2.0, p3);
-                vec2 shift = vec2(cos(ang), sin(ang)) * uTexel * (p1 * 24.0 * edge);
+                vec2 shift = vec2(cos(ang), sin(ang)) * max(uTexel, vec2(0.0012)) * (p1 * 18.0 * edge);
                 float r = texture2D(uTex, clamp(vUv + shift, 0.0, 1.0)).r;
                 float b = texture2D(uTex, clamp(vUv - shift, 0.0, 1.0)).b;
                 gl_FragColor = vec4(r, base.g, b, base.a);
@@ -345,10 +394,10 @@ object ShaderLib {
             if (uFxType == 8) {
                 // SHARPEN
                 vec2 off = uTexel * (1.0 + p2 * 1.8);
-                vec3 nb = (texture2D(uTex, vUv + vec2(off.x, 0.0)).rgb +
-                           texture2D(uTex, vUv - vec2(off.x, 0.0)).rgb +
-                           texture2D(uTex, vUv + vec2(0.0, off.y)).rgb +
-                           texture2D(uTex, vUv - vec2(0.0, off.y)).rgb) * 0.25;
+                vec3 nb = (texture2D(uTex, clamp(vUv + vec2(off.x, 0.0), 0.0, 1.0)).rgb +
+                           texture2D(uTex, clamp(vUv - vec2(off.x, 0.0), 0.0, 1.0)).rgb +
+                           texture2D(uTex, clamp(vUv + vec2(0.0, off.y), 0.0, 1.0)).rgb +
+                           texture2D(uTex, clamp(vUv - vec2(0.0, off.y), 0.0, 1.0)).rgb) * 0.25;
                 vec3 diff = base.rgb - nb;
                 float edgeMag = max(abs(diff.r), max(abs(diff.g), abs(diff.b)));
                 float thr = p3 * 0.14;
@@ -363,11 +412,11 @@ object ShaderLib {
                 float n = rand2(vec2(band, floor(uTimeSec * 14.0))) - 0.5;
                 float tear = step(1.0 - p1 * 0.65, abs(n) * 2.0) * n * 0.08 * p1;
                 vec2 guv = vec2(clamp(vUv.x + tear, 0.0, 1.0), vUv.y);
-                float split = uTexel.x * (p1 * 18.0 + abs(tear) * 140.0);
+                float split = max(uTexel.x, 0.0012) * (p1 * 14.0 + abs(tear) * 110.0);
                 float r = texture2D(uTex, clamp(guv + vec2(split, 0.0), 0.0, 1.0)).r;
                 float g = texture2D(uTex, guv).g;
                 float b = texture2D(uTex, clamp(guv - vec2(split, 0.0), 0.0, 1.0)).b;
-                float scan = 1.0 - sin(vUv.y * 280.0) * 0.08 * p2;
+                float scan = 1.0 - sin(vUv.y * 280.0) * 0.10 * p2;
                 gl_FragColor = vec4(vec3(r, g, b) * scan, base.a);
                 return;
             }
@@ -375,7 +424,7 @@ object ShaderLib {
             if (uFxType == 10) {
                 // RADIAL_BLUR
                 vec2 dir = vUv - 0.5;
-                float strength = p1 * 0.14 * smoothstep(p2 * 0.35, 0.8, length(dir));
+                float strength = p1 * 0.16 * smoothstep(p2 * 0.35, 0.8, length(dir));
                 vec4 acc = vec4(0.0);
                 for (int i = 0; i < 6; i++) {
                     float f = float(i) / 5.0;
@@ -386,10 +435,15 @@ object ShaderLib {
             }
 
             if (uFxType == 11) {
-                // PIXELATE
-                float blocks = mix(140.0, 14.0, p1);
+                // PIXELATE with optional mosaic grid lines (p2) and mix (p3)
+                float blocks = mix(128.0, 14.0, p1);
+                vec2 cellUv = fract(vUv * blocks);
                 vec2 grid = floor(vUv * blocks) / blocks;
                 vec4 pix = texture2D(uTex, clamp(grid, 0.0, 1.0));
+                if (p2 > 0.15) {
+                    float line = step(0.92, max(cellUv.x, cellUv.y)) * (p2 * 0.35);
+                    pix.rgb *= (1.0 - line);
+                }
                 gl_FragColor = mix(base, pix, clamp(p3 + 0.35, 0.0, 1.0));
                 return;
             }
@@ -408,9 +462,20 @@ object ShaderLib {
             }
 
             if (uFxType == 13) {
-                // POSTERIZE
-                float levels = mix(16.0, 3.0, p1);
+                // POSTERIZE with comic ink edge detection (p2) and vibrance boost (p3)
+                float levels = mix(14.0, 3.0, p1);
                 vec3 post = floor(base.rgb * levels + 0.5) / levels;
+                float lum = dot(post, vec3(0.299, 0.587, 0.114));
+                post = clamp(mix(vec3(lum), post, 1.0 + p3 * 0.85), 0.0, 1.0);
+                if (p2 > 0.12) {
+                    vec2 eOff = max(uTexel, vec2(0.0014));
+                    float gx = abs(dot(texture2D(uTex, clamp(vUv + vec2(eOff.x, 0.0), 0.0, 1.0)).rgb -
+                                       texture2D(uTex, clamp(vUv - vec2(eOff.x, 0.0), 0.0, 1.0)).rgb, vec3(0.333)));
+                    float gy = abs(dot(texture2D(uTex, clamp(vUv + vec2(0.0, eOff.y), 0.0, 1.0)).rgb -
+                                       texture2D(uTex, clamp(vUv - vec2(0.0, eOff.y), 0.0, 1.0)).rgb, vec3(0.333)));
+                    float edge = smoothstep(0.08, 0.24, gx + gy);
+                    post = mix(post, vec3(0.04, 0.04, 0.06), edge * clamp(p2 * 1.15, 0.0, 1.0));
+                }
                 gl_FragColor = vec4(clamp(post, 0.0, 1.0), base.a);
                 return;
             }
@@ -418,6 +483,25 @@ object ShaderLib {
             gl_FragColor = base;
         }
     """
+
+    /** Single source of truth mapping [EffectType] to the `uFxType` shader code. */
+    fun fxCode(type: EffectType): Int = when (type) {
+        EffectType.CHROMA_KEY -> 1
+        EffectType.DRIFT_BLUR -> 2
+        EffectType.CINEMA_DOF -> 3
+        EffectType.GLOW -> 4
+        EffectType.VIGNETTE -> 5
+        EffectType.FILM_GRAIN -> 6
+        EffectType.CHROMATIC -> 7
+        EffectType.SHARPEN -> 8
+        EffectType.GLITCH_VHS -> 9
+        EffectType.RADIAL_BLUR -> 10
+        EffectType.PIXELATE -> 11
+        EffectType.MIRROR_FLIP -> 12
+        EffectType.POSTERIZE -> 13
+        EffectType.ZOOM_DRIFT -> 0 // Handled geometrically in RenderMath.transformAt
+        else -> 0 // Audio DSP effects handled in DspAudioEngine
+    }
 
     /**
      * Wraps one [GLTransitionType.glslCode] snippet into a complete fragment program.

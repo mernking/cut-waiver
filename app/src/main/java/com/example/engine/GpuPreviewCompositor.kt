@@ -136,6 +136,7 @@ object GpuPreviewCompositor {
                         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
                     }
                 }
+                GLES20.glDisable(GLES20.GL_BLEND)
                 GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
                 GLES20.glScissor(sx, sy, sw, sh)
 
@@ -528,22 +529,7 @@ object GpuPreviewCompositor {
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, inputTex)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(visualFxProgram, "uTex"), 0)
 
-        val fxCode = when (pass.type) {
-            EffectType.CHROMA_KEY -> 1
-            EffectType.DRIFT_BLUR -> 2
-            EffectType.CINEMA_DOF -> 3
-            EffectType.GLOW -> 4
-            EffectType.VIGNETTE -> 5
-            EffectType.FILM_GRAIN -> 6
-            EffectType.CHROMATIC -> 7
-            EffectType.SHARPEN -> 8
-            EffectType.GLITCH_VHS -> 9
-            EffectType.RADIAL_BLUR -> 10
-            EffectType.PIXELATE -> 11
-            EffectType.MIRROR_FLIP -> 12
-            EffectType.POSTERIZE -> 13
-            else -> 0
-        }
+        val fxCode = com.example.render.gl.ShaderLib.fxCode(pass.type)
         val keyInt = chromaHex.toInt()
         val kr = ((keyInt ushr 16) and 0xFF) / 255f
         val kg = ((keyInt ushr 8) and 0xFF) / 255f

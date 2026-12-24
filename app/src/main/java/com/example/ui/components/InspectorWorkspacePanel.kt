@@ -4,6 +4,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -3748,20 +3750,91 @@ private fun EffectPresetPreviewCard(
     val previewImg = remember(resId) { decodeTransitionPhoto(context, resId) }
     val style = preset.preview
 
-    val colorFilter = remember(style.saturation, style.contrast, style.brightness) {
+    // Downsampled pixelated image copy for Arcade / 8-Bit presets
+    val pixelatedImg = remember(previewImg, style.mode, style.pixelBlocks) {
+        if (style.mode == com.example.engine.PreviewRenderMode.PIXELATE && previewImg != null) {
+            runCatching {
+                val srcBmp = android.graphics.Bitmap.createBitmap(
+                    previewImg.width, previewImg.height, android.graphics.Bitmap.Config.ARGB_8888
+                )
+                val px = IntArray(previewImg.width * previewImg.height)
+                previewImg.readPixels(px, 0, previewImg.width, previewImg.height, 0, 0)
+                srcBmp.setPixels(px, 0, previewImg.width, 0, 0, previewImg.width, previewImg.height)
+                val cols = style.pixelBlocks.coerceIn(8, 32)
+                val rows = (cols * previewImg.height / previewImg.width.coerceAtLeast(1)).coerceIn(6, 24)
+                val tiny = android.graphics.Bitmap.createScaledBitmap(srcBmp, cols, rows, true)
+                val blocky = android.graphics.Bitmap.createScaledBitmap(tiny, previewImg.width, previewImg.height, false)
+                tiny.recycle()
+                srcBmp.recycle()
+                blocky.asImageBitmap()
+            }.getOrNull()
+        } else null
+    }
+
+    // Soft-blurred image copy for Blur / DOF / Dream presets (works on all API levels 24+)
+    val blurredImg = remember(previewImg, style.mode) {
+        val wantsBlur = style.mode == com.example.engine.PreviewRenderMode.SOFT_BLUR ||
+            style.mode == com.example.engine.PreviewRenderMode.DOF_SPOT ||
+            style.mode == com.example.engine.PreviewRenderMode.RADIAL_ZOOM
+        if (wantsBlur && previewImg != null) {
+            runCatching {
+                val srcBmp = android.graphics.Bitmap.createBitmap(
+                    previewImg.width, previewImg.height, android.graphics.Bitmap.Config.ARGB_8888
+                )
+                val px = IntArray(previewImg.width * previewImg.height)
+                previewImg.readPixels(px, 0, previewImg.width, previewImg.height, 0, 0)
+                srcBmp.setPixels(px, 0, previewImg.width, 0, 0, previewImg.width, previewImg.height)
+                val tiny = android.graphics.Bitmap.createScaledBitmap(srcBmp, 24, 15, true)
+                val soft = android.graphics.Bitmap.createScaledBitmap(tiny, previewImg.width, previewImg.height, true)
+                tiny.recycle()
+                srcBmp.recycle()
+                soft.asImageBitmap()
+            }.getOrNull()
+        } else null
+    }
+
+    val colorFilter = remember(
+        style.saturation, style.contrast, style.brightness,
+        style.rGain, style.gGain, style.bGain
+    ) {
         val cm = androidx.compose.ui.graphics.ColorMatrix().apply {
             setToSaturation(style.saturation)
         }
         val c = style.contrast
         val t = (1f - c) * 127.5f + style.brightness * 255f
-        val contrastArr = floatArrayOf(
-            c, 0f, 0f, 0f, t,
-            0f, c, 0f, 0f, t,
-            0f, 0f, c, 0f, t,
+        val gradeArr = floatArrayOf(
+            c * style.rGain, 0f, 0f, 0f, t,
+            0f, c * style.gGain, 0f, 0f, t,
+            0f, 0f, c * style.bGain, 0f, t,
             0f, 0f, 0f, 1f, 0f
         )
-        cm.timesAssign(androidx.compose.ui.graphics.ColorMatrix(contrastArr))
+        cm.timesAssign(androidx.compose.ui.graphics.ColorMatrix(gradeArr))
         androidx.compose.ui.graphics.ColorFilter.colorMatrix(cm)
+    }
+
+    val redChannelFilter = remember {
+        androidx.compose.ui.graphics.ColorFilter.colorMatrix(
+            androidx.compose.ui.graphics.ColorMatrix(
+                floatArrayOf(
+                    1.2f, 0f, 0f, 0f, 0f,
+                    0f, 0.1f, 0f, 0f, 0f,
+                    0f, 0f, 0.1f, 0f, 0f,
+                    0f, 0f, 0f, 0.65f, 0f
+                )
+            )
+        )
+    }
+    val cyanChannelFilter = remember {
+        androidx.compose.ui.graphics.ColorFilter.colorMatrix(
+            androidx.compose.ui.graphics.ColorMatrix(
+                floatArrayOf(
+                    0.1f, 0f, 0f, 0f, 0f,
+                    0f, 1.15f, 0f, 0f, 0f,
+                    0f, 0f, 1.25f, 0f, 0f,
+                    0f, 0f, 0f, 0.65f, 0f
+                )
+            )
+        )
     }
 
     Column(
@@ -3783,68 +3856,229 @@ private fun EffectPresetPreviewCard(
                 .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
                 .background(Color(0xFF0C0D12))
         ) {
-            if (previewImg != null) {
-                androidx.compose.foundation.Image(
-                    bitmap = previewImg,
-                    contentDescription = preset.name,
-                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                    colorFilter = colorFilter,
-                    modifier = Modifier.fillMaxSize()
-                )
+            val baseImg = when (style.mode) {
+                com.example.engine.PreviewRenderMode.PIXELATE -> pixelatedImg ?: previewImg
+                com.example.engine.PreviewRenderMode.SOFT_BLUR -> blurredImg ?: previewImg
+                else -> previewImg
             }
-            if (style.tintAlpha > 0f) {
+            if (baseImg != null) {
+                if (style.mode == com.example.engine.PreviewRenderMode.MIRROR_SPLIT) {
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        androidx.compose.foundation.Image(
+                            bitmap = baseImg,
+                            contentDescription = preset.name,
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            colorFilter = colorFilter,
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                        )
+                        androidx.compose.foundation.Image(
+                            bitmap = baseImg,
+                            contentDescription = null,
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            colorFilter = colorFilter,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .graphicsLayer { scaleX = -1f }
+                        )
+                    }
+                } else {
+                    androidx.compose.foundation.Image(
+                        bitmap = baseImg,
+                        contentDescription = preset.name,
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        colorFilter = colorFilter,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                // True offset RGB ghost layers for Glitch / RGB Split cards
+                if (style.mode == com.example.engine.PreviewRenderMode.RGB_SPLIT ||
+                    style.mode == com.example.engine.PreviewRenderMode.VHS_GLITCH
+                ) {
+                    androidx.compose.foundation.Image(
+                        bitmap = baseImg,
+                        contentDescription = null,
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        colorFilter = redChannelFilter,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                translationX = -8f
+                                alpha = 0.52f
+                            }
+                    )
+                    androidx.compose.foundation.Image(
+                        bitmap = baseImg,
+                        contentDescription = null,
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        colorFilter = cyanChannelFilter,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                translationX = 8f
+                                alpha = 0.52f
+                            }
+                    )
+                }
+
+                // Focused sharp center over blurred surround for DOF
+                if (style.mode == com.example.engine.PreviewRenderMode.DOF_SPOT && blurredImg != null) {
+                    androidx.compose.foundation.Image(
+                        bitmap = blurredImg,
+                        contentDescription = null,
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        colorFilter = colorFilter,
+                        modifier = Modifier.fillMaxSize().graphicsLayer { alpha = 0.85f }
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(androidx.compose.foundation.shape.GenericShape { sz, _ ->
+                                val r = minOf(sz.width, sz.height) * 0.38f
+                                addOval(
+                                    androidx.compose.ui.geometry.Rect(
+                                        sz.width * 0.5f - r, sz.height * 0.5f - r,
+                                        sz.width * 0.5f + r, sz.height * 0.5f + r
+                                    )
+                                )
+                            })
+                    ) {
+                        androidx.compose.foundation.Image(
+                            bitmap = baseImg,
+                            contentDescription = null,
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            colorFilter = colorFilter,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+
+                // Layered zoom-streak rings for Radial Speed Blur
+                if (style.mode == com.example.engine.PreviewRenderMode.RADIAL_ZOOM && blurredImg != null) {
+                    for (sc in listOf(1.12f, 1.24f)) {
+                        androidx.compose.foundation.Image(
+                            bitmap = blurredImg,
+                            contentDescription = null,
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            colorFilter = colorFilter,
+                            modifier = Modifier.fillMaxSize().graphicsLayer {
+                                scaleX = sc
+                                scaleY = sc
+                                alpha = 0.34f
+                            }
+                        )
+                    }
+                }
+            }
+
+            // Duotone / diagonal split tint for Neon & Teal/Orange looks
+            if (style.mode == com.example.engine.PreviewRenderMode.DUOTONE_NEON && style.tintAlpha > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            androidx.compose.ui.graphics.Brush.linearGradient(
+                                colors = listOf(
+                                    Color(style.tintHex).copy(alpha = style.tintAlpha),
+                                    Color(style.secondaryTintHex).copy(alpha = style.secondaryTintAlpha)
+                                )
+                            )
+                        )
+                )
+            } else if (style.tintAlpha > 0f) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color(style.tintHex).copy(alpha = style.tintAlpha))
                 )
             }
+
             Canvas(modifier = Modifier.fillMaxSize()) {
-                if (style.hasRgbSplit) {
+                // Light leak flare wedge for Super 8 & Film Halation
+                if (style.mode == com.example.engine.PreviewRenderMode.LIGHT_LEAK && style.secondaryTintAlpha > 0f) {
                     drawRect(
-                        color = Color(0x55FF1744),
-                        topLeft = Offset(0f, 0f),
-                        size = androidx.compose.ui.geometry.Size(size.width * 0.08f, size.height)
+                        brush = androidx.compose.ui.graphics.Brush.horizontalGradient(
+                            colors = listOf(
+                                Color(style.secondaryTintHex).copy(alpha = style.secondaryTintAlpha * 1.4f),
+                                Color.Transparent,
+                                Color(style.secondaryTintHex).copy(alpha = style.secondaryTintAlpha * 0.6f)
+                            )
+                        )
+                    )
+                }
+                // Horizontal glitch tear bars for VHS/Data Glitch
+                if (style.mode == com.example.engine.PreviewRenderMode.VHS_GLITCH) {
+                    drawRect(
+                        color = Color(0x6600E5FF),
+                        topLeft = Offset(0f, size.height * 0.24f),
+                        size = androidx.compose.ui.geometry.Size(size.width * 0.45f, 4f)
                     )
                     drawRect(
-                        color = Color(0x5500E5FF),
-                        topLeft = Offset(size.width * 0.92f, 0f),
-                        size = androidx.compose.ui.geometry.Size(size.width * 0.08f, size.height)
+                        color = Color(0x66FF1744),
+                        topLeft = Offset(size.width * 0.52f, size.height * 0.62f),
+                        size = androidx.compose.ui.geometry.Size(size.width * 0.48f, 5f)
+                    )
+                    drawRect(
+                        color = Color.White.copy(alpha = 0.28f),
+                        topLeft = Offset(0f, size.height * 0.78f),
+                        size = androidx.compose.ui.geometry.Size(size.width, 2.5f)
                     )
                 }
                 if (style.hasScanlines) {
                     var y = 3f
                     while (y < size.height) {
                         drawLine(
-                            color = Color.Black.copy(alpha = 0.24f),
+                            color = Color.Black.copy(alpha = 0.3f),
                             start = Offset(0f, y),
                             end = Offset(size.width, y),
-                            strokeWidth = 1f
+                            strokeWidth = 1.1f
                         )
-                        y += 4.5f
+                        y += 4f
+                    }
+                }
+                // Halftone dot pattern for Comic & Manga cards
+                if (style.mode == com.example.engine.PreviewRenderMode.COMIC_HALFTONE ||
+                    style.mode == com.example.engine.PreviewRenderMode.MANGA_INK
+                ) {
+                    val step = 7f
+                    var y = step * 0.5f
+                    while (y < size.height) {
+                        var x = step * 0.5f
+                        while (x < size.width) {
+                            drawCircle(
+                                color = Color.Black.copy(
+                                    alpha = if (style.mode == com.example.engine.PreviewRenderMode.MANGA_INK) 0.28f else 0.18f
+                                ),
+                                radius = 1.25f,
+                                center = Offset(x, y)
+                            )
+                            x += step
+                        }
+                        y += step
                     }
                 }
                 if (style.hasPixelate) {
-                    val step = 10f
+                    val step = size.width / style.pixelBlocks.coerceAtLeast(8)
                     var x = step
                     while (x < size.width) {
-                        drawLine(Color.Black.copy(alpha = 0.16f), Offset(x, 0f), Offset(x, size.height), 0.7f)
+                        drawLine(Color.Black.copy(alpha = 0.22f), Offset(x, 0f), Offset(x, size.height), 0.7f)
                         x += step
                     }
                     var y = step
                     while (y < size.height) {
-                        drawLine(Color.Black.copy(alpha = 0.16f), Offset(0f, y), Offset(size.width, y), 0.7f)
+                        drawLine(Color.Black.copy(alpha = 0.22f), Offset(0f, y), Offset(size.width, y), 0.7f)
                         y += step
                     }
                 }
                 if (style.hasGrain) {
                     val rng = kotlin.random.Random(preset.id.hashCode())
-                    repeat(54) {
+                    repeat(85) {
                         val gx = rng.nextFloat() * size.width
                         val gy = rng.nextFloat() * size.height
                         drawCircle(
-                            color = if (it % 2 == 0) Color.White.copy(alpha = 0.3f) else Color.Black.copy(alpha = 0.28f),
-                            radius = 1.2f,
+                            color = if (it % 2 == 0) Color.White.copy(alpha = 0.36f) else Color.Black.copy(alpha = 0.34f),
+                            radius = 1.35f,
                             center = Offset(gx, gy)
                         )
                     }
@@ -3857,10 +4091,10 @@ private fun EffectPresetPreviewCard(
                                 Color.Transparent
                             ),
                             center = Offset(size.width * 0.5f, size.height * 0.45f),
-                            radius = maxOf(size.width, size.height) * 0.55f
+                            radius = maxOf(size.width, size.height) * 0.6f
                         ),
                         center = Offset(size.width * 0.5f, size.height * 0.45f),
-                        radius = maxOf(size.width, size.height) * 0.55f
+                        radius = maxOf(size.width, size.height) * 0.6f
                     )
                 }
                 if (style.vignetteAlpha > 0f) {
@@ -3871,14 +4105,27 @@ private fun EffectPresetPreviewCard(
                                 Color.Black.copy(alpha = style.vignetteAlpha)
                             ),
                             center = Offset(size.width * 0.5f, size.height * 0.5f),
-                            radius = maxOf(size.width, size.height) * 0.65f
+                            radius = maxOf(size.width, size.height) * 0.6f
                         )
                     )
                 }
                 if (style.hasEdgeLines) {
                     drawRect(
-                        color = Color.White.copy(alpha = 0.45f),
-                        style = Stroke(width = 2.dp.toPx())
+                        color = if (style.mode == com.example.engine.PreviewRenderMode.MANGA_INK) Color.Black else Color(0xCCFFFFFF),
+                        style = Stroke(width = 3.dp.toPx())
+                    )
+                }
+                if (style.hasLetterbox) {
+                    val barH = size.height * 0.13f
+                    drawRect(Color.Black, Offset(0f, 0f), androidx.compose.ui.geometry.Size(size.width, barH))
+                    drawRect(Color.Black, Offset(0f, size.height - barH), androidx.compose.ui.geometry.Size(size.width, barH))
+                }
+                if (style.mode == com.example.engine.PreviewRenderMode.MIRROR_SPLIT) {
+                    drawLine(
+                        color = Color(0xCC00E5FF),
+                        start = Offset(size.width * 0.5f, 0f),
+                        end = Offset(size.width * 0.5f, size.height),
+                        strokeWidth = 1.5.dp.toPx()
                     )
                 }
             }

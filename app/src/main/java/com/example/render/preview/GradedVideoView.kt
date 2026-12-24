@@ -6,6 +6,7 @@ import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.os.Process
 import android.view.Surface
 import android.view.TextureView
@@ -73,7 +74,8 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
     private var windowInputSurface: Surface? = null
 
     private val drawPending = AtomicBoolean(false)
-    @Volatile private var frameAvailable = false
+    private val frameAvailable = AtomicBoolean(false)
+    private val forceRedraw = AtomicBoolean(false)
     @Volatile private var drawEnabled = true
     @Volatile private var destroyed = false
 
@@ -83,14 +85,17 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
     }
 
     /**
-     * Enables or pauses GPU presentation for this lane. While false (e.g. paused with the exact
-     * composite visible on top), incoming decoder frames are still latched when needed, but no
-     * redundant shader passes or `eglSwapBuffers()` occur.
+     * Enables or pauses GPU presentation for this lane. While false (e.g. parked slot or paused
+     * with the exact composite visible on top), incoming decoder frames are still drained into
+     * the OES texture so the decoder BufferQueue never stalls, while shader passes and swaps wait.
      */
     fun setDrawEnabled(enabled: Boolean) {
         if (drawEnabled == enabled) return
         drawEnabled = enabled
-        if (enabled) scheduleDraw()
+        if (enabled) {
+            forceRedraw.set(true)
+            scheduleDraw()
+        }
     }
 
     /** Publishes what to draw. Skips scheduling a redraw when nothing visually changed. */
@@ -114,8 +119,8 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
                 kotlin.math.abs(this.cropTop - cropTop) > 0.0005f ||
                 kotlin.math.abs(this.cropRight - cropRight) > 0.0005f ||
                 kotlin.math.abs(this.cropBottom - cropBottom) > 0.0005f
-            val timeSensitive = masks.isNotEmpty() && (localMs / 100L) != (this.localMs / 100L) ||
-                fx.any { isTimeAnimatedFx(it.type) } && localMs != this.localMs
+            val timeSensitive = (masks.isNotEmpty() && (localMs / 100L) != (this.localMs / 100L)) ||
+                (fx.any { isTimeAnimatedFx(it.type) } && (localMs / 40L) != (this.localMs / 40L))
 
             val changed = masksDiff || gradeDiff || fxDiff || chromaDiff || cropDiff || timeSensitive
             if (changed) {
@@ -173,7 +178,7 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
                 val win = core.createWindowSurface(inputSurface)
                 window = win
                 core.makeCurrent(win)
-                val r = LaneRenderer(core, win, safeW, safeH)
+                val r = LaneRenderer(core, win, safeW, safeH, h)
                 renderer = r
                 videoSurface = r.playerSurface
                 onSurfaceReady?.invoke(r.playerSurface)
@@ -208,8 +213,13 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
     override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
 
     private fun onFrame() {
-        frameAvailable = true
-        if (drawEnabled) scheduleDraw()
+        frameAvailable.set(true)
+        val h = handler
+        if (h != null && Looper.myLooper() == h.looper) {
+            renderer?.draw()
+        } else {
+            scheduleDraw()
+        }
     }
 
     private fun stopRenderer() {
@@ -304,7 +314,8 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
         private val egl: EglCore,
         private val window: android.opengl.EGLSurface,
         initialWidth: Int,
-        initialHeight: Int
+        initialHeight: Int,
+        glHandler: Handler
     ) {
         private val oes = GlUtil.createOesTexture()
         private val source = SurfaceTexture(oes)
@@ -330,6 +341,7 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
         private val texMatrix = FloatArray(16)
         private var hasTextureA = false
         private var hasOesFrame = false
+        private var isWindowCurrent = true
 
         private var width = initialWidth
         private var height = initialHeight
@@ -346,7 +358,7 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
         private var matteBuf: ByteBuffer? = null
 
         init {
-            source.setOnFrameAvailableListener { onFrame() }
+            source.setOnFrameAvailableListener({ onFrame() }, glHandler)
         }
 
         fun resize(w: Int, h: Int) {
@@ -409,14 +421,27 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
         }
 
         fun draw() {
-            if (destroyed || !drawEnabled) return
-            val freshFrame = frameAvailable
-            if (freshFrame) {
-                runCatching { source.updateTexImage() }
-                source.getTransformMatrix(texMatrix)
-                frameAvailable = false
-                hasOesFrame = true
+            if (destroyed) return
+            if (!isWindowCurrent) {
+                egl.makeCurrent(window)
+                isWindowCurrent = true
             }
+            // Consume frameAvailable BEFORE updateTexImage so concurrent frames are never lost.
+            val freshFrame = frameAvailable.getAndSet(false)
+            if (freshFrame) {
+                val updated = runCatching {
+                    source.updateTexImage()
+                    source.getTransformMatrix(texMatrix)
+                    true
+                }.getOrDefault(false)
+                if (updated) {
+                    hasOesFrame = true
+                    hasTextureA = false
+                }
+            }
+            // While parked or paused behind the composite, still drain decoded frames above so
+            // the MediaCodec BufferQueue never stalls, then skip shading and buffer swaps.
+            if (!drawEnabled) return
 
             val gradeSnapshot: ColorGrade
             val fxSnapshot: List<FxPass>
@@ -441,10 +466,10 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
                 dirty = lookDirty
                 lookDirty = false
             }
+            val forced = forceRedraw.getAndSet(false)
+            if (!freshFrame && !dirty && !forced) return
+            if (!hasOesFrame && !forced) return
 
-            if (!freshFrame && !dirty) return
-
-            egl.makeCurrent(window)
             updateOutQuad(cl, ct, cr, cb)
 
             val needsShading = !gradeSnapshot.isNeutral || fxSnapshot.isNotEmpty() || masksSnapshot.isNotEmpty()
@@ -461,18 +486,20 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
                     GLES20.glUniformMatrix4fv(oesProg.uTexMatrix, 1, false, texMatrix, 0)
                     GLES20.glUniform1f(oesProg.uAlpha, 1f)
                     drawQuadBuf(outQuadBuf, oesProg.aPos, oesProg.aUv)
+                    egl.swapBuffers(window)
                 } else {
                     GLES20.glClearColor(0f, 0f, 0f, 0f)
                     GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                    egl.swapBuffers(window)
                 }
-                egl.swapBuffers(window)
                 return
             }
 
+            if (!hasOesFrame) return
             ensurePingPongTargets()
 
             // Latch the latest OES frame into texture A when a fresh frame arrived or FBO was recreated.
-            if (hasOesFrame && (freshFrame || !hasTextureA)) {
+            if (freshFrame || !hasTextureA) {
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboA)
                 GLES20.glViewport(0, 0, width, height)
                 GLES20.glDisable(GLES20.GL_BLEND)
@@ -486,11 +513,13 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
                 hasTextureA = true
             }
 
-            val isolateMasks = masksSnapshot.filter { it.scope == MaskScope.ISOLATE_EFFECTS }
-            if (isolateMasks.isNotEmpty() && hasTextureA) {
+            val hasIsolateMasks = masksSnapshot.isNotEmpty() && masksSnapshot.any { it.scope == MaskScope.ISOLATE_EFFECTS }
+            val hasCutoutMasks = masksSnapshot.isNotEmpty() && masksSnapshot.any { it.scope == MaskScope.ALPHA_CUTOUT }
+            if (hasIsolateMasks && hasTextureA) {
                 ensureOrigTarget()
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboOrig)
                 GLES20.glViewport(0, 0, width, height)
+                GLES20.glDisable(GLES20.GL_BLEND)
                 GLES20.glUseProgram(blitProg.id)
                 bindTex2D(textureA, 0, blitProg.uTex)
                 drawQuadCached(blitProg.aPos, blitProg.aUv)
@@ -517,13 +546,13 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
                 step { input, _ -> runFx(pass, chromaSnapshot, input) }
             }
 
-            if (masksSnapshot.any { it.scope == MaskScope.ALPHA_CUTOUT }) {
+            if (hasCutoutMasks) {
                 val matte = matteTexture(MaskScope.ALPHA_CUTOUT, masksSnapshot, localSnapshot)
                 if (matte != 0) {
                     step { input, _ -> runCutout(input, matte) }
                 }
             }
-            if (isolateMasks.isNotEmpty() && textureOrig != 0) {
+            if (hasIsolateMasks && textureOrig != 0) {
                 val matte = matteTexture(MaskScope.ISOLATE_EFFECTS, masksSnapshot, localSnapshot)
                 if (matte != 0) {
                     step { input, _ -> runIsolate(textureOrig, input, matte) }
@@ -533,8 +562,7 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
             GLES20.glViewport(0, 0, width, height)
             GLES20.glDisable(GLES20.GL_BLEND)
-            GLES20.glClearColor(0f, 0f, 0f, 0f)
-            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+            // Skip glClear before a fullscreen draw to prevent transparent TextureView flicker.
             GLES20.glUseProgram(blitProg.id)
             bindTex2D(curTex, 0, blitProg.uTex)
             drawQuadBuf(outQuadBuf, blitProg.aPos, blitProg.aUv)
@@ -569,7 +597,7 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
         private fun runFx(pass: FxPass, chromaHex: Long, input: Int) {
             GLES20.glUseProgram(fxProg.id)
             bindTex2D(input, 0, fxProg.uTex)
-            GLES20.glUniform1i(fxProg.uFxType, fxCode(pass.type))
+            GLES20.glUniform1i(fxProg.uFxType, ShaderLib.fxCode(pass.type))
             GLES20.glUniform3f(fxProg.uParams, pass.p1, pass.p2, pass.p3)
             val key = chromaHex.toInt()
             GLES20.glUniform3f(
@@ -650,23 +678,6 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             return texture
         }
 
-        private fun fxCode(type: EffectType): Int = when (type) {
-            EffectType.CHROMA_KEY -> 1
-            EffectType.DRIFT_BLUR -> 2
-            EffectType.CINEMA_DOF -> 3
-            EffectType.GLOW -> 4
-            EffectType.VIGNETTE -> 5
-            EffectType.FILM_GRAIN -> 6
-            EffectType.CHROMATIC -> 7
-            EffectType.SHARPEN -> 8
-            EffectType.GLITCH_VHS -> 9
-            EffectType.RADIAL_BLUR -> 10
-            EffectType.PIXELATE -> 11
-            EffectType.MIRROR_FLIP -> 12
-            EffectType.POSTERIZE -> 13
-            else -> 0
-        }
-
         private fun bindTex2D(texture: Int, unit: Int, uniformLoc: Int) {
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + unit)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture)
@@ -688,6 +699,8 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
         }
 
         fun release() {
+            isWindowCurrent = false
+            runCatching { source.setOnFrameAvailableListener(null) }
             releaseTargets()
             GlUtil.deleteTexture(oes)
             runCatching { playerSurface.release() }
