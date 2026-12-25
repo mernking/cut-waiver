@@ -54,6 +54,10 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
     @Volatile
     var onSurfaceRelease: (() -> Unit)? = null
 
+    /** Called once on the main thread after a live video frame is swapped onto the surface. */
+    @Volatile
+    var onFirstFramePresented: (() -> Unit)? = null
+
     private val lookLock = Any()
     private var grade: ColorGrade = ColorGrade()
     private var fx: List<FxPass> = emptyList()
@@ -68,7 +72,7 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
     private var lookDirty = true
     @Volatile private var sourceVideoW: Int = 0
     @Volatile private var sourceVideoH: Int = 0
-    @Volatile private var opaqueState: Boolean = true
+    private val notifyFirstFrame = AtomicBoolean(false)
 
     private class Matte(val texture: Int, val bucket: Long, val key: Int, val w: Int, val h: Int)
 
@@ -84,7 +88,9 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
     @Volatile private var destroyed = false
 
     init {
-        isOpaque = true
+        // Keep TextureView non-opaque for its entire lifetime so rounded-corner crops, masks,
+        // chroma keys, and alpha=0 parked slots never trigger HWUI layer teardown/rebuild flashes.
+        isOpaque = false
         surfaceTextureListener = this
     }
 
@@ -100,17 +106,6 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
         handler?.post { renderer?.updateSourceSize(videoW, videoH) }
     }
 
-    private fun updateOpaqueMode(needsAlpha: Boolean) {
-        val wantOpaque = !needsAlpha
-        if (opaqueState == wantOpaque) return
-        opaqueState = wantOpaque
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            isOpaque = wantOpaque
-        } else {
-            post { isOpaque = wantOpaque }
-        }
-    }
-
     /**
      * Enables or pauses GPU presentation for this lane. While false (e.g. parked slot or paused
      * with the exact composite visible on top), incoming decoder frames are still drained into
@@ -120,8 +115,11 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
         if (drawEnabled == enabled) return
         drawEnabled = enabled
         if (enabled) {
+            notifyFirstFrame.set(true)
             forceRedraw.set(true)
             scheduleDraw()
+        } else {
+            notifyFirstFrame.set(false)
         }
     }
 
@@ -139,10 +137,6 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
         cropCornerRadius: Float = 0f
     ) {
         val safeRadius = cropCornerRadius.coerceIn(0f, 0.5f)
-        val needsAlpha = safeRadius > 0.001f ||
-            masks.any { it.scope == MaskScope.ALPHA_CUTOUT } ||
-            fx.any { it.type == EffectType.CHROMA_KEY }
-        updateOpaqueMode(needsAlpha)
         val (shouldDraw, masksChanged) = synchronized(lookLock) {
             val masksDiff = this.masks != masks
             val gradeDiff = this.grade != grade
@@ -505,10 +499,14 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
         fun updateSourceSize(vw: Int, vh: Int) {
             if (vw <= 0 || vh <= 0) return
             val (tw, th) = computeFboSize()
-            if (fboA != 0 && (tw != fboWidth || th != fboHeight)) {
-                releaseTargets()
-                synchronized(lookLock) { lookDirty = true }
-                if (drawEnabled) scheduleDraw()
+            if (fboA != 0 && fboWidth > 0 && fboHeight > 0) {
+                val wDiff = kotlin.math.abs(tw - fboWidth).toFloat() / fboWidth.coerceAtLeast(1)
+                val hDiff = kotlin.math.abs(th - fboHeight).toFloat() / fboHeight.coerceAtLeast(1)
+                if (wDiff > 0.15f || hDiff > 0.15f) {
+                    releaseTargets()
+                    synchronized(lookLock) { lookDirty = true }
+                    if (drawEnabled) scheduleDraw()
+                }
             }
         }
 
@@ -664,6 +662,9 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
                         drawQuadBuf(outQuadBuf, oesProg.aPos, oesProg.aUv)
                     }
                     egl.swapBuffers(window)
+                    if (notifyFirstFrame.compareAndSet(true, false)) {
+                        post { onFirstFramePresented?.invoke() }
+                    }
                 } else {
                     GLES20.glClearColor(0f, 0f, 0f, 0f)
                     GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
@@ -755,6 +756,9 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             drawQuadBuf(outQuadBuf, blitProg.aPos, blitProg.aUv)
 
             egl.swapBuffers(window)
+            if (notifyFirstFrame.compareAndSet(true, false)) {
+                post { onFirstFramePresented?.invoke() }
+            }
         }
 
         private fun runGrade(grade: ColorGrade, input: Int) {

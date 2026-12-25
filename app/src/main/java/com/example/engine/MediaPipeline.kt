@@ -3067,11 +3067,12 @@ object MediaPipeline {
         else -> "application/octet-stream"
     }
 
-    private fun publishToMediaStore(context: Context, file: File) {
-        if (!file.exists() || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+    private fun publishToMediaStore(context: Context, file: File): String? {
+        if (!file.exists() || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         val ext = file.extension.lowercase()
         val mime = mimeTypeForExport(file)
-        runCatching {
+        var insertedUri: Uri? = null
+        return runCatching {
             val (collection, relPath) = when (ext) {
                 "gif", "png", "jpg", "jpeg" ->
                     MediaStore.Images.Media.EXTERNAL_CONTENT_URI to "${Environment.DIRECTORY_PICTURES}/Cweaver"
@@ -3088,32 +3089,81 @@ object MediaPipeline {
                 put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
-            val uri = context.contentResolver.insert(collection, values) ?: return
-            context.contentResolver.openOutputStream(uri)?.use { out ->
+            val uri = context.contentResolver.insert(collection, values) ?: return@runCatching null
+            insertedUri = uri
+            val outStream = context.contentResolver.openOutputStream(uri)
+                ?: error("Could not open output stream for $relPath/${file.name}")
+            outStream.use { out ->
                 file.inputStream().use { it.copyTo(out) }
             }
             values.clear()
             values.put(MediaStore.MediaColumns.IS_PENDING, 0)
             context.contentResolver.update(uri, values, null, null)
-        }
+            "$relPath/${file.name}"
+        }.onFailure {
+            insertedUri?.let { uri ->
+                runCatching { context.contentResolver.delete(uri, null, null) }
+            }
+        }.getOrNull()
     }
 
     /**
-     * Publishes a finished export and returns the path the UI should show: the SAF copy when the
-     * user set a custom export folder, the app's output file otherwise.
+     * Resolves the single public directory label for an export file extension when using the
+     * default MediaStore destination.
+     */
+    internal fun defaultExportRelativeDir(extension: String): String = when (extension.lowercase()) {
+        "gif", "png", "jpg", "jpeg" -> "${Environment.DIRECTORY_PICTURES}/Cweaver"
+        "m4a", "wav" -> "${Environment.DIRECTORY_MUSIC}/Cweaver"
+        "cwarchive", "zip" -> "${Environment.DIRECTORY_DOWNLOADS}/Cweaver"
+        else -> "${Environment.DIRECTORY_MOVIES}/Cweaver"
+    }
+
+    /**
+     * Publishes a staged export file to **exactly one** final destination:
+     * 1. The user's custom SAF folder when configured,
+     * 2. Otherwise public MediaStore (Movies/Pictures/Music/Downloads → Cweaver) on Android 10+,
+     * 3. Otherwise a single app-scoped fallback folder on Android 9 or when publishing fails.
+     *
+     * Any temporary staging copy in `cacheDir/export_staging` is deleted after publishing so
+     * renders never duplicate across internal and external folders.
      */
     fun publishExport(
         context: Context,
         file: File,
         appSettings: AppSettings = loadSettings(context)
     ): String {
-        publishToMediaStore(context, file)
+        val isStaged = file.parentFile?.name == "export_staging"
+        // 1. Custom SAF folder (single destination — skip MediaStore!)
         val tree = appSettings.customExportsTreeUri
         if (!tree.isNullOrBlank()) {
             val copied = copyFileToTree(context, tree, file, mimeTypeForExport(file))
             if (copied != null) {
+                if (isStaged) runCatching { file.delete() }
                 return "${appSettings.customExportsPathLabel}/${file.name}"
             }
+        }
+        // 2. Default public MediaStore folder (single destination — delete staged temp file)
+        val mediaStorePath = publishToMediaStore(context, file)
+        if (mediaStorePath != null) {
+            if (isStaged) runCatching { file.delete() }
+            return mediaStorePath
+        }
+        // 3. Fallback for Android 9 or if MediaStore/SAF failed: persist once in app Movies/Cweaver
+        if (isStaged) {
+            val fallbackDir = File(
+                context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir,
+                "Cweaver"
+            ).apply { mkdirs() }
+            val dest = File(fallbackDir, file.name)
+            val moved = runCatching {
+                if (file.renameTo(dest)) true
+                else {
+                    file.copyTo(dest, overwrite = true)
+                    file.delete()
+                    true
+                }
+            }.getOrDefault(false)
+            if (moved && dest.exists()) return dest.absolutePath
         }
         return file.absolutePath
     }

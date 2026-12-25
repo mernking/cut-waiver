@@ -251,8 +251,8 @@ fun ExportScreen(
                     )
                 }
 
-                // Location Row: default is Movies/Cweaver (MediaStore). Tapping opens the
-                // system folder picker; a chosen tree receives an extra copy at render end.
+                // Location Row: default is public Movies/Cweaver (MediaStore). Tapping opens the
+                // system folder picker; a chosen folder becomes the sole export destination.
                 SettingRow(label = "Location") {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,

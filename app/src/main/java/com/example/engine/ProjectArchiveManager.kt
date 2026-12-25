@@ -261,9 +261,8 @@ object ProjectArchiveManager {
     ): Triple<File, String, Pair<Int, Int>> = withContext(Dispatchers.IO) {
         val safeName = project.name.trim().replace(Regex("[^A-Za-z0-9_-]"), "_").trim('_')
             .ifBlank { "cweaver_project" }
-        val exportDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "CweaverArchives")
-            .apply { mkdirs() }
-        val archiveFile = File(exportDir, "$safeName.$ARCHIVE_EXTENSION")
+        val stagingDir = File(context.cacheDir, "archive_staging").apply { mkdirs() }
+        val archiveFile = File(stagingDir, "$safeName.$ARCHIVE_EXTENSION")
 
         val counts = FileOutputStream(archiveFile).use { fos ->
             exportArchiveToStream(
@@ -327,25 +326,8 @@ object ProjectArchiveManager {
     }
 
     private fun publishArchive(context: Context, archiveFile: File, appSettings: AppSettings): String {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            runCatching {
-                val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, archiveFile.name)
-                    put(MediaStore.Downloads.MIME_TYPE, "application/zip")
-                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Cweaver")
-                    put(MediaStore.Downloads.IS_PENDING, 1)
-                }
-                val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                if (uri != null) {
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        archiveFile.inputStream().use { it.copyTo(out, COPY_BUFFER_SIZE) }
-                    }
-                    values.clear()
-                    values.put(MediaStore.Downloads.IS_PENDING, 0)
-                    context.contentResolver.update(uri, values, null, null)
-                }
-            }
-        }
+        val isStaged = archiveFile.parentFile?.name == "archive_staging"
+        // 1. Custom SAF folder (single destination)
         val tree = appSettings.customExportsTreeUri
         if (!tree.isNullOrBlank()) {
             val copied = runCatching {
@@ -364,8 +346,56 @@ object ProjectArchiveManager {
                 docUri
             }.getOrNull()
             if (copied != null) {
+                if (isStaged) runCatching { archiveFile.delete() }
                 return "${appSettings.customExportsPathLabel}/${archiveFile.name}"
             }
+        }
+        // 2. Public MediaStore Downloads/Cweaver (single destination on Android 10+)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            var insertedUri: Uri? = null
+            val mediaStorePath = runCatching {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, archiveFile.name)
+                    put(MediaStore.Downloads.MIME_TYPE, "application/zip")
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Cweaver")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: return@runCatching null
+                insertedUri = uri
+                val outStream = context.contentResolver.openOutputStream(uri)
+                    ?: error("Could not open archive destination")
+                outStream.use { out ->
+                    archiveFile.inputStream().use { it.copyTo(out, COPY_BUFFER_SIZE) }
+                }
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                context.contentResolver.update(uri, values, null, null)
+                "${Environment.DIRECTORY_DOWNLOADS}/Cweaver/${archiveFile.name}"
+            }.onFailure {
+                insertedUri?.let { uri ->
+                    runCatching { context.contentResolver.delete(uri, null, null) }
+                }
+            }.getOrNull()
+            if (mediaStorePath != null) {
+                if (isStaged) runCatching { archiveFile.delete() }
+                return mediaStorePath
+            }
+        }
+        // 3. Fallback for pre-Q or if publishing failed
+        if (isStaged) {
+            val fallbackDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "CweaverArchives")
+                .apply { mkdirs() }
+            val dest = File(fallbackDir, archiveFile.name)
+            val moved = runCatching {
+                if (archiveFile.renameTo(dest)) true
+                else {
+                    archiveFile.copyTo(dest, overwrite = true)
+                    archiveFile.delete()
+                    true
+                }
+            }.getOrDefault(false)
+            if (moved && dest.exists()) return dest.absolutePath
         }
         return archiveFile.absolutePath
     }

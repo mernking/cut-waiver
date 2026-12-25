@@ -751,6 +751,10 @@ class LayerPlaybackEngine(context: Context) {
             if (player.isScrubbingModeEnabled != wantScrubMode) {
                 player.isScrubbingModeEnabled = wantScrubMode
             }
+            val desiredSeekParams = if (playing || light) SeekParameters.CLOSEST_SYNC else SeekParameters.EXACT
+            if (player.seekParameters != desiredSeekParams) {
+                player.setSeekParameters(desiredSeekParams)
+            }
             val fresh = load(slot, item, localMs)
             val targetRelativeMs = (TimelineEngine.computeSourceFrameMs(item.clip, item.clip.startTimeMs + localMs) - item.clip.trimStartMs)
                 .coerceAtLeast(0L)

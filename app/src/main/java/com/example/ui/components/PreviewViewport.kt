@@ -239,6 +239,7 @@ private fun TimelineVideoLane(
     lanePlayer: ((String, Int) -> ExoPlayer?)?,
     activeSlot: Int,
     bypassGradeForClipId: String?,
+    onFirstFramePresented: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val transform = if (clip != null) TransformMath.evaluateAt(clip, playheadMs).clampedCrop() else ClipTransform()
@@ -310,6 +311,9 @@ private fun TimelineVideoLane(
                         GradedVideoView(ctx).also { view ->
                             viewHolder[0] = view
                             view.setDrawEnabled(showLiveVideo && isActiveSlot)
+                            view.onFirstFramePresented = {
+                                if (viewHolder[0] === view) onFirstFramePresented()
+                            }
                             if (player != null) {
                                 view.tag = player
                                 val mainHandler = Handler(Looper.getMainLooper())
@@ -338,6 +342,9 @@ private fun TimelineVideoLane(
                         }
                     },
                     update = { view ->
+                        view.onFirstFramePresented = if (isActiveSlot && isPlaying) {
+                            { if (viewHolder[0] === view) onFirstFramePresented() }
+                        } else null
                         view.setDrawEnabled(showLiveVideo && isActiveSlot)
                         // Keep each persistent slot's ExoPlayer permanently bound to its own
                         // GradedVideoView surface so MediaCodec never tears down / reconfigures
@@ -399,6 +406,7 @@ private fun TimelineVideoLane(
                         val attached = view.tag as? ExoPlayer
                         view.onSurfaceReady = null
                         view.onSurfaceRelease = null
+                        view.onFirstFramePresented = null
                         runCatching { attached?.clearVideoSurface(view.videoSurface) }
                         view.tag = null
                     },
@@ -413,11 +421,11 @@ private fun TimelineVideoLane(
                         val lookTy = if (visible) activeLook?.ty ?: 0f else 0f
                         val lookRot = if (visible) activeLook?.rot ?: 0f else 0f
                         alpha = if (visible) (transform.opacity.coerceIn(0f, 1f) * lookAlpha.coerceIn(0f, 1f)) else 0f
-                        scaleX = if (visible) transform.scale * fitX * lookScaleX else 0.01f
-                        scaleY = if (visible) transform.scale * fitY * lookScaleY else 0.01f
-                        translationX = transform.offsetX * size.width + lookTx * size.width
-                        translationY = transform.offsetY * size.height + lookTy * size.height
-                        rotationZ = transform.rotationDeg + lookRot
+                        scaleX = if (visible) transform.scale * fitX * lookScaleX else fitX
+                        scaleY = if (visible) transform.scale * fitY * lookScaleY else fitY
+                        translationX = if (visible) transform.offsetX * size.width + lookTx * size.width else 0f
+                        translationY = if (visible) transform.offsetY * size.height + lookTy * size.height else 0f
+                        rotationZ = if (visible) transform.rotationDeg + lookRot else 0f
                         // Rounded corners are applied directly inside GradedVideoView's GLSL shader
                         // so the TextureView never pays HWUI GenericShape offscreen clipping cost.
                         this.clip = false
@@ -936,8 +944,22 @@ fun PreviewViewport(
                         }
                         .testTag("preview_aspect_frame")
                 ) {
-                    val bitmapIsFresh = previewBitmapPlayheadMs == null || abs(previewBitmapPlayheadMs - playheadMs) <= 80L
-                    val showPausedComposite = !isPlaying && bitmap != null && bitmapIsFresh
+                    // Seamless paused <-> playing handoff:
+                    // - While paused, keep the last rendered composite visible on top so rapid
+                    //   scrubs/edits never blink between the CPU composite and a seeking decoder.
+                    // - On Play, let live GPU lanes render underneath immediately and lift the
+                    //   paused composite as soon as the first fresh live frame is swapped (or
+                    //   after 180 ms) so pressing Play never flashes black or stale buffers.
+                    var liveFrameReady by remember { mutableStateOf(false) }
+                    LaunchedEffect(isPlaying) {
+                        if (!isPlaying) {
+                            liveFrameReady = false
+                        } else {
+                            kotlinx.coroutines.delay(180L)
+                            liveFrameReady = true
+                        }
+                    }
+                    val showPausedComposite = bitmap != null && (!isPlaying || !liveFrameReady)
                     val laneTracks = remember(timelineTracks, videoTrackOrder) {
                         if (timelineTracks.isNotEmpty()) timelineTracks.filter { !it.isAudio && it.isVisible }
                         else videoTrackOrder.map { id -> TimelineTrack(id = id, label = id, isAudio = false) }
@@ -973,7 +995,9 @@ fun PreviewViewport(
                         if (!isPlaying || !hasAnyTransitions) emptyMap()
                         else extractTrackTransitions(RenderMath.layers(snapshot, playheadMs, bypassGradeForClipId))
                     }
-                    val showLiveVideo = isPlaying || !showPausedComposite
+                    // Always render live video lanes while playing (even during the brief handoff
+                    // underneath the paused composite) so the first live frame swaps immediately.
+                    val showLiveVideo = isPlaying || bitmap == null
                     // The compositor draws reversed tracks so the top UI track lands on top; match it here.
                     laneTracks.reversed().forEach { track ->
                         key(track.id) {
@@ -1074,6 +1098,7 @@ fun PreviewViewport(
                                 lanePlayer = lanePlayer,
                                 activeSlot = laneActiveByTrack[track.id] ?: 0,
                                 bypassGradeForClipId = bypassGradeForClipId,
+                                onFirstFramePresented = { liveFrameReady = true },
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -1134,8 +1159,8 @@ fun PreviewViewport(
                 }
             }
 
-            // Full-viewport Gizmo Overlay so handles & outlines extending into letterbox/pillarbox margins stay visible & clickable
-            if (activeSelectedClips.isNotEmpty() && canvasSize.width > 1 && canvasSize.height > 1) {
+            // Full-viewport Gizmo Overlay shown only while paused for a clean, unobstructed playback viewport
+            if (!isPlaying && activeSelectedClips.isNotEmpty() && canvasSize.width > 1 && canvasSize.height > 1) {
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1347,7 +1372,7 @@ fun PreviewViewport(
                     color = colors.accent
                 )
             }
-        } else if (activeSelectedClips.isNotEmpty()) {
+        } else if (!isPlaying && activeSelectedClips.isNotEmpty()) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)

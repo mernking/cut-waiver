@@ -642,8 +642,10 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onDisplayFrame(frameTimeNanos: Long) {
         if (!_uiState.value.isPlaying) return
-        val now = if (frameTimeNanos > 0L) frameTimeNanos / 1_000_000L else SystemClock.elapsedRealtime()
-        val dt = if (lastDisplayFrameMs == 0L) 0L else (now - lastDisplayFrameMs).coerceIn(0L, 250L)
+        // Use elapsedRealtime() consistently with playbackHoldUntilMs, seekSettleUntilMs, and
+        // lastDisplayFrameMs so Choreographer's clock domain can never stall the ready barrier.
+        val now = SystemClock.elapsedRealtime()
+        val dt = if (lastDisplayFrameMs == 0L) 0L else (now - lastDisplayFrameMs).coerceIn(0L, 120L)
         lastDisplayFrameMs = now
         val state = _uiState.value
         if (!state.isPlaying) return
@@ -2207,6 +2209,143 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     )
                 }
+            } finally {
+                _uiState.update {
+                    it.copy(isImportingMedia = false, importProgressMessage = null)
+                }
+            }
+        }
+    }
+
+    /**
+     * Opens media shared from another app directly in the editor inside a new project matched to
+     * the first visual file's aspect ratio, placing all shared clips sequentially on the timeline.
+     */
+    fun importSharedMediaAndOpen(uris: List<Uri>, onOpenEditor: () -> Unit) {
+        if (uris.isEmpty()) return
+        pause()
+        onOpenEditor()
+        viewModelScope.launch {
+            val settings = _uiState.value.appSettings
+            _uiState.update {
+                it.copy(
+                    isImportingMedia = true,
+                    importProgressMessage = "Opening shared media (1/${uris.size})...",
+                    showProjectsSheet = false,
+                    showNewProjectDialog = false,
+                    showMediaSheet = false
+                )
+            }
+            try {
+                val imported = mutableListOf<MediaAsset>()
+                uris.forEachIndexed { idx, uri ->
+                    _uiState.update {
+                        it.copy(importProgressMessage = "Importing ${idx + 1}/${uris.size}...")
+                    }
+                    val asset = MediaPipeline.importMediaUri(appContext, uri, null, settings)
+                    if (asset != null) {
+                        val tiered = if (asset.type == MediaType.VIDEO) {
+                            withContext(Dispatchers.IO) {
+                                val tier = runCatching {
+                                    DeviceProfiler.profile(
+                                        appContext,
+                                        Uri.parse(asset.uriString),
+                                        asset
+                                    ).tier
+                                }.getOrDefault(DeviceProfiler.TIER_540)
+                                asset.copy(tier = tier)
+                            }
+                        } else asset
+                        imported.add(tiered)
+                    }
+                }
+                if (imported.isEmpty()) {
+                    _uiState.update { it.copy(statusToast = "Could not open shared media file.") }
+                    return@launch
+                }
+
+                val firstVisual = imported.firstOrNull { it.type == MediaType.VIDEO || it.type == MediaType.IMAGE }
+                val aspectPreset = if (firstVisual != null && firstVisual.width > 0 && firstVisual.height > 0) {
+                    val ratio = firstVisual.width.toFloat() / firstVisual.height.toFloat()
+                    when {
+                        ratio < 0.72f -> SocialAspectPreset.VERTICAL_9_16
+                        ratio < 0.92f -> SocialAspectPreset.PORTRAIT_4_5
+                        ratio <= 1.15f -> SocialAspectPreset.SQUARE_1_1
+                        else -> SocialAspectPreset.LANDSCAPE_16_9
+                    }
+                } else {
+                    SocialAspectPreset.VERTICAL_9_16
+                }
+                val projectName = if (imported.size == 1) {
+                    imported.first().name.substringBeforeLast('.').trim().ifBlank { "Shared Media" }.take(32)
+                } else {
+                    "Shared ${imported.size} Clips"
+                }
+
+                var tracks: List<TimelineTrack> = listOf(
+                    TimelineTrack("V1", "V1", TrackCategory.VIDEO, isAudio = false)
+                )
+                var clips: List<TimelineClip> = emptyList()
+                var visualCursorMs = 0L
+                var audioCursorMs = 0L
+                for (asset in imported) {
+                    val desiredStart = if (asset.type == MediaType.AUDIO) audioCursorMs else visualCursorMs
+                    val (nextTracks, nextClips, addedClip) = insertAssetAtTime(
+                        tracks = tracks,
+                        clips = clips,
+                        asset = asset,
+                        desiredStartMs = desiredStart,
+                        explicitTrackId = null
+                    )
+                    tracks = nextTracks
+                    clips = nextClips
+                    if (asset.type == MediaType.AUDIO) {
+                        audioCursorMs = addedClip.endTimeMs
+                    } else {
+                        visualCursorMs = addedClip.endTimeMs
+                    }
+                }
+
+                val freshProject = GradenProject(
+                    name = projectName,
+                    fps = 30,
+                    width = aspectPreset.width,
+                    height = aspectPreset.height,
+                    aspectLabel = aspectPreset.ratioLabel,
+                    proxyEnabled = true,
+                    tracks = TimelineEngine.normalizeTrackOrder(tracks),
+                    clips = clips,
+                    assets = imported
+                )
+                withContext(Dispatchers.IO) { MediaPipeline.saveProject(appContext, freshProject) }
+                val all = withContext(Dispatchers.IO) { MediaPipeline.loadAllProjects(appContext) }
+                undoStack.clear()
+                redoStack.clear()
+                _uiState.update {
+                    it.copy(
+                        project = freshProject,
+                        savedProjects = all,
+                        playheadMs = 0L,
+                        selectedClipIds = clips.firstOrNull()?.let { c -> setOf(c.id) } ?: emptySet(),
+                        activeInspectorTab = ActiveInspectorTab.NONE,
+                        selectedEffectId = null,
+                        exportSettings = it.exportSettings.copy(
+                            fps = freshProject.fps,
+                            customWidth = freshProject.width,
+                            customHeight = freshProject.height
+                        ),
+                        hasUnsavedChanges = false,
+                        canUndo = false,
+                        canRedo = false,
+                        statusToast = if (imported.size == 1) "Opened ${imported.first().name}" else "Opened ${imported.size} shared files"
+                    )
+                }
+                syncPlayerLayers(exact = true)
+                requestRenderFrame(computeScopes = false, fastMode = false)
+                extractMissingWaveformsForProject(freshProject)
+                refreshMissingThumbnails()
+                sessionImportedAssetIds.addAll(imported.map { it.id })
+                ensureProxyVideosForProject(imported.filter { it.type == MediaType.VIDEO })
             } finally {
                 _uiState.update {
                     it.copy(isImportingMedia = false, importProgressMessage = null)

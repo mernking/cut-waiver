@@ -1055,5 +1055,68 @@ class CweaverNewFeaturesTest {
         val reverted = vm.uiState.value.project.clips.single { it.id == clipId }
         assertEquals(0f, reverted.colorGrade.exposure, 1e-4f)
     }
-}
 
+    @Test
+    fun `publishExport removes staged file and routes to one destination directory`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        assertEquals("Movies/Cweaver", com.example.engine.MediaPipeline.defaultExportRelativeDir("mp4"))
+        assertEquals("Movies/Cweaver", com.example.engine.MediaPipeline.defaultExportRelativeDir("mov"))
+        assertEquals("Pictures/Cweaver", com.example.engine.MediaPipeline.defaultExportRelativeDir("png"))
+        assertEquals("Pictures/Cweaver", com.example.engine.MediaPipeline.defaultExportRelativeDir("gif"))
+        assertEquals("Music/Cweaver", com.example.engine.MediaPipeline.defaultExportRelativeDir("m4a"))
+        assertEquals("Music/Cweaver", com.example.engine.MediaPipeline.defaultExportRelativeDir("wav"))
+        assertEquals("Download/Cweaver", com.example.engine.MediaPipeline.defaultExportRelativeDir("cwarchive"))
+
+        val stagingDir = java.io.File(app.cacheDir, "export_staging").apply { mkdirs() }
+        val stagedFile = java.io.File(stagingDir, "single_dest_test_1234.mp4").apply {
+            writeBytes(byteArrayOf(0, 0, 0, 16, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte()))
+        }
+        val resultPath = com.example.engine.MediaPipeline.publishExport(app, stagedFile, com.example.model.AppSettings())
+        assertTrue(resultPath.contains("single_dest_test_1234.mp4"))
+        assertFalse("Staged temp file must not remain after publishExport", stagedFile.exists())
+    }
+
+    @Test
+    fun `MainActivity isSafeExternalMediaUri accepts external media and blocks private directories and unsafe schemes`() {
+        val privateFiles = java.io.File("/data/user/0/com.example/files")
+        val privateCache = java.io.File("/data/user/0/com.example/cache")
+        val privateDirs = listOf(privateFiles, privateCache)
+
+        assertTrue(
+            com.example.MainActivity.isSafeExternalMediaUri(
+                android.net.Uri.parse("content://media/external/images/media/42"),
+                privateDirs
+            )
+        )
+        assertTrue(
+            com.example.MainActivity.isSafeExternalMediaUri(
+                android.net.Uri.parse("file:///storage/emulated/0/DCIM/Camera/photo.jpg"),
+                privateDirs
+            )
+        )
+        assertFalse(
+            com.example.MainActivity.isSafeExternalMediaUri(
+                android.net.Uri.parse("file:///data/user/0/com.example/files/projects.json"),
+                privateDirs
+            )
+        )
+        assertFalse(
+            com.example.MainActivity.isSafeExternalMediaUri(
+                android.net.Uri.parse("file:///data/user/0/com.example/cache/../files/secret.jpg"),
+                privateDirs
+            )
+        )
+        assertFalse(
+            com.example.MainActivity.isSafeExternalMediaUri(
+                android.net.Uri.parse("https://example.com/image.jpg"),
+                privateDirs
+            )
+        )
+        assertFalse(
+            com.example.MainActivity.isSafeExternalMediaUri(
+                android.net.Uri.parse("android.resource://com.example/raw/clip"),
+                privateDirs
+            )
+        )
+    }
+}

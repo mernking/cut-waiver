@@ -56,14 +56,11 @@ class ExportEngine(private val context: Context) {
         cancelled = false
         com.example.engine.SrtParserAndFontEngine.init(context)
 
-        val outDir = File(
-            context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir,
-            "Cweaver"
-        ).apply { mkdirs() }
+        val stagingDir = File(context.cacheDir, "export_staging").apply { mkdirs() }
         val safeName = project.name.replace(Regex("[^A-Za-z0-9_-]"), "_")
             .ifBlank { "Cweaver_Export" }
         val ext = settings.format.extension
-        val outFile = File(outDir, "${safeName}_${System.currentTimeMillis() % 10000}.$ext")
+        val outFile = File(stagingDir, "${safeName}_${System.currentTimeMillis() % 10000}.$ext")
 
         val rawW = if (settings.resolutionPreset == ResolutionPreset.TIMELINE) {
             project.width
@@ -120,10 +117,11 @@ class ExportEngine(private val context: Context) {
                 archiveFile.delete()
                 return
             }
+            val sizeBytes = archiveFile.takeIf { it.exists() }?.length() ?: 0L
             onStatus(
                 ExportStatus.Completed(
                     outputPath = displayPath,
-                    fileSizeBytes = archiveFile.length(),
+                    fileSizeBytes = sizeBytes,
                     durationMs = project.totalDurationMs
                 )
             )
@@ -178,11 +176,12 @@ class ExportEngine(private val context: Context) {
                 onStatus(ExportStatus.Failed("PNG export produced an empty file."))
                 return
             }
+            val sizeBytes = outFile.length()
             val displayPath = MediaPipeline.publishExport(context, outFile, appSettings)
             onStatus(
                 ExportStatus.Completed(
                     outputPath = displayPath,
-                    fileSizeBytes = outFile.length(),
+                    fileSizeBytes = sizeBytes,
                     durationMs = 0L
                 )
             )
@@ -232,11 +231,12 @@ class ExportEngine(private val context: Context) {
                     return
                 }
             }
+            val sizeBytes = outFile.length()
             val displayPath = MediaPipeline.publishExport(context, outFile, appSettings)
             onStatus(
                 ExportStatus.Completed(
                     outputPath = displayPath,
-                    fileSizeBytes = outFile.length(),
+                    fileSizeBytes = sizeBytes,
                     durationMs = project.totalDurationMs
                 )
             )
@@ -593,11 +593,12 @@ class ExportEngine(private val context: Context) {
                 return
             }
 
+            val sizeBytes = outFile.length()
             val displayPath = MediaPipeline.publishExport(context, outFile, appSettings)
             onStatus(
                 ExportStatus.Completed(
                     outputPath = displayPath,
-                    fileSizeBytes = outFile.length(),
+                    fileSizeBytes = sizeBytes,
                     durationMs = frameCount * frameDelayMs
                 )
             )
@@ -663,11 +664,12 @@ class ExportEngine(private val context: Context) {
                 onStatus(ExportStatus.Failed("Failed to package MOV container."))
                 return
             }
+            val sizeBytes = outFile.length()
             val displayPath = MediaPipeline.publishExport(context, outFile, appSettings)
             onStatus(
                 ExportStatus.Completed(
                     outputPath = displayPath,
-                    fileSizeBytes = outFile.length(),
+                    fileSizeBytes = sizeBytes,
                     durationMs = tempCompleted?.durationMs ?: project.totalDurationMs
                 )
             )
@@ -855,6 +857,7 @@ class ExportEngine(private val context: Context) {
                 onStatus(ExportStatus.Failed("Export produced an empty file."))
                 return
             }
+            val sizeBytes = outFile.length()
             val displayPath = if (publishToSystem) {
                 MediaPipeline.publishExport(context, outFile, appSettings)
             } else {
@@ -863,7 +866,7 @@ class ExportEngine(private val context: Context) {
             onStatus(
                 ExportStatus.Completed(
                     outputPath = displayPath,
-                    fileSizeBytes = outFile.length(),
+                    fileSizeBytes = sizeBytes,
                     durationMs = frameCount * 1000L / fps
                 )
             )
@@ -1244,11 +1247,12 @@ class ExportEngine(private val context: Context) {
                 onStatus(ExportStatus.Failed("WebM export produced an empty file."))
                 return
             }
+            val sizeBytes = outFile.length()
             val displayPath = MediaPipeline.publishExport(context, outFile, appSettings)
             onStatus(
                 ExportStatus.Completed(
                     outputPath = displayPath,
-                    fileSizeBytes = outFile.length(),
+                    fileSizeBytes = sizeBytes,
                     durationMs = frameCount * 1000L / fps
                 )
             )
@@ -1391,11 +1395,12 @@ class ExportEngine(private val context: Context) {
                 onStatus(ExportStatus.Failed("AVI export produced an empty file."))
                 return
             }
+            val sizeBytes = outFile.length()
             val displayPath = MediaPipeline.publishExport(context, outFile, appSettings)
             onStatus(
                 ExportStatus.Completed(
                     outputPath = displayPath,
-                    fileSizeBytes = outFile.length(),
+                    fileSizeBytes = sizeBytes,
                     durationMs = frameCount * 1000L / fps
                 )
             )

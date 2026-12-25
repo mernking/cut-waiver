@@ -104,6 +104,8 @@ object RenderQueueRoute
 @Composable
 fun GradenNavHost(
     widthSizeClass: WindowWidthSizeClass,
+    sharedMediaRequest: com.example.SharedMediaRequest? = null,
+    onConsumeSharedMedia: () -> Unit = {},
     viewModel: GradenViewModel = viewModel()
 ) {
     val context = LocalContext.current
@@ -114,6 +116,14 @@ fun GradenNavHost(
     val previewBitmapPlayheadMs by viewModel.previewBitmapPlayheadMs.collectAsStateWithLifecycle()
     val scopeData by viewModel.scopeData.collectAsStateWithLifecycle()
     val meterSnapshot by viewModel.audioMeterSnapshot.collectAsStateWithLifecycle()
+
+    LaunchedEffect(sharedMediaRequest?.id) {
+        val req = sharedMediaRequest ?: return@LaunchedEffect
+        onConsumeSharedMedia()
+        viewModel.importSharedMediaAndOpen(req.uris) {
+            navController.navigate(EditorRoute) { launchSingleTop = true }
+        }
+    }
 
     // One frozen snapshot + grade-bypass target shared by every preview surface, so preview and
     // export evaluate the same layer stack. Rebuilt only when the project or bypass toggle changes.
