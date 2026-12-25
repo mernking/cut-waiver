@@ -60,11 +60,13 @@ class LayerPlaybackEngine(context: Context) {
     private val sourceCache = HashMap<String, Pair<String, Boolean>>()
     private val missingSourceKeys = HashSet<String>()
     private val itemCache = HashMap<String, LanePlayer.Item>()
+    private val itemByClipRef = java.util.IdentityHashMap<TimelineClip, Pair<Int, LanePlayer.Item>>()
 
     fun invalidateSourceCache() {
         sourceCache.clear()
         missingSourceKeys.clear()
         itemCache.clear()
+        itemByClipRef.clear()
     }
 
     private fun ensureIndex(project: GradenProject) {
@@ -111,6 +113,7 @@ class LayerPlaybackEngine(context: Context) {
      * Returns true if [bind] is needed because the set of tracks changed materially.
      */
     fun setProject(project: GradenProject) {
+        if (currentProject === project) return
         currentProject = project
         val ids = project.tracks.map { it.id }.toSet()
         (lanes.keys - ids).toList().forEach { id ->
@@ -357,6 +360,10 @@ class LayerPlaybackEngine(context: Context) {
         linkedAudioGroups: Set<String>,
         preferredPlayShortSide: Int?
     ): LanePlayer.Item? {
+        val sideKey = (preferredPlayShortSide ?: -1) * 2 + if (project.proxyEnabled) 1 else 0
+        itemByClipRef[clip]?.let { (cachedSide, cachedItem) ->
+            if (cachedSide == sideKey) return cachedItem
+        }
         val (source, isProxy) = sourceFor(clip, project, preferredPlayShortSide) ?: return null
         val itemCacheKey = "$source|${clip.id}|${clip.uriString}|${clip.trimStartMs}|${clip.sourceDurationMs}|${clip.durationMs}|${clip.speed}|${clip.type}"
         itemCache[itemCacheKey]?.let { cached ->
@@ -366,6 +373,8 @@ class LayerPlaybackEngine(context: Context) {
                 cached.clip.trimStartMs == clip.trimStartMs &&
                 cached.clip.sourceDurationMs == clip.sourceDurationMs
             ) {
+                if (itemByClipRef.size > 256) itemByClipRef.clear()
+                itemByClipRef[clip] = sideKey to cached
                 return cached
             }
         }
@@ -393,6 +402,8 @@ class LayerPlaybackEngine(context: Context) {
         )
         if (itemCache.size > 256) itemCache.clear()
         itemCache[itemCacheKey] = built
+        if (itemByClipRef.size > 256) itemByClipRef.clear()
+        itemByClipRef[clip] = sideKey to built
         return built
     }
 
@@ -639,7 +650,15 @@ class LayerPlaybackEngine(context: Context) {
 
         private fun applySound(slot: Int, now: LaneSoundNow?, pitchSemis: Float) {
             val base = now ?: LaneSoundNow(gain = 0f)
-            sound[slot].target = base.copy(gain = base.gain * volume)
+            val finalGain = base.gain * volume
+            val cur = sound[slot].target
+            if (cur.clip !== base.clip ||
+                abs(cur.gain - finalGain) > 0.001f ||
+                abs(cur.pan - base.pan) > 0.001f ||
+                (base.clip != null && abs(cur.localMs - base.localMs) >= 40L)
+            ) {
+                sound[slot].target = if (finalGain == base.gain) base else base.copy(gain = finalGain)
+            }
             if (pitch[slot] != pitchSemis) {
                 pitch[slot] = pitchSemis
                 players[slot].playbackParameters = params(slot)

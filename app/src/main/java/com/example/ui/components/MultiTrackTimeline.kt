@@ -254,9 +254,14 @@ fun MultiTrackTimeline(
     val liveTotalDurationMs by rememberUpdatedState(totalDurationMs)
     val liveOnSeek by rememberUpdatedState(onSeek)
     val liveZoomPxPerSec by rememberUpdatedState(zoomPxPerSec)
+    val livePlayheadMs by rememberUpdatedState(playheadMs)
+    val liveOnDropMetricsChanged by rememberUpdatedState(onDropMetricsChanged)
 
-    LaunchedEffect(lanesBoundsInRoot, horizontalScroll.value, laneViewportWidthPx, laneHeightPx, zoomPxPerSec) {
-        onDropMetricsChanged?.invoke(
+    // Only notify drop-metrics listeners on layout/zoom changes or while dragging from Media Bin —
+    // never on every playback auto-scroll pixel (which caused double full-screen recomposition).
+    val isExternalDragging = externalDragAsset != null
+    LaunchedEffect(lanesBoundsInRoot, laneViewportWidthPx, laneHeightPx, zoomPxPerSec, isExternalDragging) {
+        liveOnDropMetricsChanged?.invoke(
             TimelineDropMetrics(
                 lanesBoundsInRoot = lanesBoundsInRoot,
                 horizontalScrollPx = horizontalScroll.value,
@@ -280,14 +285,18 @@ fun MultiTrackTimeline(
             }
     }
 
-    LaunchedEffect(playheadMs, zoomPxPerSec) {
-        val elapsedSinceUserScroll = System.currentTimeMillis() - lastUserScrollMs
-        if (!horizontalScroll.isScrollInProgress && elapsedSinceUserScroll > 140L) {
-            val targetScrollPx = ((playheadMs / 1000f) * zoomPxPerSec).roundToInt()
-            if (abs(horizontalScroll.value - targetScrollPx) > 2) {
-                horizontalScroll.scrollTo(targetScrollPx)
+    // Single long-lived collector instead of restarting LaunchedEffect(playheadMs) 60-120x/sec.
+    LaunchedEffect(horizontalScroll) {
+        snapshotFlow { livePlayheadMs to liveZoomPxPerSec }
+            .collect { (ph, zoom) ->
+                val elapsedSinceUserScroll = System.currentTimeMillis() - lastUserScrollMs
+                if (!horizontalScroll.isScrollInProgress && elapsedSinceUserScroll > 140L) {
+                    val targetScrollPx = ((ph / 1000f) * zoom).roundToInt()
+                    if (abs(horizontalScroll.value - targetScrollPx) > 2) {
+                        horizontalScroll.scrollTo(targetScrollPx)
+                    }
+                }
             }
-        }
     }
 
     val selectedClips = remember(clips, selectedClipIds) {
@@ -307,12 +316,17 @@ fun MultiTrackTimeline(
     }
 
     val halfViewportPx = laneViewportWidthPx / 2f
-    val visibleStartMs = (((horizontalScroll.value - halfViewportPx) / zoomPxPerSec.coerceAtLeast(10f)) * 1000f)
+    val safeZoom = zoomPxPerSec.coerceAtLeast(10f)
+    val rawVisibleStartMs = (((horizontalScroll.value - halfViewportPx) / safeZoom) * 1000f)
         .toLong()
         .coerceAtLeast(0L)
-    val visibleEndMs = ((((horizontalScroll.value + laneViewportWidthPx - halfViewportPx) / zoomPxPerSec.coerceAtLeast(10f)) * 1000f) + 1200L)
+    val rawVisibleEndMs = ((((horizontalScroll.value + laneViewportWidthPx - halfViewportPx) / safeZoom) * 1000f) + 1200L)
         .toLong()
-        .coerceAtLeast(visibleStartMs + 2000L)
+        .coerceAtLeast(rawVisibleStartMs + 2000L)
+    // Bucket visible culling windows to 2 s steps so smooth playback scrolling does not re-filter
+    // every track or rebuild ruler labels on every single pixel/frame.
+    val visibleStartMs = ((rawVisibleStartMs / 2000L) * 2000L - 2000L).coerceAtLeast(0L)
+    val visibleEndMs = ((rawVisibleEndMs + 3999L) / 2000L) * 2000L
     val clipsByTrack = remember(clips) {
         clips.groupBy { it.trackId }
     }
@@ -582,12 +596,14 @@ fun MultiTrackTimeline(
                                     Column {
                                         tracks.forEachIndexed { trackIdx, track ->
                                             val allTrackClips = clipsByTrack[track.id].orEmpty()
-                                            val trackClips = TimelineEngine.filterVisibleTrackClips(
-                                                trackClips = allTrackClips,
-                                                windowStartMs = visibleStartMs,
-                                                windowEndMs = visibleEndMs,
-                                                pinnedClipIds = pinnedIds
-                                            )
+                                            val trackClips = remember(allTrackClips, visibleStartMs, visibleEndMs, pinnedIds) {
+                                                TimelineEngine.filterVisibleTrackClips(
+                                                    trackClips = allTrackClips,
+                                                    windowStartMs = visibleStartMs,
+                                                    windowEndMs = visibleEndMs,
+                                                    pinnedClipIds = pinnedIds
+                                                )
+                                            }
                                             val trackHasDraggingClip = allTrackClips.any { it.id == draggingClipId }
                                             val isHoverTarget = activeHoverSlot == trackIdx
                                             val willSpawnNewTrack = isHoverTarget &&
@@ -630,6 +646,8 @@ fun MultiTrackTimeline(
                                                     }
                                                 }
                                                 trackClips.forEach { clip ->
+                                                    androidx.compose.runtime.key(clip.id) {
+                                                    val menuOpen = clip.id == contextMenuClipId
                                                     TimelineClipBlock(
                                                         clip = clip,
                                                         nextClipStartMs = nextClipStartById[clip.id],
@@ -638,7 +656,7 @@ fun MultiTrackTimeline(
                                                         totalTracks = tracks.size,
                                                         isSelected = clip.id in selectedClipIds,
                                                         isMultiSelected = selectedClipIds.size > 1 && clip.id in selectedClipIds,
-                                                        showContextMenu = clip.id == contextMenuClipId,
+                                                        showContextMenu = menuOpen,
                                                         isLocked = track.isLocked,
                                                         isTrackMuted = track.isMuted,
                                                         zoomPxPerSec = zoomPxPerSec,
@@ -669,7 +687,7 @@ fun MultiTrackTimeline(
                                                         onColor = onOpenColorClick,
                                                         onToggleKeyframe = onToggleKeyframeAtPlayhead,
                                                         onOpenEase = { onOpenEasePanel(clip.id) },
-                                                        playheadMs = playheadMs,
+                                                        playheadMs = if (menuOpen) playheadMs else 0L,
                                                         onMoveTrackUp = { onMoveClipTrack(clip.id, -1) },
                                                         onMoveTrackDown = { onMoveClipTrack(clip.id, 1) },
                                                         onUnlink = { onUnlinkClick(clip.id) },
@@ -712,6 +730,7 @@ fun MultiTrackTimeline(
                                                         onTrimDelta = { dStart, dEnd -> onTrimClip(clip.id, dStart, dEnd) },
                                                         onTrimEnd = onClearDragSnapPreview
                                                     )
+                                                    }
                                                 }
                                             }
                                         }
@@ -1259,7 +1278,7 @@ private fun TimelineClipBlock(
                 if (hasVideoWaveform) {
                     val waveWidthPx = barLayout.widthPx
                     val barStepPx = with(density) { 2.8.dp.toPx() }.coerceAtLeast(2.8f)
-                    val barCount = (waveWidthPx / barStepPx).toInt().coerceIn(8, 4096)
+                    val barCount = (waveWidthPx / barStepPx).toInt().coerceIn(8, 512)
                     val slicedWave = remember(
                         clip.waveformPeaks,
                         clip.trimStartMs,

@@ -359,10 +359,10 @@ fun EditorScreen(
     var rootOffsetInWindow by remember { mutableStateOf(Offset.Zero) }
     var draggingAsset by remember { mutableStateOf<MediaAsset?>(null) }
     var dragRootOffset by remember { mutableStateOf(Offset.Zero) }
-    var dropMetrics by remember { mutableStateOf(TimelineDropMetrics()) }
+    val dropMetricsHolder = remember { arrayOf(TimelineDropMetrics()) }
 
-    val currentHoverDrop = remember(draggingAsset, dragRootOffset, dropMetrics, uiState.project.tracks.size) {
-        draggingAsset?.let { dropMetrics.hitTestDropSlot(dragRootOffset, uiState.project.tracks.size) }
+    val currentHoverDrop = remember(draggingAsset, dragRootOffset, uiState.project.tracks.size) {
+        draggingAsset?.let { dropMetricsHolder[0].hitTestDropSlot(dragRootOffset, uiState.project.tracks.size) }
     }
 
     LaunchedEffect(uiState.statusToast) {
@@ -474,7 +474,7 @@ fun EditorScreen(
                         onChromaColorPicked = onChromaColorPicked,
                         isPlaying = uiState.isPlaying,
                         timelineClips = uiState.project.clips,
-                        videoTrackOrder = uiState.project.tracks.filter { !it.isAudio && it.isVisible }.map { it.id },
+                        videoTrackOrder = remember(uiState.project.tracks) { uiState.project.tracks.filter { !it.isAudio && it.isVisible }.map { it.id } },
                         timelineTracks = uiState.project.tracks,
                         lanePlayer = lanePlayer,
                         laneActiveByTrack = laneActiveByTrack,
@@ -482,8 +482,9 @@ fun EditorScreen(
                         bypassGradeForClipId = bypassGradeForClipId
                     )
                 } else {
-                    val activeVideoTracks = uiState.project.tracks.count { !it.isAudio && it.isVisible }
-                    val totalVideoTracks = uiState.project.tracks.count { !it.isAudio }
+                    val activeVideoTracks = remember(uiState.project.tracks) { uiState.project.tracks.count { !it.isAudio && it.isVisible } }
+                    val totalVideoTracks = remember(uiState.project.tracks) { uiState.project.tracks.count { !it.isAudio } }
+                    val visibleVideoTrackIds = remember(uiState.project.tracks) { uiState.project.tracks.filter { !it.isAudio && it.isVisible }.map { it.id } }
 
                     BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         val isLandscapeSplit = (maxWidth > maxHeight && maxWidth >= 560.dp) || isWideLayout && maxWidth > maxHeight
@@ -597,7 +598,7 @@ fun EditorScreen(
                                     compactMode = false,
                                     externalDragAsset = draggingAsset,
                                     externalDropSlotIndex = currentHoverDrop?.first,
-                                    onDropMetricsChanged = { dropMetrics = it },
+                                    onDropMetricsChanged = { dropMetricsHolder[0] = it },
                                     onSeek = { ms -> onSeek(ms) },
                                     onSelectClip = onSelectClip,
                                     onToggleMultiSelectMode = onToggleMultiSelectMode,
@@ -722,7 +723,7 @@ fun EditorScreen(
                                         onChromaColorPicked = onChromaColorPicked,
                                         isPlaying = uiState.isPlaying,
                                         timelineClips = uiState.project.clips,
-                                        videoTrackOrder = uiState.project.tracks.filter { !it.isAudio && it.isVisible }.map { it.id },
+                                        videoTrackOrder = visibleVideoTrackIds,
                         timelineTracks = uiState.project.tracks,
                         lanePlayer = lanePlayer,
                         laneActiveByTrack = laneActiveByTrack,

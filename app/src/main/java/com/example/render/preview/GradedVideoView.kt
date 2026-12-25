@@ -64,7 +64,11 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
     private var cropTop: Float = 0f
     private var cropRight: Float = 0f
     private var cropBottom: Float = 0f
+    private var cropCornerRadius: Float = 0f
     private var lookDirty = true
+    @Volatile private var sourceVideoW: Int = 0
+    @Volatile private var sourceVideoH: Int = 0
+    @Volatile private var opaqueState: Boolean = true
 
     private class Matte(val texture: Int, val bucket: Long, val key: Int, val w: Int, val h: Int)
 
@@ -80,8 +84,31 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
     @Volatile private var destroyed = false
 
     init {
-        isOpaque = false
+        isOpaque = true
         surfaceTextureListener = this
+    }
+
+    /**
+     * Tells the renderer the actual decoded video dimensions so offscreen grade/FX FBOs never
+     * shade more pixels than the decoder produces (e.g., 1:4 proxy grades at proxy resolution).
+     */
+    fun setSourceVideoSize(videoW: Int, videoH: Int) {
+        if (videoW <= 0 || videoH <= 0) return
+        if (videoW == sourceVideoW && videoH == sourceVideoH) return
+        sourceVideoW = videoW
+        sourceVideoH = videoH
+        handler?.post { renderer?.updateSourceSize(videoW, videoH) }
+    }
+
+    private fun updateOpaqueMode(needsAlpha: Boolean) {
+        val wantOpaque = !needsAlpha
+        if (opaqueState == wantOpaque) return
+        opaqueState = wantOpaque
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            isOpaque = wantOpaque
+        } else {
+            post { isOpaque = wantOpaque }
+        }
     }
 
     /**
@@ -108,8 +135,14 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
         cropLeft: Float = 0f,
         cropTop: Float = 0f,
         cropRight: Float = 0f,
-        cropBottom: Float = 0f
+        cropBottom: Float = 0f,
+        cropCornerRadius: Float = 0f
     ) {
+        val safeRadius = cropCornerRadius.coerceIn(0f, 0.5f)
+        val needsAlpha = safeRadius > 0.001f ||
+            masks.any { it.scope == MaskScope.ALPHA_CUTOUT } ||
+            fx.any { it.type == EffectType.CHROMA_KEY }
+        updateOpaqueMode(needsAlpha)
         val (shouldDraw, masksChanged) = synchronized(lookLock) {
             val masksDiff = this.masks != masks
             val gradeDiff = this.grade != grade
@@ -118,7 +151,8 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             val cropDiff = kotlin.math.abs(this.cropLeft - cropLeft) > 0.0005f ||
                 kotlin.math.abs(this.cropTop - cropTop) > 0.0005f ||
                 kotlin.math.abs(this.cropRight - cropRight) > 0.0005f ||
-                kotlin.math.abs(this.cropBottom - cropBottom) > 0.0005f
+                kotlin.math.abs(this.cropBottom - cropBottom) > 0.0005f ||
+                kotlin.math.abs(this.cropCornerRadius - safeRadius) > 0.0005f
             val timeSensitive = (masks.isNotEmpty() && (localMs / 100L) != (this.localMs / 100L)) ||
                 (fx.any { isTimeAnimatedFx(it.type) } && (localMs / 40L) != (this.localMs / 40L))
 
@@ -133,6 +167,7 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
                 this.cropTop = cropTop
                 this.cropRight = cropRight
                 this.cropBottom = cropBottom
+                this.cropCornerRadius = safeRadius
                 this.lookDirty = true
             }
             (changed && drawEnabled) to masksDiff
@@ -253,12 +288,100 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
         val uTex = GLES20.glGetUniformLocation(id, "uTex")
         val uTexMatrix = GLES20.glGetUniformLocation(id, "uTexMatrix")
         val uAlpha = GLES20.glGetUniformLocation(id, "uAlpha")
+        val uCornerRadius = GLES20.glGetUniformLocation(id, "uCornerRadius")
+        val uCropRect = GLES20.glGetUniformLocation(id, "uCropRect")
+        val uQuadSize = GLES20.glGetUniformLocation(id, "uQuadSize")
+    }
+
+    private class RoundOesProg(val id: Int) {
+        val aPos = GLES20.glGetAttribLocation(id, "aPos")
+        val aUv = GLES20.glGetAttribLocation(id, "aUv")
+        val uTex = GLES20.glGetUniformLocation(id, "uTex")
+        val uTexMatrix = GLES20.glGetUniformLocation(id, "uTexMatrix")
+        val uCornerRadius = GLES20.glGetUniformLocation(id, "uCornerRadius")
+        val uQuadSize = GLES20.glGetUniformLocation(id, "uQuadSize")
     }
 
     private class BlitProg(val id: Int) {
         val aPos = GLES20.glGetAttribLocation(id, "aPos")
         val aUv = GLES20.glGetAttribLocation(id, "aUv")
         val uTex = GLES20.glGetUniformLocation(id, "uTex")
+        val uCornerRadius = GLES20.glGetUniformLocation(id, "uCornerRadius")
+        val uQuadSize = GLES20.glGetUniformLocation(id, "uQuadSize")
+    }
+
+    private companion object {
+        const val PREVIEW_ROUND_OES_VERTEX = """
+            attribute vec2 aPos;
+            attribute vec2 aUv;
+            varying vec2 vUv;
+            varying vec2 vLocal;
+            uniform mat4 uTexMatrix;
+            void main() {
+                vUv = (uTexMatrix * vec4(aUv, 0.0, 1.0)).xy;
+                vLocal = aPos * 0.5 + 0.5;
+                gl_Position = vec4(aPos, 0.0, 1.0);
+            }
+        """
+
+        const val PREVIEW_ROUND_OES_FRAGMENT = """
+            #extension GL_OES_EGL_image_external : require
+            precision mediump float;
+            varying vec2 vUv;
+            varying vec2 vLocal;
+            uniform samplerExternalOES uTex;
+            uniform float uCornerRadius;
+            uniform vec2 uQuadSize;
+            float roundedAlpha() {
+                if (uCornerRadius <= 0.001) return 1.0;
+                vec2 halfSz = max(uQuadSize * 0.5, vec2(1.0));
+                vec2 p = abs(vLocal - 0.5) * uQuadSize;
+                float r = min(uCornerRadius * min(uQuadSize.x, uQuadSize.y), min(halfSz.x, halfSz.y));
+                vec2 q = p - (halfSz - vec2(r));
+                float dist = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+                return 1.0 - smoothstep(-1.0, 1.0, dist);
+            }
+            void main() {
+                vec4 c = texture2D(uTex, vUv);
+                float a = c.a * roundedAlpha();
+                gl_FragColor = vec4(c.rgb * a, a);
+            }
+        """
+
+        const val PREVIEW_ROUND_BLIT_VERTEX = """
+            attribute vec2 aPos;
+            attribute vec2 aUv;
+            varying vec2 vUv;
+            varying vec2 vLocal;
+            void main() {
+                vUv = aUv;
+                vLocal = aPos * 0.5 + 0.5;
+                gl_Position = vec4(aPos, 0.0, 1.0);
+            }
+        """
+
+        const val PREVIEW_LOCAL_ROUND_BLIT_FRAGMENT = """
+            precision mediump float;
+            varying vec2 vUv;
+            varying vec2 vLocal;
+            uniform sampler2D uTex;
+            uniform float uCornerRadius;
+            uniform vec2 uQuadSize;
+            float roundedAlpha() {
+                if (uCornerRadius <= 0.001) return 1.0;
+                vec2 halfSz = max(uQuadSize * 0.5, vec2(1.0));
+                vec2 p = abs(vLocal - 0.5) * uQuadSize;
+                float r = min(uCornerRadius * min(uQuadSize.x, uQuadSize.y), min(halfSz.x, halfSz.y));
+                vec2 q = p - (halfSz - vec2(r));
+                float dist = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+                return 1.0 - smoothstep(-1.0, 1.0, dist);
+            }
+            void main() {
+                vec4 c = texture2D(uTex, vUv);
+                float a = c.a * roundedAlpha();
+                gl_FragColor = vec4(c.rgb * a, a);
+            }
+        """
     }
 
     private class GradeProg(val id: Int) {
@@ -322,7 +445,8 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
         val playerSurface: Surface = Surface(source)
 
         private val oesProg = OesProg(GlUtil.link(ShaderLib.OES_VERTEX, ShaderLib.OES_DRAW_FRAGMENT))
-        private val blitProg = BlitProg(GlUtil.link(ShaderLib.QUAD_VERTEX, ShaderLib.SIMPLE_BLIT_FRAGMENT))
+        private val roundOesProg = RoundOesProg(GlUtil.link(PREVIEW_ROUND_OES_VERTEX, PREVIEW_ROUND_OES_FRAGMENT))
+        private val blitProg = BlitProg(GlUtil.link(PREVIEW_ROUND_BLIT_VERTEX, PREVIEW_LOCAL_ROUND_BLIT_FRAGMENT))
         private val gradeProg = GradeProg(GlUtil.link(ShaderLib.QUAD_VERTEX, ShaderLib.COLOR_GRADE_FRAGMENT))
         private val fxProg = FxProg(GlUtil.link(ShaderLib.QUAD_VERTEX, ShaderLib.VISUAL_FX_FRAGMENT))
         private val cutoutProg = CutoutProg(GlUtil.link(ShaderLib.QUAD_VERTEX, ShaderLib.ALPHA_CUTOUT_FRAGMENT))
@@ -338,6 +462,11 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             .asFloatBuffer()
             .apply { put(GlUtil.FULL_QUAD).position(0) }
 
+        private var lastCl = -1f
+        private var lastCt = -1f
+        private var lastCr = -1f
+        private var lastCb = -1f
+
         private val texMatrix = FloatArray(16)
         private var hasTextureA = false
         private var hasOesFrame = false
@@ -345,8 +474,11 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
 
         private var width = initialWidth
         private var height = initialHeight
+        private var fboWidth = 0
+        private var fboHeight = 0
 
         // Lazily allocated FBOs: neutral video takes the direct single-pass OES -> window path.
+        // Sized to decoded video dimensions so proxy grading runs at proxy pixel count (up to 16x faster).
         private var textureA = 0
         private var fboA = 0
         private var textureB = 0
@@ -365,8 +497,27 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             if (w == width && h == height) return
             width = w
             height = h
-            releaseTargets()
+            val (tw, th) = computeFboSize()
+            if (tw != fboWidth || th != fboHeight) releaseTargets()
             synchronized(lookLock) { lookDirty = true }
+        }
+
+        fun updateSourceSize(vw: Int, vh: Int) {
+            if (vw <= 0 || vh <= 0) return
+            val (tw, th) = computeFboSize()
+            if (fboA != 0 && (tw != fboWidth || th != fboHeight)) {
+                releaseTargets()
+                synchronized(lookLock) { lookDirty = true }
+                if (drawEnabled) scheduleDraw()
+            }
+        }
+
+        private fun computeFboSize(): Pair<Int, Int> {
+            val viewLong = max(width, height).coerceAtLeast(2)
+            val srcLong = max(sourceVideoW, sourceVideoH)
+            val capLong = if (srcLong > 0) minOf(viewLong, srcLong.coerceAtLeast(2)) else minOf(viewLong, 720)
+            val scale = minOf(1f, capLong.toFloat() / viewLong.toFloat())
+            return (width * scale).toInt().coerceAtLeast(2) to (height * scale).toInt().coerceAtLeast(2)
         }
 
         fun invalidateMasks() {
@@ -375,21 +526,29 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
         }
 
         private fun ensurePingPongTargets() {
-            if (fboA != 0 && fboB != 0) return
-            textureA = GlUtil.createTexture2D(width, height)
+            val (tw, th) = computeFboSize()
+            if (fboA != 0 && fboB != 0 && fboWidth == tw && fboHeight == th) return
+            releaseTargets()
+            fboWidth = tw
+            fboHeight = th
+            textureA = GlUtil.createTexture2D(fboWidth, fboHeight)
             fboA = GlUtil.createFbo(textureA)
-            textureB = GlUtil.createTexture2D(width, height)
+            textureB = GlUtil.createTexture2D(fboWidth, fboHeight)
             fboB = GlUtil.createFbo(textureB)
             hasTextureA = false
         }
 
         private fun ensureOrigTarget() {
             if (textureOrig != 0) return
-            textureOrig = GlUtil.createTexture2D(width, height)
+            val tw = if (fboWidth > 0) fboWidth else width
+            val th = if (fboHeight > 0) fboHeight else height
+            textureOrig = GlUtil.createTexture2D(tw, th)
             fboOrig = GlUtil.createFbo(textureOrig)
         }
 
         private fun updateOutQuad(cl: Float, ct: Float, cr: Float, cb: Float) {
+            if (cl == lastCl && ct == lastCt && cr == lastCr && cb == lastCb) return
+            lastCl = cl; lastCt = ct; lastCr = cr; lastCb = cb
             val uMin = cl.coerceIn(0f, 0.48f)
             val uMax = (1f - cr).coerceIn(uMin + 0.1f, 1f)
             val vMin = cb.coerceIn(0f, 0.48f)
@@ -452,6 +611,7 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             val ct: Float
             val cr: Float
             val cb: Float
+            val cRad: Float
             val dirty: Boolean
             synchronized(lookLock) {
                 gradeSnapshot = grade
@@ -463,6 +623,7 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
                 ct = cropTop
                 cr = cropRight
                 cb = cropBottom
+                cRad = cropCornerRadius
                 dirty = lookDirty
                 lookDirty = false
             }
@@ -479,13 +640,29 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
                 GLES20.glViewport(0, 0, width, height)
                 GLES20.glDisable(GLES20.GL_BLEND)
                 if (hasOesFrame) {
-                    GLES20.glUseProgram(oesProg.id)
-                    GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-                    GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oes)
-                    GLES20.glUniform1i(oesProg.uTex, 0)
-                    GLES20.glUniformMatrix4fv(oesProg.uTexMatrix, 1, false, texMatrix, 0)
-                    GLES20.glUniform1f(oesProg.uAlpha, 1f)
-                    drawQuadBuf(outQuadBuf, oesProg.aPos, oesProg.aUv)
+                    if (cRad > 0.001f) {
+                        GLES20.glClearColor(0f, 0f, 0f, 0f)
+                        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                        GLES20.glUseProgram(roundOesProg.id)
+                        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oes)
+                        GLES20.glUniform1i(roundOesProg.uTex, 0)
+                        GLES20.glUniformMatrix4fv(roundOesProg.uTexMatrix, 1, false, texMatrix, 0)
+                        GLES20.glUniform1f(roundOesProg.uCornerRadius, cRad)
+                        GLES20.glUniform2f(roundOesProg.uQuadSize, width.toFloat(), height.toFloat())
+                        drawQuadBuf(outQuadBuf, roundOesProg.aPos, roundOesProg.aUv)
+                    } else {
+                        GLES20.glUseProgram(oesProg.id)
+                        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oes)
+                        GLES20.glUniform1i(oesProg.uTex, 0)
+                        GLES20.glUniformMatrix4fv(oesProg.uTexMatrix, 1, false, texMatrix, 0)
+                        GLES20.glUniform1f(oesProg.uAlpha, 1f)
+                        if (oesProg.uCornerRadius >= 0) GLES20.glUniform1f(oesProg.uCornerRadius, 0f)
+                        if (oesProg.uCropRect >= 0) GLES20.glUniform4f(oesProg.uCropRect, 0f, 0f, 1f, 1f)
+                        if (oesProg.uQuadSize >= 0) GLES20.glUniform2f(oesProg.uQuadSize, width.toFloat(), height.toFloat())
+                        drawQuadBuf(outQuadBuf, oesProg.aPos, oesProg.aUv)
+                    }
                     egl.swapBuffers(window)
                 } else {
                     GLES20.glClearColor(0f, 0f, 0f, 0f)
@@ -498,10 +675,10 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             if (!hasOesFrame) return
             ensurePingPongTargets()
 
-            // Latch the latest OES frame into texture A when a fresh frame arrived or FBO was recreated.
+            // Latch the latest OES frame into texture A at decoded/FBO resolution (up to 16x fewer pixels on proxy).
             if (freshFrame || !hasTextureA) {
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboA)
-                GLES20.glViewport(0, 0, width, height)
+                GLES20.glViewport(0, 0, fboWidth, fboHeight)
                 GLES20.glDisable(GLES20.GL_BLEND)
                 GLES20.glUseProgram(oesProg.id)
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
@@ -509,6 +686,9 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
                 GLES20.glUniform1i(oesProg.uTex, 0)
                 GLES20.glUniformMatrix4fv(oesProg.uTexMatrix, 1, false, texMatrix, 0)
                 GLES20.glUniform1f(oesProg.uAlpha, 1f)
+                if (oesProg.uCornerRadius >= 0) GLES20.glUniform1f(oesProg.uCornerRadius, 0f)
+                if (oesProg.uCropRect >= 0) GLES20.glUniform4f(oesProg.uCropRect, 0f, 0f, 1f, 1f)
+                if (oesProg.uQuadSize >= 0) GLES20.glUniform2f(oesProg.uQuadSize, fboWidth.toFloat(), fboHeight.toFloat())
                 drawQuadCached(oesProg.aPos, oesProg.aUv)
                 hasTextureA = true
             }
@@ -518,10 +698,12 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             if (hasIsolateMasks && hasTextureA) {
                 ensureOrigTarget()
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboOrig)
-                GLES20.glViewport(0, 0, width, height)
+                GLES20.glViewport(0, 0, fboWidth, fboHeight)
                 GLES20.glDisable(GLES20.GL_BLEND)
                 GLES20.glUseProgram(blitProg.id)
                 bindTex2D(textureA, 0, blitProg.uTex)
+                if (blitProg.uCornerRadius >= 0) GLES20.glUniform1f(blitProg.uCornerRadius, 0f)
+                if (blitProg.uQuadSize >= 0) GLES20.glUniform2f(blitProg.uQuadSize, fboWidth.toFloat(), fboHeight.toFloat())
                 drawQuadCached(blitProg.aPos, blitProg.aUv)
             }
 
@@ -532,7 +714,7 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
 
             fun step(render: (input: Int, targetFbo: Int) -> Unit) {
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, outFbo)
-                GLES20.glViewport(0, 0, width, height)
+                GLES20.glViewport(0, 0, fboWidth, fboHeight)
                 GLES20.glDisable(GLES20.GL_BLEND)
                 render(curTex, outFbo)
                 val t = curTex; curTex = outTex; outTex = t
@@ -562,9 +744,14 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
             GLES20.glViewport(0, 0, width, height)
             GLES20.glDisable(GLES20.GL_BLEND)
-            // Skip glClear before a fullscreen draw to prevent transparent TextureView flicker.
+            if (cRad > 0.001f || hasCutoutMasks || fxSnapshot.any { it.type == EffectType.CHROMA_KEY }) {
+                GLES20.glClearColor(0f, 0f, 0f, 0f)
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+            }
             GLES20.glUseProgram(blitProg.id)
             bindTex2D(curTex, 0, blitProg.uTex)
+            if (blitProg.uCornerRadius >= 0) GLES20.glUniform1f(blitProg.uCornerRadius, cRad)
+            if (blitProg.uQuadSize >= 0) GLES20.glUniform2f(blitProg.uQuadSize, width.toFloat(), height.toFloat())
             drawQuadBuf(outQuadBuf, blitProg.aPos, blitProg.aUv)
 
             egl.swapBuffers(window)
@@ -606,7 +793,9 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
                 ((key ushr 8) and 0xFF) / 255f,
                 (key and 0xFF) / 255f
             )
-            GLES20.glUniform2f(fxProg.uTexel, 1f / width, 1f / height)
+            val tw = if (fboWidth > 0) fboWidth else width
+            val th = if (fboHeight > 0) fboHeight else height
+            GLES20.glUniform2f(fxProg.uTexel, 1f / tw, 1f / th)
             GLES20.glUniform1f(fxProg.uTimeSec, (pass.localMs % 60_000L) / 1000f)
             drawQuadCached(fxProg.aPos, fxProg.aUv)
         }
@@ -693,6 +882,7 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             if (textureOrig != 0) GlUtil.deleteTexture(textureOrig)
             fboA = 0; fboB = 0; textureA = 0; textureB = 0
             fboOrig = 0; textureOrig = 0
+            fboWidth = 0; fboHeight = 0
             hasTextureA = false
             mattes.values.forEach { runCatching { GlUtil.deleteTexture(it.texture) } }
             mattes.clear()
@@ -705,7 +895,7 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             GlUtil.deleteTexture(oes)
             runCatching { playerSurface.release() }
             runCatching { source.release() }
-            listOf(oesProg.id, blitProg.id, gradeProg.id, fxProg.id, cutoutProg.id, isolateProg.id)
+            listOf(oesProg.id, roundOesProg.id, blitProg.id, gradeProg.id, fxProg.id, cutoutProg.id, isolateProg.id)
                 .forEach { runCatching { GLES20.glDeleteProgram(it) } }
             egl.destroySurface(window)
             runCatching { egl.release() }

@@ -704,7 +704,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         // starting the players here while the clock is held makes them run ahead and freeze.
         clockRunning = false
         lastDisplayFrameMs = SystemClock.elapsedRealtime()
-        playbackHoldUntilMs = SystemClock.elapsedRealtime() + 1500L
+        playbackHoldUntilMs = SystemClock.elapsedRealtime() + 450L
         // Paused prepare: loads/seeks every lane at the playhead without starting transport.
         syncPlayerLayers(exact = true)
         _uiState.update { it.copy(isPlaying = true) }

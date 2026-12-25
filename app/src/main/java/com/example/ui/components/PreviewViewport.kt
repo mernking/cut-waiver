@@ -244,9 +244,11 @@ private fun TimelineVideoLane(
     val transform = if (clip != null) TransformMath.evaluateAt(clip, playheadMs).clampedCrop() else ClipTransform()
     val activeSlotPlayer = if (clip != null) lanePlayer?.invoke(track.id, activeSlot) else null
     var playerVideoAspect by remember(activeSlotPlayer, clip?.id) { mutableStateOf<Float?>(null) }
+    var playerVideoDims by remember(activeSlotPlayer) { mutableStateOf(0 to 0) }
     androidx.compose.runtime.DisposableEffect(activeSlotPlayer) {
         if (activeSlotPlayer == null) {
             playerVideoAspect = null
+            playerVideoDims = 0 to 0
             onDispose { }
         } else {
             fun readVideoAspect(vs: androidx.media3.common.VideoSize): Float? {
@@ -257,10 +259,17 @@ private fun TimelineVideoLane(
                     vs.width.toFloat() / vs.height.toFloat()
                 }
             }
-            playerVideoAspect = readVideoAspect(activeSlotPlayer.videoSize)
+            val curSize = activeSlotPlayer.videoSize
+            playerVideoAspect = readVideoAspect(curSize)
+            if (curSize.width > 0 && curSize.height > 0) {
+                playerVideoDims = curSize.width to curSize.height
+            }
             val listener = object : androidx.media3.common.Player.Listener {
                 override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
                     playerVideoAspect = readVideoAspect(videoSize)
+                    if (videoSize.width > 0 && videoSize.height > 0) {
+                        playerVideoDims = videoSize.width to videoSize.height
+                    }
                 }
             }
             activeSlotPlayer.addListener(listener)
@@ -365,17 +374,23 @@ private fun TimelineVideoLane(
                                 runCatching { player.setVideoSurface(surface) }
                             }
                         }
+                        if (isActiveSlot && playerVideoDims.first > 0 && playerVideoDims.second > 0) {
+                            view.setSourceVideoSize(playerVideoDims.first, playerVideoDims.second)
+                        } else if (isActiveSlot && player != null && player.videoSize.width > 0 && player.videoSize.height > 0) {
+                            view.setSourceVideoSize(player.videoSize.width, player.videoSize.height)
+                        }
                         if (isActiveSlot && clip != null) {
                             view.setLook(
                                 grade = lookLayer?.grade ?: RenderMath.gradeAt(clip, bypassGradeForClipId),
-                                fx = lookLayer?.fx ?: RenderMath.fxAt(clip, playheadMs),
-                                masks = lookLayer?.masks ?: RenderMath.masksAt(clip, playheadMs),
+                                fx = lookLayer?.fx ?: if (clip.effects.isEmpty()) emptyList() else RenderMath.fxAt(clip, playheadMs),
+                                masks = lookLayer?.masks ?: if (clip.masks.isEmpty()) emptyList() else RenderMath.masksAt(clip, playheadMs),
                                 localMs = TransformMath.clampClipLocalMs(clip, playheadMs),
                                 chromaHex = clip.chromaKeyColorHex,
                                 cropLeft = transform.cropLeft,
                                 cropTop = transform.cropTop,
                                 cropRight = transform.cropRight,
-                                cropBottom = transform.cropBottom
+                                cropBottom = transform.cropBottom,
+                                cropCornerRadius = transform.cropCornerRadius
                             )
                         }
                     },
@@ -403,26 +418,9 @@ private fun TimelineVideoLane(
                         translationX = transform.offsetX * size.width + lookTx * size.width
                         translationY = transform.offsetY * size.height + lookTy * size.height
                         rotationZ = transform.rotationDeg + lookRot
-                        if (visible && transform.cropCornerRadius > 0.001f) {
-                            val rFrac = transform.cropCornerRadius.coerceIn(0f, 0.5f)
-                            shape = GenericShape { layerSize, _ ->
-                                val dispW = layerSize.width * fitX
-                                val dispH = layerSize.height * fitY
-                                val baseR = minOf(dispW, dispH) * rFrac
-                                val rx = if (fitX > 0.001f) baseR / fitX else 0f
-                                val ry = if (fitY > 0.001f) baseR / fitY else 0f
-                                val rr = android.graphics.Path()
-                                rr.addRoundRect(
-                                    0f, 0f, layerSize.width, layerSize.height,
-                                    rx, ry,
-                                    android.graphics.Path.Direction.CW
-                                )
-                                addPath(Path().apply { asAndroidPath().set(rr) })
-                            }
-                            this.clip = true
-                        } else {
-                            this.clip = false
-                        }
+                        // Rounded corners are applied directly inside GradedVideoView's GLSL shader
+                        // so the TextureView never pays HWUI GenericShape offscreen clipping cost.
+                        this.clip = false
                     }
             )
             }
@@ -940,7 +938,16 @@ fun PreviewViewport(
                 ) {
                     val bitmapIsFresh = previewBitmapPlayheadMs == null || abs(previewBitmapPlayheadMs - playheadMs) <= 80L
                     val showPausedComposite = !isPlaying && bitmap != null && bitmapIsFresh
-                    val laneTracks = if (timelineTracks.isNotEmpty()) timelineTracks.filter { !it.isAudio && it.isVisible } else videoTrackOrder.mapNotNull { id -> TimelineTrack(id = id, label = id, isAudio = false) }
+                    val laneTracks = remember(timelineTracks, videoTrackOrder) {
+                        if (timelineTracks.isNotEmpty()) timelineTracks.filter { !it.isAudio && it.isVisible }
+                        else videoTrackOrder.map { id -> TimelineTrack(id = id, label = id, isAudio = false) }
+                    }
+                    val visualClipsByTrack = remember(timelineClips) {
+                        timelineClips.filter { it.type == MediaType.VIDEO || it.type == MediaType.IMAGE }.groupBy { it.trackId }
+                    }
+                    val overlayClipsByTrack = remember(timelineClips) {
+                        timelineClips.filter { it.type == MediaType.TEXT || it.type == MediaType.CAPTION || it.type == MediaType.SHAPE }.groupBy { it.trackId }
+                    }
                     // Snapshot for RenderMath. Callers pass a frozen RenderProject; this fallback
                     // covers call sites that only hand over clips/tracks (e.g. MasteringScreen).
                     val snapshot = renderProject ?: remember(projectWidth, projectHeight, timelineTracks, timelineClips) {
@@ -953,16 +960,24 @@ fun PreviewViewport(
                             assets = emptyMap()
                         )
                     }
-                    // Compute transition layer pairs once per frame across all tracks instead of per track.
-                    val transitionPairsByTrack = remember(snapshot, playheadMs, bypassGradeForClipId, isPlaying) {
-                        if (!isPlaying) emptyMap()
+                    val hasAnyTransitions = remember(timelineClips) {
+                        timelineClips.any {
+                            val ti = it.transitionIn
+                            val to = it.transitionOut
+                            (ti != null && ti.type != com.example.model.GLTransitionType.NONE && ti.durationMs > 0L) ||
+                                (to != null && to.type != com.example.model.GLTransitionType.NONE && to.durationMs > 0L)
+                        }
+                    }
+                    // Only evaluate RenderMath.layers() during playback when the project actually has transitions.
+                    val transitionPairsByTrack = remember(snapshot, playheadMs, bypassGradeForClipId, isPlaying, hasAnyTransitions) {
+                        if (!isPlaying || !hasAnyTransitions) emptyMap()
                         else extractTrackTransitions(RenderMath.layers(snapshot, playheadMs, bypassGradeForClipId))
                     }
                     val showLiveVideo = isPlaying || !showPausedComposite
                     // The compositor draws reversed tracks so the top UI track lands on top; match it here.
                     laneTracks.reversed().forEach { track ->
                         key(track.id) {
-                        val clip = timelineClips.firstOrNull { it.trackId == track.id && (it.type == MediaType.VIDEO || it.type == MediaType.IMAGE) && playheadMs >= it.startTimeMs && playheadMs < it.endTimeMs }
+                        val clip = visualClipsByTrack[track.id]?.firstOrNull { playheadMs >= it.startTimeMs && playheadMs < it.endTimeMs }
                         val trPair = transitionPairsByTrack[track.id]
                         val (activeLayer, counterpartLayer) = when {
                             clip == null || trPair == null -> null to null
@@ -1072,10 +1087,12 @@ fun PreviewViewport(
                             // Sized to the canvas so text scale matches the paused composite.
                             val overlayW = canvasSize.width.coerceAtLeast(2)
                             val overlayH = canvasSize.height.coerceAtLeast(2)
-                            timelineClips.filter { it.trackId == track.id && (it.type == MediaType.TEXT || it.type == MediaType.CAPTION || it.type == MediaType.SHAPE) && playheadMs >= it.startTimeMs && playheadMs < it.endTimeMs }
-                                .forEach { overlay ->
+                            overlayClipsByTrack[track.id]
+                                ?.filter { playheadMs >= it.startTimeMs && playheadMs < it.endTimeMs }
+                                ?.forEach { overlay ->
                                     val overlayTimeBucket = if (overlay.wordTimings.isNotEmpty() || overlay.type == MediaType.SHAPE) playheadMs / 100L else 0L
-                                    val overlayBmp = remember(overlay.id, overlay.hashCode(), overlayTimeBucket, overlayW, overlayH) {
+                                    // Key on reference-identical overlay instance instead of overlay.hashCode() to avoid hashing lists every frame.
+                                    val overlayBmp = remember(overlay.id, overlay, overlayTimeBucket, overlayW, overlayH) {
                                         val local = (playheadMs - overlay.startTimeMs).coerceIn(0L, overlay.durationMs)
                                         when {
                                             overlay.type == MediaType.SHAPE && overlay.shapeSpec != null ->
