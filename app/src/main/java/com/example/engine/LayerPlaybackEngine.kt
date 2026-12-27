@@ -42,8 +42,33 @@ import kotlin.math.tanh
  */
 @OptIn(UnstableApi::class)
 class LayerPlaybackEngine(context: Context) {
+    companion object {
+        const val MAX_ACTIVE_VIDEO_LANES = 8
+        const val MAX_ACTIVE_AUDIO_LANES = 16
+        const val LANE_LOOKAHEAD_MS = 2500L
+
+        internal fun selectLruEvictionKeys(
+            lastUsedTick: Map<String, Long>,
+            activeKeys: Set<String>,
+            maxAllowed: Int
+        ): List<String> {
+            if (lastUsedTick.size <= maxAllowed) return emptyList()
+            val overflow = lastUsedTick.size - maxAllowed
+            return lastUsedTick.entries
+                .asSequence()
+                .filter { it.key !in activeKeys }
+                .sortedBy { it.value }
+                .take(overflow)
+                .map { it.key }
+                .toList()
+        }
+    }
+
     private val appContext = context.applicationContext
     private val lanes = HashMap<String, LanePlayer>()
+    private val laneLastUsedTick = HashMap<String, Long>()
+    private val laneIsAudio = HashMap<String, Boolean>()
+    private var laneTick = 0L
     val activeByTrack = mutableStateMapOf<String, Int>()
 
     var currentProject: GradenProject? = null
@@ -97,10 +122,26 @@ class LayerPlaybackEngine(context: Context) {
     }
 
     private fun lane(track: TimelineTrack): LanePlayer {
+        laneTick++
+        laneLastUsedTick[track.id] = laneTick
+        laneIsAudio[track.id] = track.isAudio
         return lanes.getOrPut(track.id) {
             LanePlayer(appContext, audioOnly = track.isAudio) { active ->
                 activeByTrack[track.id] = active
             }.also { activeByTrack[track.id] = 0 }
+        }
+    }
+
+    private fun evictIdleLanes(activeVideoIds: Set<String>, activeAudioIds: Set<String>) {
+        val videoTicks = laneLastUsedTick.filterKeys { laneIsAudio[it] != true }
+        val audioTicks = laneLastUsedTick.filterKeys { laneIsAudio[it] == true }
+        val toEvict = selectLruEvictionKeys(videoTicks, activeVideoIds, MAX_ACTIVE_VIDEO_LANES) +
+            selectLruEvictionKeys(audioTicks, activeAudioIds, MAX_ACTIVE_AUDIO_LANES)
+        for (id in toEvict) {
+            lanes.remove(id)?.release()
+            laneLastUsedTick.remove(id)
+            laneIsAudio.remove(id)
+            activeByTrack.remove(id)
         }
     }
 
@@ -109,8 +150,9 @@ class LayerPlaybackEngine(context: Context) {
     fun player(trackId: String, slot: Int): ExoPlayer? = lanes[trackId]?.players?.getOrNull(slot)
 
     /**
-     * Reconciles persistent lanes with [project]. Existing players are kept across edits.
-     * Returns true if [bind] is needed because the set of tracks changed materially.
+     * Reconciles persistent lanes with [project]. Existing players are kept across edits,
+     * and players are now allocated lazily near the playhead inside [sync] so 40+ track
+     * timelines stay safely within device hardware decoder limits.
      */
     fun setProject(project: GradenProject) {
         if (currentProject === project) return
@@ -118,18 +160,26 @@ class LayerPlaybackEngine(context: Context) {
         val ids = project.tracks.map { it.id }.toSet()
         (lanes.keys - ids).toList().forEach { id ->
             lanes.remove(id)?.release()
+            laneLastUsedTick.remove(id)
+            laneIsAudio.remove(id)
             activeByTrack.remove(id)
         }
-        project.tracks.forEach { lane(it) }
     }
 
     fun releaseUnused(trackIds: Set<String>) {
-        (lanes.keys - trackIds).toList().forEach { lanes.remove(it)?.release() }
+        (lanes.keys - trackIds).toList().forEach { id ->
+            lanes.remove(id)?.release()
+            laneLastUsedTick.remove(id)
+            laneIsAudio.remove(id)
+            activeByTrack.remove(id)
+        }
     }
 
     fun releaseAll() {
         lanes.values.forEach { it.release() }
         lanes.clear()
+        laneLastUsedTick.clear()
+        laneIsAudio.clear()
         activeByTrack.clear()
         currentProject = null
         indexedProjectRef = null
@@ -221,14 +271,37 @@ class LayerPlaybackEngine(context: Context) {
         val linkedAudioGroups = cachedLinkedAudioGroups
         val linkedVideoByGroup = cachedLinkedVideoByGroup
         val masterTrackId = if (playing) pickMasterTrackId(project, playheadMs) else null
+        val activeVideoIds = HashSet<String>()
+        val activeAudioIds = HashSet<String>()
 
         for (track in project.tracks) {
-            val lp = lane(track)
             val clips = cachedClipsByTrack[track.id].orEmpty()
             val index = laneIndex(clips, playheadMs)
             val current = clips.getOrNull(index)?.takeIf { playheadMs >= it.startTimeMs }
             val next = clips.getOrNull(if (current != null) index + 1 else index)
-                ?.takeIf { it.startTimeMs > playheadMs && it.startTimeMs - playheadMs <= if (playing) 1500L else 0L }
+                ?.takeIf { it.startTimeMs > playheadMs && it.startTimeMs - playheadMs <= if (playing) LANE_LOOKAHEAD_MS else 0L }
+
+            val trackNeeded = current != null || next != null
+            if (!trackNeeded) {
+                lanes[track.id]?.pause()
+                continue
+            }
+            if (!track.isAudio && !track.isVisible && track.id != masterTrackId) {
+                lanes[track.id]?.pause()
+                continue
+            }
+            if (track.isAudio) activeAudioIds += track.id else activeVideoIds += track.id
+
+            // Respect hardware decoder ceiling: skip spawning extra inactive video decoders past cap
+            val existing = lanes[track.id]
+            if (existing == null && !track.isAudio && activeVideoIds.size > MAX_ACTIVE_VIDEO_LANES) {
+                continue
+            }
+            if (existing == null && track.isAudio && activeAudioIds.size > MAX_ACTIVE_AUDIO_LANES) {
+                continue
+            }
+
+            val lp = lane(track)
             lp.setTrackVolume(track.volume)
             lp.sync(
                 current = current?.let { item(it, project, linkedAudioGroups, preferredPlayShortSide) },
@@ -245,6 +318,7 @@ class LayerPlaybackEngine(context: Context) {
                 ?.let { soundFor(it, track, project, trackById, linkedVideoByGroup, playheadMs, anyTrackSolo, soloClipId, linkedAudioGroups) }
             lp.setSound(currentSound, current?.pitchSemitones ?: 0f, nextSound, next?.pitchSemitones ?: 0f)
         }
+        evictIdleLanes(activeVideoIds, activeAudioIds)
     }
 
     private fun preparedLanes(project: GradenProject, playheadMs: Long): List<Pair<LanePlayer, LanePlayer.Item>> {

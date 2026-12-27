@@ -28,10 +28,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
@@ -141,6 +143,7 @@ import kotlin.math.roundToInt
 data class TimelineDropMetrics(
     val lanesBoundsInRoot: Rect = Rect.Zero,
     val horizontalScrollPx: Int = 0,
+    val verticalScrollPx: Int = 0,
     val laneViewportWidthPx: Int = 600,
     val laneHeightPx: Float = 120f,
     val zoomPxPerSec: Float = 86f
@@ -150,7 +153,7 @@ data class TimelineDropMetrics(
         val expanded = lanesBoundsInRoot.inflate(36f)
         if (!expanded.contains(rootOffset)) return null
         val localY = rootOffset.y - lanesBoundsInRoot.top
-        val slotIndex = if (localY < 0f) -1 else (localY / laneHeightPx.coerceAtLeast(20f)).toInt()
+        val slotIndex = if (localY < 0f) -1 else ((localY + verticalScrollPx) / laneHeightPx.coerceAtLeast(20f)).toInt()
             .coerceIn(0, trackCount)
         val halfViewport = laneViewportWidthPx / 2f
         val contentX = (rootOffset.x - lanesBoundsInRoot.left) + horizontalScrollPx - halfViewport
@@ -234,9 +237,10 @@ fun MultiTrackTimeline(
     val colors = LocalGradenColors.current
     val density = LocalDensity.current
     val horizontalScroll = rememberScrollState()
-    val verticalScroll = rememberScrollState()
+    val verticalListState = rememberLazyListState()
 
     val headerWidth = 54.dp
+    val headerWidthPx = with(density) { headerWidth.toPx() }
     var customLaneHeightDp by remember { mutableFloatStateOf(if (compactMode) 40f else 52f) }
     val laneHeight = customLaneHeightDp.dp
     val laneHeightPx = with(density) { laneHeight.toPx() }
@@ -261,11 +265,22 @@ fun MultiTrackTimeline(
     // Only notify drop-metrics listeners on layout/zoom changes or while dragging from Media Bin —
     // never on every playback auto-scroll pixel (which caused double full-screen recomposition).
     val isExternalDragging = externalDragAsset != null
-    LaunchedEffect(lanesBoundsInRoot, laneViewportWidthPx, laneHeightPx, zoomPxPerSec, isExternalDragging) {
+    LaunchedEffect(
+        lanesBoundsInRoot,
+        laneViewportWidthPx,
+        laneHeightPx,
+        zoomPxPerSec,
+        isExternalDragging,
+        verticalListState.firstVisibleItemIndex,
+        verticalListState.firstVisibleItemScrollOffset
+    ) {
+        val verticalScrollPx = ((verticalListState.firstVisibleItemIndex * laneHeightPx) +
+            verticalListState.firstVisibleItemScrollOffset).roundToInt().coerceAtLeast(0)
         liveOnDropMetricsChanged?.invoke(
             TimelineDropMetrics(
                 lanesBoundsInRoot = lanesBoundsInRoot,
                 horizontalScrollPx = horizontalScroll.value,
+                verticalScrollPx = verticalScrollPx,
                 laneViewportWidthPx = laneViewportWidthPx,
                 laneHeightPx = laneHeightPx,
                 zoomPxPerSec = zoomPxPerSec
@@ -492,164 +507,120 @@ fun MultiTrackTimeline(
                     }
                 }
 
-                // Tracks Scroll Area (fills entire remaining height so left/right scrolling works anywhere)
+                // Tracks Virtualized Scroll Area (LazyColumn keeps only visible track rows composed for 40+ track projects)
                 BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
+                        .onGloballyPositioned { coords ->
+                            val rect = coords.boundsInRoot()
+                            lanesBoundsInRoot = Rect(
+                                left = rect.left + headerWidthPx,
+                                top = rect.top,
+                                right = rect.right,
+                                bottom = rect.bottom
+                            )
+                        }
                 ) {
-                    val viewportMinHeight = maxHeight
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(verticalScroll)
+                    val snapXDp = snapGuideMs?.let { with(density) { ((it / 1000f) * zoomPxPerSec).toDp() } }
+                    LazyColumn(
+                        state = verticalListState,
+                        modifier = Modifier.fillMaxSize()
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = viewportMinHeight)
-                        ) {
-                            // Sticky Left Track Headers + "+ Track" Chooser
-                            Column(
-                                modifier = Modifier
-                                    .width(headerWidth)
-                                    .background(colors.canvas)
-                            ) {
-                            tracks.forEachIndexed { trackIdx, track ->
-                                val canMoveUp = trackIdx > 0 && tracks[trackIdx - 1].isAudio == track.isAudio
-                                val canMoveDown = trackIdx < tracks.lastIndex && tracks[trackIdx + 1].isAudio == track.isAudio
-                                TrackHeaderCell(
-                                    track = track,
-                                    height = laneHeight,
-                                    canMoveUp = canMoveUp,
-                                    canMoveDown = canMoveDown,
-                                    onToggleLock = { onToggleTrackLock(track.id) },
-                                    onToggleVisible = { onToggleTrackVisible(track.id) },
-                                    onToggleMute = { onToggleTrackMute(track.id) },
-                                    onRenameTrack = { newName -> onRenameTrack(track.id, newName) },
-                                    onMoveLayerUp = { onMoveTrackLayerUp(track.id) },
-                                    onMoveLayerDown = { onMoveTrackLayerDown(track.id) },
-                                    onAddTrackOfCategory = { onAddTrackOfCategory(track.category) },
-                                    availableLinkTargets = tracks.filter { !it.isAudio && it.id != track.id },
-                                    onLinkTrackToMatte = { targetId -> onLinkTrackToMatte(track.id, targetId) }
+                        itemsIndexed(
+                            items = tracks,
+                            key = { _, track -> track.id }
+                        ) { trackIdx, track ->
+                            val allTrackClips = clipsByTrack[track.id].orEmpty()
+                            val trackClips = remember(allTrackClips, visibleStartMs, visibleEndMs, pinnedIds) {
+                                TimelineEngine.filterVisibleTrackClips(
+                                    trackClips = allTrackClips,
+                                    windowStartMs = visibleStartMs,
+                                    windowEndMs = visibleEndMs,
+                                    pinnedClipIds = pinnedIds
                                 )
                             }
-                            if (!compactMode) {
+                            val trackHasDraggingClip = allTrackClips.any { it.id == draggingClipId }
+                            val isHoverTarget = activeHoverSlot == trackIdx
+                            val willSpawnNewTrack = isHoverTarget &&
+                                activeHoverCategory != null &&
+                                track.category != activeHoverCategory
+                            val canMoveUp = trackIdx > 0 && tracks[trackIdx - 1].isAudio == track.isAudio
+                            val canMoveDown = trackIdx < tracks.lastIndex && tracks[trackIdx + 1].isAudio == track.isAudio
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .zIndex(if (trackHasDraggingClip) 40f else 0f)
+                            ) {
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                                        .width(headerWidth)
+                                        .background(colors.canvas)
                                 ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(colors.card)
-                                            .border(0.6.dp, colors.border, RoundedCornerShape(6.dp))
-                                            .clickable { showHeaderTrackMenu = true }
-                                            .padding(vertical = 5.dp)
-                                            .testTag("timeline_header_add_track"),
-                                        horizontalArrangement = Arrangement.Center,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Add,
-                                            contentDescription = "Add Track",
-                                            tint = colors.accent,
-                                            modifier = Modifier.size(13.dp)
-                                        )
-                                        Text(
-                                            text = "Track",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.accent
-                                        )
-                                    }
-                                    DropdownMenu(
-                                        expanded = showHeaderTrackMenu,
-                                        onDismissRequest = { showHeaderTrackMenu = false },
-                                        containerColor = colors.panel
-                                    ) {
-                                        TrackCategory.entries.forEach { cat ->
-                                            DropdownMenuItem(
-                                                text = { Text("${cat.prefix} · ${cat.displayName}", color = colors.textPrimary) },
-                                                onClick = {
-                                                    showHeaderTrackMenu = false
-                                                    onAddTrackOfCategory(cat)
-                                                }
-                                            )
-                                        }
-                                    }
+                                    TrackHeaderCell(
+                                        track = track,
+                                        height = laneHeight,
+                                        canMoveUp = canMoveUp,
+                                        canMoveDown = canMoveDown,
+                                        onToggleLock = { onToggleTrackLock(track.id) },
+                                        onToggleVisible = { onToggleTrackVisible(track.id) },
+                                        onToggleMute = { onToggleTrackMute(track.id) },
+                                        onRenameTrack = { newName -> onRenameTrack(track.id, newName) },
+                                        onMoveLayerUp = { onMoveTrackLayerUp(track.id) },
+                                        onMoveLayerDown = { onMoveTrackLayerDown(track.id) },
+                                        onAddTrackOfCategory = { onAddTrackOfCategory(track.category) },
+                                        availableLinkTargets = tracks.filter { !it.isAudio && it.id != track.id },
+                                        onLinkTrackToMatte = { targetId -> onLinkTrackToMatte(track.id, targetId) }
+                                    )
                                 }
-                            }
-                        }
 
-                        // Horizontally Scrolling Track Lanes (No .clip() on rows so dragged clip floats cleanly over tracks!)
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = viewportMinHeight)
-                                .onGloballyPositioned { coords ->
-                                    lanesBoundsInRoot = coords.boundsInRoot()
-                                }
-                                .horizontalScroll(horizontalScroll)
-                        ) {
-                            Row(modifier = Modifier.heightIn(min = viewportMinHeight)) {
-                                Spacer(modifier = Modifier.width(halfViewportDp))
-                                Box(modifier = Modifier.width(contentWidthDp).heightIn(min = viewportMinHeight)) {
-                                    Column {
-                                        tracks.forEachIndexed { trackIdx, track ->
-                                            val allTrackClips = clipsByTrack[track.id].orEmpty()
-                                            val trackClips = remember(allTrackClips, visibleStartMs, visibleEndMs, pinnedIds) {
-                                                TimelineEngine.filterVisibleTrackClips(
-                                                    trackClips = allTrackClips,
-                                                    windowStartMs = visibleStartMs,
-                                                    windowEndMs = visibleEndMs,
-                                                    pinnedClipIds = pinnedIds
+                                // Horizontally Scrolling Track Lane (shares horizontalScroll state across all visible rows)
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(laneHeight)
+                                        .horizontalScroll(horizontalScroll)
+                                ) {
+                                    Row(modifier = Modifier.height(laneHeight)) {
+                                        Spacer(modifier = Modifier.width(halfViewportDp))
+                                        Box(
+                                            modifier = Modifier
+                                                .width(contentWidthDp)
+                                                .height(laneHeight)
+                                                .padding(vertical = 2.dp)
+                                                .background(
+                                                    color = if (isHoverTarget) colors.accentContainer.copy(alpha = 0.25f) else colors.panel,
+                                                    shape = RoundedCornerShape(8.dp)
+                                                )
+                                                .border(
+                                                    width = if (isHoverTarget) 1.4.dp else 0.5.dp,
+                                                    color = if (isHoverTarget) colors.accent else colors.borderSubtle,
+                                                    shape = RoundedCornerShape(8.dp)
+                                                )
+                                                .pointerInput(track.id) {
+                                                    detectTapGestures { onSelectClip(null, false) }
+                                                }
+                                        ) {
+                                            if (willSpawnNewTrack && activeHoverCategory != null) {
+                                                Text(
+                                                    text = "+ New ${activeHoverCategory.prefix} track",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.accent,
+                                                    modifier = Modifier
+                                                        .align(Alignment.CenterStart)
+                                                        .padding(start = 10.dp)
                                                 )
                                             }
-                                            val trackHasDraggingClip = allTrackClips.any { it.id == draggingClipId }
-                                            val isHoverTarget = activeHoverSlot == trackIdx
-                                            val willSpawnNewTrack = isHoverTarget &&
-                                                activeHoverCategory != null &&
-                                                track.category != activeHoverCategory
-                                            Box(
-                                                modifier = Modifier
-                                                    .zIndex(if (trackHasDraggingClip) 40f else 0f)
-                                                    .fillMaxWidth()
-                                                    .height(laneHeight)
-                                                    .padding(vertical = 2.dp)
-                                                    .background(
-                                                        color = if (isHoverTarget) colors.accentContainer.copy(alpha = 0.25f) else colors.panel,
-                                                        shape = RoundedCornerShape(8.dp)
-                                                    )
-                                                    .border(
-                                                        width = if (isHoverTarget) 1.4.dp else 0.5.dp,
-                                                        color = if (isHoverTarget) colors.accent else colors.borderSubtle,
-                                                        shape = RoundedCornerShape(8.dp)
-                                                    )
-                                                    .pointerInput(track.id) {
-                                                        detectTapGestures { onSelectClip(null, false) }
-                                                    }
-                                            ) {
-                                                if (willSpawnNewTrack && activeHoverCategory != null) {
-                                                    Text(
-                                                        text = "+ New ${activeHoverCategory.prefix} track",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = colors.accent,
-                                                        modifier = Modifier
-                                                            .align(Alignment.CenterStart)
-                                                            .padding(start = 10.dp)
-                                                    )
-                                                }
-                                                val nextClipStartById = remember(allTrackClips) {
-                                                    buildMap {
-                                                        for (idx in 0 until allTrackClips.size - 1) {
-                                                            put(allTrackClips[idx].id, allTrackClips[idx + 1].startTimeMs)
-                                                        }
+                                            val nextClipStartById = remember(allTrackClips) {
+                                                buildMap {
+                                                    for (idx in 0 until allTrackClips.size - 1) {
+                                                        put(allTrackClips[idx].id, allTrackClips[idx + 1].startTimeMs)
                                                     }
                                                 }
-                                                trackClips.forEach { clip ->
-                                                    androidx.compose.runtime.key(clip.id) {
+                                            }
+                                            trackClips.forEach { clip ->
+                                                androidx.compose.runtime.key(clip.id) {
                                                     val menuOpen = clip.id == contextMenuClipId
                                                     TimelineClipBlock(
                                                         clip = clip,
@@ -733,30 +704,83 @@ fun MultiTrackTimeline(
                                                         onTrimDelta = { dStart, dEnd -> onTrimClip(clip.id, dStart, dEnd) },
                                                         onTrimEnd = onClearDragSnapPreview
                                                     )
-                                                    }
                                                 }
+                                            }
+                                            if (snapXDp != null) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .zIndex(45f)
+                                                        .offset(x = snapXDp)
+                                                        .width(1.6.dp)
+                                                        .fillMaxHeight()
+                                                        .background(Color(0xFF22D3EE))
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.width(halfViewportDp))
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!compactMode) {
+                            item(key = "add_track_footer") {
+                                Row(modifier = Modifier.fillMaxWidth()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(headerWidth)
+                                            .background(colors.canvas)
+                                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(colors.card)
+                                                .border(0.6.dp, colors.border, RoundedCornerShape(6.dp))
+                                                .clickable { showHeaderTrackMenu = true }
+                                                .padding(vertical = 5.dp)
+                                                .testTag("timeline_header_add_track"),
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Add,
+                                                contentDescription = "Add Track",
+                                                tint = colors.accent,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                text = "Track",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.accent
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = showHeaderTrackMenu,
+                                            onDismissRequest = { showHeaderTrackMenu = false },
+                                            containerColor = colors.panel
+                                        ) {
+                                            TrackCategory.entries.forEach { cat ->
+                                                DropdownMenuItem(
+                                                    text = { Text("${cat.prefix} · ${cat.displayName}", color = colors.textPrimary) },
+                                                    onClick = {
+                                                        showHeaderTrackMenu = false
+                                                        onAddTrackOfCategory(cat)
+                                                    }
+                                                )
                                             }
                                         }
                                     }
-
-                                    // Magnetic Snap Vertical Guide Line when snapping during drag
-                                    if (snapGuideMs != null) {
-                                        val snapXDp = with(density) { ((snapGuideMs / 1000f) * zoomPxPerSec).toDp() }
-                                        Box(
-                                            modifier = Modifier
-                                                .zIndex(45f)
-                                                .offset(x = snapXDp)
-                                                .width(1.6.dp)
-                                                .height(laneHeight * tracks.size.coerceAtLeast(1))
-                                                .background(Color(0xFF22D3EE))
-                                        )
-                                    }
+                                    Spacer(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(34.dp)
+                                    )
                                 }
-                                Spacer(modifier = Modifier.width(halfViewportDp))
                             }
                         }
                     }
-                }
                 }
             }
 

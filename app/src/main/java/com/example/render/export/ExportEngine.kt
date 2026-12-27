@@ -349,6 +349,57 @@ class ExportEngine(private val context: Context) {
     }
 
     companion object {
+        internal const val AVI_SAFE_MAX_BYTES = 1_900_000_000L
+
+        internal fun isAviSizeSafe(bytes: Long): Boolean = bytes in 0L..AVI_SAFE_MAX_BYTES
+
+        internal fun estimateAviBytes(frameCount: Long, width: Int, height: Int, bitrateMbps: Int, hasAudio: Boolean, fps: Int): Long {
+            val safeFrames = frameCount.coerceAtLeast(1L)
+            val safeFps = fps.coerceAtLeast(1)
+            val durationSec = safeFrames.toDouble() / safeFps
+            val pixels = width.toLong().coerceAtLeast(1L) * height.toLong().coerceAtLeast(1L)
+            val jpegQuality = ((bitrateMbps * 2) + 74).coerceIn(76, 95)
+            val bpp = 0.06 + ((jpegQuality - 76) / 19.0) * 0.12
+            val videoBytes = (pixels * bpp * safeFrames).toLong()
+            val audioBytes = if (hasAudio) (durationSec * 44100.0 * 4.0).toLong() else 0L
+            return (videoBytes + audioBytes + 1024L).coerceAtLeast(0L)
+        }
+
+        internal fun resamplePcm16Chunk(
+            input: ByteArray,
+            inputSize: Int,
+            srcRate: Int,
+            dstRate: Int,
+            channels: Int
+        ): ByteArray {
+            val safeChannels = channels.coerceIn(1, 8)
+            val blockAlign = safeChannels * 2
+            val safeLen = (inputSize.coerceIn(0, input.size) / blockAlign) * blockAlign
+            val srcFrames = safeLen / blockAlign
+            if (srcFrames <= 0) return ByteArray(0)
+            if (srcRate == dstRate || srcFrames == 1) {
+                return if (safeLen == input.size) input else input.copyOf(safeLen)
+            }
+            val dstFrames = ((srcFrames.toLong() * dstRate) / srcRate).toInt().coerceAtLeast(1)
+            val inBuf = ByteBuffer.wrap(input, 0, safeLen).order(ByteOrder.LITTLE_ENDIAN)
+            val out = ByteArray(dstFrames * blockAlign)
+            val outBuf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+            val ratio = srcRate.toDouble() / dstRate.toDouble()
+            for (i in 0 until dstFrames) {
+                val pos = (i * ratio).coerceIn(0.0, (srcFrames - 1).toDouble())
+                val idx0 = pos.toInt()
+                val idx1 = minOf(idx0 + 1, srcFrames - 1)
+                val frac = pos - idx0
+                for (ch in 0 until safeChannels) {
+                    val s0 = inBuf.getShort((idx0 * safeChannels + ch) * 2).toDouble()
+                    val s1 = inBuf.getShort((idx1 * safeChannels + ch) * 2).toDouble()
+                    val interp = (s0 + (s1 - s0) * frac).toInt().coerceIn(-32768, 32767)
+                    outBuf.putShort((i * safeChannels + ch) * 2, interp.toShort())
+                }
+            }
+            return out
+        }
+
         internal fun buildWavHeader(
             pcmDataBytes: Long,
             sampleRate: Int,
@@ -901,24 +952,29 @@ class ExportEngine(private val context: Context) {
         }
     }.getOrDefault(false)
 
-    private data class PreEncodedAudioTrack(
+    private data class StreamingEncodedAudioTrack(
         val format: MediaFormat,
-        val samples: List<Encoded>
+        val packetFile: File
     )
 
-    private fun transcodeM4aForWebm(m4aFile: File): PreEncodedAudioTrack? {
+    private fun transcodeM4aForWebm(m4aFile: File): StreamingEncodedAudioTrack? {
         val targetMime = when {
             hasEncoderForMime(MediaFormat.MIMETYPE_AUDIO_OPUS) -> MediaFormat.MIMETYPE_AUDIO_OPUS
             hasEncoderForMime(MediaFormat.MIMETYPE_AUDIO_VORBIS) -> MediaFormat.MIMETYPE_AUDIO_VORBIS
             else -> return null
         }
-        val pcmTemp = File(context.cacheDir, "export_webm_pcm_${System.currentTimeMillis()}.pcm")
+        val stamp = System.currentTimeMillis()
+        val pcmTemp = File(context.cacheDir, "export_webm_pcm_$stamp.pcm")
+        val packetTemp = File(context.cacheDir, "export_webm_pkts_$stamp.bin")
         var encoder: MediaCodec? = null
+        var succeeded = false
         return try {
             val pcmInfo = decodeAudioFileToPcmFile(m4aFile, pcmTemp) ?: return null
             val (sampleRate, channels) = pcmInfo
+            val safeChannels = channels.coerceIn(1, 2)
+            val blockAlign = safeChannels * 2
             val targetRate = if (targetMime == MediaFormat.MIMETYPE_AUDIO_OPUS) 48_000 else sampleRate
-            val encFormat = MediaFormat.createAudioFormat(targetMime, targetRate, channels).apply {
+            val encFormat = MediaFormat.createAudioFormat(targetMime, targetRate, safeChannels).apply {
                 setInteger(MediaFormat.KEY_BIT_RATE, if (targetMime == MediaFormat.MIMETYPE_AUDIO_OPUS) 128_000 else 160_000)
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 64 * 1024)
             }
@@ -927,96 +983,110 @@ class ExportEngine(private val context: Context) {
             enc.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             enc.start()
 
-            val pcmBytes = pcmTemp.readBytes()
-            val samplesOut = ArrayList<Encoded>()
             var negotiatedFormat: MediaFormat? = null
+            var packetCount = 0L
             val info = MediaCodec.BufferInfo()
-            val srcBytesPerSec = sampleRate * channels * 2
-            // Simple linear resample if Opus demands 48kHz and decoded AAC wasn't 48kHz
-            val feedPcm = if (targetRate != sampleRate && srcBytesPerSec > 0) {
-                resamplePcm16(pcmBytes, sampleRate, targetRate, channels)
-            } else {
-                pcmBytes
-            }
-            val dstBytesPerSec = targetRate * channels * 2
-            var feedOffset = 0
-            var totalSamplesFed = 0L
+            val maxChunk = 3840 * safeChannels
+            val readBuf = ByteArray(((16 * 1024) / blockAlign).coerceAtLeast(1) * blockAlign)
+            var pendingChunk = ByteArray(0)
+            var pendingOffset = 0
+            var fileEof = false
             var inputEos = false
             var outputEos = false
-            val maxChunk = 3840 * channels
+            var totalSamplesFed = 0L
 
-            while (!outputEos && !cancelled) {
-                if (!inputEos) {
-                    val inIdx = enc.dequeueInputBuffer(10_000L)
-                    if (inIdx >= 0) {
-                        val buf = enc.getInputBuffer(inIdx)!!
-                        buf.clear()
-                        if (feedOffset >= feedPcm.size) {
-                            enc.queueInputBuffer(inIdx, 0, 0, (totalSamplesFed * 1_000_000L) / targetRate, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            inputEos = true
-                        } else {
-                            val count = minOf(maxChunk, minOf(buf.remaining(), feedPcm.size - feedOffset))
-                            buf.put(feedPcm, feedOffset, count)
-                            val ptsUs = (totalSamplesFed * 1_000_000L) / targetRate
-                            val framesFed = count / (channels * 2)
-                            totalSamplesFed += framesFed
-                            feedOffset += count
-                            enc.queueInputBuffer(inIdx, 0, count, ptsUs, 0)
+            java.io.DataOutputStream(java.io.BufferedOutputStream(FileOutputStream(packetTemp), 32 * 1024)).use { pktOut ->
+                FileInputStream(pcmTemp).buffered(32 * 1024).use { pcmIn ->
+                    while (!outputEos && !cancelled) {
+                        if (!inputEos) {
+                            if (pendingOffset >= pendingChunk.size && !fileEof) {
+                                val r = pcmIn.read(readBuf)
+                                if (r <= 0) {
+                                    fileEof = true
+                                } else {
+                                    val aligned = (r / blockAlign) * blockAlign
+                                    if (aligned > 0) {
+                                        pendingChunk = if (targetRate != sampleRate) {
+                                            resamplePcm16Chunk(readBuf, aligned, sampleRate, targetRate, safeChannels)
+                                        } else {
+                                            readBuf.copyOf(aligned)
+                                        }
+                                        pendingOffset = 0
+                                    }
+                                }
+                            }
+                            val inIdx = enc.dequeueInputBuffer(10_000L)
+                            if (inIdx >= 0) {
+                                val buf = enc.getInputBuffer(inIdx)!!
+                                buf.clear()
+                                if (fileEof && pendingOffset >= pendingChunk.size) {
+                                    enc.queueInputBuffer(
+                                        inIdx, 0, 0,
+                                        (totalSamplesFed * 1_000_000L) / targetRate,
+                                        MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                                    )
+                                    inputEos = true
+                                } else if (pendingOffset < pendingChunk.size) {
+                                    val rawCount = minOf(maxChunk, minOf(buf.remaining(), pendingChunk.size - pendingOffset))
+                                    val count = (rawCount / blockAlign) * blockAlign
+                                    if (count > 0) {
+                                        buf.put(pendingChunk, pendingOffset, count)
+                                        val ptsUs = (totalSamplesFed * 1_000_000L) / targetRate
+                                        totalSamplesFed += count / blockAlign
+                                        pendingOffset += count
+                                        enc.queueInputBuffer(inIdx, 0, count, ptsUs, 0)
+                                    } else {
+                                        enc.queueInputBuffer(inIdx, 0, 0, (totalSamplesFed * 1_000_000L) / targetRate, 0)
+                                        pendingOffset = pendingChunk.size
+                                    }
+                                } else {
+                                    enc.queueInputBuffer(inIdx, 0, 0, (totalSamplesFed * 1_000_000L) / targetRate, 0)
+                                }
+                            }
+                        }
+
+                        var outIdx = enc.dequeueOutputBuffer(info, if (inputEos) 10_000L else 0L)
+                        while (outIdx >= 0 || outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                            if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                                negotiatedFormat = enc.outputFormat
+                            } else {
+                                val outBuf = enc.getOutputBuffer(outIdx)
+                                val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                                if (outBuf != null && info.size > 0 && !isConfig) {
+                                    val pkt = ByteArray(info.size)
+                                    outBuf.position(info.offset)
+                                    outBuf.limit(info.offset + info.size)
+                                    outBuf.get(pkt)
+                                    pktOut.writeLong(info.presentationTimeUs.coerceAtLeast(0L))
+                                    pktOut.writeInt(info.flags)
+                                    pktOut.writeInt(pkt.size)
+                                    pktOut.write(pkt)
+                                    packetCount++
+                                }
+                                enc.releaseOutputBuffer(outIdx, false)
+                                if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                                    outputEos = true
+                                    break
+                                }
+                            }
+                            outIdx = enc.dequeueOutputBuffer(info, 0L)
                         }
                     }
                 }
-                val outIdx = enc.dequeueOutputBuffer(info, 10_000L)
-                when {
-                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> negotiatedFormat = enc.outputFormat
-                    outIdx >= 0 -> {
-                        val outBuf = enc.getOutputBuffer(outIdx)
-                        val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
-                        if (outBuf != null && info.size > 0 && !isConfig) {
-                            val pkt = ByteArray(info.size)
-                            outBuf.position(info.offset)
-                            outBuf.limit(info.offset + info.size)
-                            outBuf.get(pkt)
-                            samplesOut += Encoded(pkt, info.presentationTimeUs.coerceAtLeast(0L), info.flags)
-                        }
-                        enc.releaseOutputBuffer(outIdx, false)
-                        if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputEos = true
-                    }
-                }
+                pktOut.flush()
             }
             val finalFmt = negotiatedFormat ?: return null
-            if (samplesOut.isEmpty()) return null
-            PreEncodedAudioTrack(finalFmt, samplesOut)
+            if (packetCount <= 0L || !packetTemp.exists()) return null
+            succeeded = true
+            StreamingEncodedAudioTrack(finalFmt, packetTemp)
         } catch (_: Throwable) {
             null
         } finally {
             runCatching { encoder?.stop() }
             runCatching { encoder?.release() }
             runCatching { pcmTemp.delete() }
+            if (!succeeded) runCatching { packetTemp.delete() }
         }
-    }
-
-    private fun resamplePcm16(input: ByteArray, srcRate: Int, dstRate: Int, channels: Int): ByteArray {
-        val blockAlign = (channels * 2).coerceAtLeast(2)
-        val srcFrames = input.size / blockAlign
-        if (srcFrames <= 1) return input
-        val dstFrames = ((srcFrames.toLong() * dstRate) / srcRate).toInt().coerceAtLeast(1)
-        val inBuf = ByteBuffer.wrap(input).order(ByteOrder.LITTLE_ENDIAN)
-        val out = ByteArray(dstFrames * blockAlign)
-        val outBuf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
-        val ratio = srcRate.toDouble() / dstRate.toDouble()
-        for (i in 0 until dstFrames) {
-            val pos = (i * ratio).coerceIn(0.0, (srcFrames - 1).toDouble())
-            val idx0 = pos.toInt()
-            val idx1 = minOf(idx0 + 1, srcFrames - 1)
-            val frac = pos - idx0
-            for (ch in 0 until channels) {
-                val s0 = inBuf.getShort((idx0 * channels + ch) * 2).toDouble()
-                val s1 = inBuf.getShort((idx1 * channels + ch) * 2).toDouble()
-                val interp = (s0 + (s1 - s0) * frac).toInt().coerceIn(-32768, 32767)
-                outBuf.putShort((i * channels + ch) * 2, interp.toShort())
-            }
-        }
-        return out
     }
 
     private fun decodeAudioFileToPcmFile(inputFile: File, pcmOutFile: File): Pair<Int, Int>? {
@@ -1124,7 +1194,10 @@ class ExportEngine(private val context: Context) {
         }
         val snapshot = RenderProject.freeze(project, project.width, project.height, fps)
         val audioM4a = File(context.cacheDir, "export_webm_aud_${System.currentTimeMillis()}.m4a")
-        var webmAudio: PreEncodedAudioTrack? = null
+        var webmAudio: StreamingEncodedAudioTrack? = null
+        var webmAudioIn: java.io.DataInputStream? = null
+        var nextAudioSample: Encoded? = null
+        var audioEof = false
         var encoder: VideoEncoder? = null
         var egl: com.example.render.gl.EglCore? = null
         var compositor: Compositor? = null
@@ -1132,17 +1205,40 @@ class ExportEngine(private val context: Context) {
         var muxer: MediaMuxer? = null
         var videoTrack = -1
         var audioTrack = -1
-        var audioIdx = 0
         var lastAudioPtsUs = -1L
 
+        fun readNextWebmAudioSample(): Encoded? {
+            if (audioEof) return null
+            val input = webmAudioIn ?: return null
+            return try {
+                val pts = input.readLong()
+                val flags = input.readInt()
+                val size = input.readInt()
+                if (size < 0 || size > 4 * 1024 * 1024) {
+                    audioEof = true
+                    null
+                } else {
+                    val data = ByteArray(size)
+                    input.readFully(data)
+                    Encoded(data, pts, flags)
+                }
+            } catch (_: java.io.EOFException) {
+                audioEof = true
+                null
+            } catch (_: Throwable) {
+                audioEof = true
+                null
+            }
+        }
+
         fun drainWebmAudio(m: MediaMuxer, upToUs: Long) {
-            val track = webmAudio ?: return
-            if (audioTrack < 0) return
-            while (audioIdx < track.samples.size) {
-                val sample = track.samples[audioIdx]
+            if (webmAudio == null || audioTrack < 0) return
+            while (true) {
+                val sample = nextAudioSample ?: readNextWebmAudioSample().also { nextAudioSample = it } ?: break
                 val clampedPts = maxOf(sample.ptsUs, lastAudioPtsUs + 1L)
                 if (clampedPts > upToUs && upToUs != Long.MAX_VALUE) break
                 lastAudioPtsUs = clampedPts
+                nextAudioSample = null
                 m.writeSampleData(
                     audioTrack,
                     ByteBuffer.wrap(sample.data),
@@ -1150,7 +1246,6 @@ class ExportEngine(private val context: Context) {
                         set(0, sample.data.size, clampedPts, sample.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME)
                     }
                 )
-                audioIdx++
             }
         }
 
@@ -1165,6 +1260,9 @@ class ExportEngine(private val context: Context) {
                 if (ok && audioM4a.exists()) {
                     onStatus(ExportStatus.Rendering(8, "Encoding WebM audio…"))
                     webmAudio = transcodeM4aForWebm(audioM4a)
+                    webmAudio?.let {
+                        webmAudioIn = java.io.DataInputStream(java.io.BufferedInputStream(FileInputStream(it.packetFile), 32 * 1024))
+                    }
                 }
             }
             if (cancelled) return
@@ -1270,6 +1368,8 @@ class ExportEngine(private val context: Context) {
         } finally {
             runCatching { muxer?.stop() }
             runCatching { muxer?.release() }
+            runCatching { webmAudioIn?.close() }
+            runCatching { webmAudio?.packetFile?.delete() }
             runCatching { audioM4a.delete() }
             runCatching { compositor?.release() }
             surface?.let { s -> egl?.destroySurface(s) }
@@ -1320,6 +1420,16 @@ class ExportEngine(private val context: Context) {
             }
             if (cancelled) return
 
+            val estimatedBytes = estimateAviBytes(frameCount, outW, outH, settings.bitrateMbps, hasPcmAudio, fps)
+            if (!isAviSizeSafe(estimatedBytes)) {
+                onStatus(
+                    ExportStatus.Failed(
+                        "AVI exceeds the 2 GB 32-bit RIFF limit. Use MP4 or MOV for long or 4K exports."
+                    )
+                )
+                return
+            }
+
             val core = com.example.render.gl.EglCore()
             egl = core
             val pb = core.createPbufferSurface(outW, outH)
@@ -1353,6 +1463,17 @@ class ExportEngine(private val context: Context) {
                 pcmStream.use { pcmIn ->
                     for (n in 0 until frameCount) {
                         if (cancelled) break
+                        if (n % 30L == 0L && !isAviSizeSafe(outFile.length())) {
+                            runCatching { aviMuxer?.close() }
+                            aviMuxer = null
+                            outFile.delete()
+                            onStatus(
+                                ExportStatus.Failed(
+                                    "AVI exceeded the 2 GB 32-bit RIFF limit. Use MP4 or MOV for long or 4K exports."
+                                )
+                            )
+                            return
+                        }
                         val tMs = snapshot.frameTimeMs(n)
                         comp.render(RenderMath.layers(snapshot, tMs), tMs)
                         val pixels = comp.readOutputArgbPixels()

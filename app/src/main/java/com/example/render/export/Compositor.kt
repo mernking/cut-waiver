@@ -70,12 +70,44 @@ class Compositor(
     private val toTarget = Target(canvasW, canvasH)
 
     private val sources = HashMap<String, SourceEntry>()
-    private val images = HashMap<String, Bitmap>()
+    private val images = object : LinkedHashMap<String, Bitmap>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean {
+            if (size > MAX_CACHED_IMAGES) {
+                eldest?.value?.takeIf { !it.isRecycled }?.let { runCatching { it.recycle() } }
+                return true
+            }
+            return false
+        }
+    }
     private val animatedGifs = HashMap<String, GifCodec.DecodedGif>()
     private val gifLastFrameIndex = HashMap<String, Int>()
-    private val imageTextures = HashMap<String, Int>()
-    private val procTargets = HashMap<String, Target>()
-    private val overlayCache = HashMap<String, Pair<Long, Bitmap>>()
+    private val imageTextures = object : LinkedHashMap<String, Int>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?): Boolean {
+            if (size > MAX_IMAGE_TEXTURES) {
+                eldest?.value?.let { GlUtil.deleteTexture(it) }
+                return true
+            }
+            return false
+        }
+    }
+    private val procTargets = object : LinkedHashMap<String, Target>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Target>?): Boolean {
+            if (size > MAX_PROC_TARGETS) {
+                eldest?.value?.release()
+                return true
+            }
+            return false
+        }
+    }
+    private val overlayCache = object : LinkedHashMap<String, Pair<Long, Bitmap>>(24, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, Bitmap>>?): Boolean {
+            if (size > MAX_OVERLAY_CACHE) {
+                eldest?.value?.second?.takeIf { !it.isRecycled }?.let { runCatching { it.recycle() } }
+                return true
+            }
+            return false
+        }
+    }
 
     private var frameIndex = 0L
 
@@ -487,13 +519,25 @@ class Compositor(
 
     // ------------------------------------------------------------------ sources
 
-    private fun videoSource(layer: LayerDraw): SourceEntry =
-        sources.getOrPut(layer.clipId) {
-            SourceEntry(
-                VideoSource(context, layer.media.uri, layer.media.trimStartMs.coerceAtLeast(0L) * 1000L),
-                frameIndex
-            )
+    private fun videoSource(layer: LayerDraw): SourceEntry {
+        val existing = sources[layer.clipId]
+        if (existing != null) {
+            existing.lastFrame = frameIndex
+            return existing
         }
+        // Hard cap active hardware decoders to avoid MediaCodec exhaustion on 40-track 4K timelines.
+        while (sources.size >= MAX_ACTIVE_VIDEO_SOURCES) {
+            val oldest = sources.entries.minByOrNull { it.value.lastFrame } ?: break
+            runCatching { oldest.value.source.release() }
+            sources.remove(oldest.key)
+        }
+        val created = SourceEntry(
+            VideoSource(context, layer.media.uri, layer.media.trimStartMs.coerceAtLeast(0L) * 1000L),
+            frameIndex
+        )
+        sources[layer.clipId] = created
+        return created
+    }
 
     private fun sourceFor(clipId: String): VideoSource? = sources[clipId]?.source
 
@@ -961,6 +1005,12 @@ class Compositor(
     )
 
     companion object {
+        const val MAX_ACTIVE_VIDEO_SOURCES = 8
+        const val MAX_PROC_TARGETS = 8
+        const val MAX_IMAGE_TEXTURES = 16
+        const val MAX_OVERLAY_CACHE = 24
+        const val MAX_CACHED_IMAGES = 16
+
         /**
          * Builds a 4-vertex triangle-strip quad `(ndcX, ndcY, u, v)`.
          * Screen corner Y always derives from unflipped [cy] so [flipV] only inverts texture V
