@@ -353,12 +353,19 @@ object DspAudioEngine {
         private var gateEnv = 1f
         private var deEssEnv = 0f
         private var deNoiseEnv = 0f
-        private var deEchoFastEnv = 0f
-        private var deEchoSlowEnv = 0f
-        private var deEchoGain = 1f
-        private val deEchoRefL = FractionalDelayLine((sampleRate * 0.28f).toInt())
-        private val deEchoRefR = FractionalDelayLine((sampleRate * 0.28f).toInt())
-        private val deEchoHpf = StereoBiquad()
+        private var deRevLowFast = 0f
+        private var deRevLowSlow = 0f
+        private var deRevMidFast = 0f
+        private var deRevMidSlow = 0f
+        private var deRevHighFast = 0f
+        private var deRevHighSlow = 0f
+        private var deRevLowGain = 1f
+        private var deRevMidGain = 1f
+        private var deRevHighGain = 1f
+        private val deRevLowLp = StereoBiquad()
+        private val deRevHighHp = StereoBiquad()
+        private val deRevMudCut = StereoBiquad()
+        private val deRevHpf = StereoBiquad()
         private var transFastEnv = 0f
         private var transSlowEnv = 0f
         private var chorusPhase = 0.0
@@ -375,8 +382,11 @@ object DspAudioEngine {
             voiceHpf.reset(); voicePeak.reset(); voiceLpf.reset()
             deEssSidechain.reset(); deEssHighShelf.reset()
             deNoiseHpf.reset(); deNoiseLpf.reset()
-            deEchoHpf.reset(); deEchoRefL.reset(); deEchoRefR.reset()
-            deEchoFastEnv = 0f; deEchoSlowEnv = 0f; deEchoGain = 1f
+            deRevLowLp.reset(); deRevHighHp.reset(); deRevMudCut.reset(); deRevHpf.reset()
+            deRevLowFast = 0f; deRevLowSlow = 0f
+            deRevMidFast = 0f; deRevMidSlow = 0f
+            deRevHighFast = 0f; deRevHighSlow = 0f
+            deRevLowGain = 1f; deRevMidGain = 1f; deRevHighGain = 1f
             echoDelayL.reset(); echoDelayR.reset(); echoToneL.reset(); echoToneR.reset()
             chorusDelayL.reset(); chorusDelayR.reset()
             flangerDelayL.reset(); flangerDelayR.reset()
@@ -601,37 +611,83 @@ object DspAudioEngine {
                     l = l * (1f - mix * 0.3f) + dl * mix
                     r = r * (1f - mix * 0.3f) + dr * mix
                 }
-                EffectType.DE_ECHO -> {
-                    // Dual-envelope transient/tail ratio suppressor + early-reflection canceller
-                    val reduction = p1.coerceIn(0f, 1f)
-                    val tailSec = 0.045f + p2 * 0.19f
-                    val damping = p3.coerceIn(0f, 1f)
-                    deEchoHpf.configure(BiquadMode.HIGH_PASS, sr, 90f + damping * 110f, 0.707f)
-                    val cl = deEchoHpf.processLeft(l)
-                    val cr = deEchoHpf.processRight(r)
-                    val peak = max(abs(cl), abs(cr))
-                    val fastAtk = exp(-1.0 / (sr * 0.004)).toFloat()
-                    val fastRel = exp(-1.0 / (sr * 0.045)).toFloat()
-                    val slowRel = exp(-1.0 / (sr * (0.12 + tailSec * 1.6f))).toFloat()
-                    deEchoFastEnv = if (peak > deEchoFastEnv) fastAtk * deEchoFastEnv + (1f - fastAtk) * peak else fastRel * deEchoFastEnv + (1f - fastRel) * peak
-                    deEchoSlowEnv = if (peak > deEchoSlowEnv) 0.992f * deEchoSlowEnv + 0.008f * peak else slowRel * deEchoSlowEnv + (1f - slowRel) * peak
+                EffectType.DE_REVERB -> {
+                    // Research-backed multi-band De-Reverb (inspired by Premiere Pro DeReverb & Resolve Fairlight):
+                    // 1. Clean sub-rumble + optional 260 Hz low-mid boxiness/mud shelf cut
+                    // 2. Split into 3 bands: Low-Mid room boom (<650 Hz), Speech Body (650–3800 Hz), Air/Consonants (>3800 Hz)
+                    // 3. Track dual fast/slow RMS envelopes per band to estimate direct-to-reverberant ratio (DRR)
+                    // 4. Apply smooth downward expansion on diffuse lingering tails while protecting crisp consonants
+                    val amount = p1.coerceIn(0f, 1f)
+                    val tailCutoff = p2.coerceIn(0f, 1f)
+                    val deMud = p3.coerceIn(0f, 1f)
 
-                    // Subtract correlated early reflection estimate from delayed buffer
-                    val tapA = (tailSec * 0.38f * sr).coerceIn(48f, sr * 0.25f)
-                    val tapB = (tailSec * 0.72f * sr).coerceIn(96f, sr * 0.26f)
-                    val refL = (deEchoRefL.readInterpolated(tapA) * 0.58f + deEchoRefL.readInterpolated(tapB) * 0.42f)
-                    val refR = (deEchoRefR.readInterpolated(tapA) * 0.58f + deEchoRefR.readInterpolated(tapB) * 0.42f)
-                    deEchoRefL.write(cl)
-                    deEchoRefR.write(cr)
+                    if (amount > 0.005f || deMud > 0.005f) {
+                        deRevHpf.configure(BiquadMode.HIGH_PASS, sr, 75f + deMud * 45f, 0.707f)
+                        deRevMudCut.configure(BiquadMode.PEAKING, sr, 265f, 0.85f, -(deMud * 6.5f))
+                        deRevLowLp.configure(BiquadMode.LOW_PASS, sr, 650f, 0.707f)
+                        deRevHighHp.configure(BiquadMode.HIGH_PASS, sr, 3800f, 0.707f)
 
-                    val directRatio = (deEchoFastEnv / (deEchoSlowEnv + 0.0008f)).coerceIn(0f, 1.5f)
-                    val isTail = (1f - ((directRatio - 0.55f) / 0.55f).coerceIn(0f, 1f))
-                    val targetGain = (1f - reduction * 0.82f * isTail).coerceIn(0.14f, 1f)
-                    deEchoGain = 0.993f * deEchoGain + 0.007f * targetGain
+                        val preL = deRevMudCut.processLeft(deRevHpf.processLeft(l))
+                        val preR = deRevMudCut.processRight(deRevHpf.processRight(r))
 
-                    val cancelAmt = (reduction * (0.18f + damping * 0.22f)).coerceIn(0f, 0.4f)
-                    l = ((cl - refL * cancelAmt) * deEchoGain).coerceIn(-1.5f, 1.5f)
-                    r = ((cr - refR * cancelAmt) * deEchoGain).coerceIn(-1.5f, 1.5f)
+                        // 3-band complementary split
+                        val lowL = deRevLowLp.processLeft(preL)
+                        val lowR = deRevLowLp.processRight(preR)
+                        val highL = deRevHighHp.processLeft(preL)
+                        val highR = deRevHighHp.processRight(preR)
+                        val midL = preL - lowL - highL
+                        val midR = preR - lowR - highR
+
+                        val lowPeak = max(abs(lowL), abs(lowR))
+                        val midPeak = max(abs(midL), abs(midR))
+                        val highPeak = max(abs(highL), abs(highR))
+
+                        // Dual fast (direct speech) / slow (diffuse room tail) envelope coefficients
+                        val fastAtk = exp(-1.0 / (sr * 0.003)).toFloat()
+                        val fastRel = exp(-1.0 / (sr * (0.022 + (1f - tailCutoff) * 0.055))).toFloat()
+                        val slowAtk = exp(-1.0 / (sr * 0.032)).toFloat()
+                        val slowRel = exp(-1.0 / (sr * (0.20 + (1f - tailCutoff) * 0.36))).toFloat()
+
+                        deRevLowFast = if (lowPeak > deRevLowFast) fastAtk * deRevLowFast + (1f - fastAtk) * lowPeak else fastRel * deRevLowFast + (1f - fastRel) * lowPeak
+                        deRevLowSlow = if (lowPeak > deRevLowSlow) slowAtk * deRevLowSlow + (1f - slowAtk) * lowPeak else slowRel * deRevLowSlow + (1f - slowRel) * lowPeak
+
+                        deRevMidFast = if (midPeak > deRevMidFast) fastAtk * deRevMidFast + (1f - fastAtk) * midPeak else fastRel * deRevMidFast + (1f - fastRel) * midPeak
+                        deRevMidSlow = if (midPeak > deRevMidSlow) slowAtk * deRevMidSlow + (1f - slowAtk) * midPeak else slowRel * deRevMidSlow + (1f - slowRel) * midPeak
+
+                        deRevHighFast = if (highPeak > deRevHighFast) fastAtk * deRevHighFast + (1f - fastAtk) * highPeak else fastRel * deRevHighFast + (1f - fastRel) * highPeak
+                        deRevHighSlow = if (highPeak > deRevHighSlow) slowAtk * deRevHighSlow + (1f - slowAtk) * highPeak else slowRel * deRevHighSlow + (1f - slowRel) * highPeak
+
+                        // Smooth gain smoothing to avoid pumping or hollow metallic artifacts
+                        val gSmoothAtk = exp(-1.0 / (sr * 0.004)).toFloat()
+                        val gSmoothRel = exp(-1.0 / (sr * (0.018 + (1f - tailCutoff) * 0.035))).toFloat()
+
+                        fun bandTargetGain(fastEnv: Float, slowEnv: Float, strengthWeight: Float, floorMin: Float): Float {
+                            // Low DRR (fast << slow) means diffuse decaying reverb tail after a transient
+                            val drr = fastEnv / (slowEnv + 0.0006f)
+                            val threshold = 0.72f + tailCutoff * 0.24f
+                            val tailWeight = (1f - ((drr - (threshold - 0.42f)) / 0.42f)).coerceIn(0f, 1f)
+                            // Absolute quiet tail boost so late reverb rings decay smoothly
+                            val quietWeight = (1f - (fastEnv / 0.14f)).coerceIn(0f, 1f) * 0.35f
+                            val reduction = (amount * strengthWeight * (tailWeight * 0.85f + quietWeight)).coerceIn(0f, 1f - floorMin)
+                            return (1f - reduction).coerceIn(floorMin, 1f)
+                        }
+
+                        // Attenuate room boom hardest, vocal mids cleanly, and preserve crisp high consonants
+                        val tLow = bandTargetGain(deRevLowFast, deRevLowSlow, 0.98f, 0.08f)
+                        val tMid = bandTargetGain(deRevMidFast, deRevMidSlow, 0.88f, 0.12f)
+                        val tHigh = bandTargetGain(deRevHighFast, deRevHighSlow, 0.56f, 0.28f)
+
+                        deRevLowGain = if (tLow > deRevLowGain) gSmoothAtk * deRevLowGain + (1f - gSmoothAtk) * tLow else gSmoothRel * deRevLowGain + (1f - gSmoothRel) * tLow
+                        deRevMidGain = if (tMid > deRevMidGain) gSmoothAtk * deRevMidGain + (1f - gSmoothAtk) * tMid else gSmoothRel * deRevMidGain + (1f - gSmoothRel) * tMid
+                        deRevHighGain = if (tHigh > deRevHighGain) gSmoothAtk * deRevHighGain + (1f - gSmoothAtk) * tHigh else gSmoothRel * deRevHighGain + (1f - gSmoothRel) * tHigh
+
+                        val makeup = 1f + amount * 0.10f
+                        val wetL = (lowL * deRevLowGain + midL * deRevMidGain + highL * deRevHighGain) * makeup
+                        val wetR = (lowR * deRevLowGain + midR * deRevMidGain + highR * deRevHighGain) * makeup
+
+                        l = wetL.coerceIn(-1.5f, 1.5f)
+                        r = wetR.coerceIn(-1.5f, 1.5f)
+                    }
                 }
                 EffectType.CHORUS -> {
                     val rateHz = 0.25 + p2 * 3.5
@@ -828,10 +884,16 @@ object DspAudioEngine {
                 Triple("1/4 Rhythm", Triple(0.48f, 0.45f, 0.50f), "Balanced stereo bounce"),
                 Triple("Dub Trail", Triple(0.74f, 0.72f, 0.62f), "Long warm repeats")
             )
-            EffectType.DE_ECHO -> listOf(
-                Triple("Room Clean", Triple(0.42f, 0.35f, 0.45f), "Light indoor echo reduction"),
-                Triple("Tight Vocal", Triple(0.66f, 0.48f, 0.62f), "Balanced voice dry-up"),
-                Triple("Heavy Cut", Triple(0.88f, 0.68f, 0.75f), "Suppresses long hall tails")
+            EffectType.DE_REVERB -> listOf(
+                Triple("Subtle Studio", Triple(0.28f, 0.30f, 0.32f), "Transparent room tightening (Premiere sweet spot)"),
+                Triple("Podcast Dry", Triple(0.56f, 0.52f, 0.55f), "Balanced vocal focus + 265Hz mud cut"),
+                Triple("Hall Tamer", Triple(0.84f, 0.74f, 0.72f), "Tames diffuse live room tails"),
+                Triple("Close Mic", Triple(0.92f, 0.85f, 0.80f), "Dry intimate broadcast sound")
+            )
+            EffectType.CINEMA_DOF -> listOf(
+                Triple("Portrait Bokeh", Triple(0.68f, 0.36f, 0.0f), "Soft oval bokeh around center subject"),
+                Triple("Tilt-Shift", Triple(0.82f, 0.28f, 1.0f), "Miniature horizontal focus plane"),
+                Triple("Soft Cinema", Triple(0.42f, 0.56f, 0.25f), "Subtle lens falloff at edges")
             )
             EffectType.SATURATION -> listOf(
                 Triple("Tape Warmth", Triple(0.32f, 0.62f, 0.55f), "Subtle analog glue"),

@@ -195,6 +195,7 @@ fun MultiTrackTimeline(
     onRenameTrack: (String, String) -> Unit = { _, _ -> },
     onMoveTrackLayerUp: (String) -> Unit = {},
     onMoveTrackLayerDown: (String) -> Unit = {},
+    onLinkTrackToMatte: (String, String?) -> Unit = { _, _ -> },
     onAddMediaClick: () -> Unit,
     onAddTextClick: () -> Unit,
     onAddCaptionClick: () -> Unit,
@@ -528,7 +529,9 @@ fun MultiTrackTimeline(
                                     onRenameTrack = { newName -> onRenameTrack(track.id, newName) },
                                     onMoveLayerUp = { onMoveTrackLayerUp(track.id) },
                                     onMoveLayerDown = { onMoveTrackLayerDown(track.id) },
-                                    onAddTrackOfCategory = { onAddTrackOfCategory(track.category) }
+                                    onAddTrackOfCategory = { onAddTrackOfCategory(track.category) },
+                                    availableLinkTargets = tracks.filter { !it.isAudio && it.id != track.id },
+                                    onLinkTrackToMatte = { targetId -> onLinkTrackToMatte(track.id, targetId) }
                                 )
                             }
                             if (!compactMode) {
@@ -817,7 +820,9 @@ private fun TrackHeaderCell(
     onRenameTrack: (String) -> Unit = {},
     onMoveLayerUp: () -> Unit = {},
     onMoveLayerDown: () -> Unit = {},
-    onAddTrackOfCategory: () -> Unit = {}
+    onAddTrackOfCategory: () -> Unit = {},
+    availableLinkTargets: List<TimelineTrack> = emptyList(),
+    onLinkTrackToMatte: (String?) -> Unit = {}
 ) {
     val colors = LocalGradenColors.current
     var showMenu by remember { mutableStateOf(false) }
@@ -848,7 +853,8 @@ private fun TrackHeaderCell(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            val hasAlertState = track.isLocked || (!track.isAudio && !track.isVisible) || (track.isAudio && track.isMuted)
+            val isLinkedMatte = track.isMaskLayerTrack || track.linkedMatteTrackId != null
+            val hasAlertState = track.isLocked || (!track.isAudio && !track.isVisible) || (track.isAudio && track.isMuted) || isLinkedMatte
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
@@ -863,9 +869,9 @@ private fun TrackHeaderCell(
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Tune,
+                        imageVector = if (isLinkedMatte) Icons.Rounded.Layers else Icons.Rounded.Tune,
                         contentDescription = "Track options for ${track.label}",
-                        tint = if (hasAlertState) colors.accent else colors.textMuted,
+                        tint = if (hasAlertState) colors.accent else colors.textSecondary,
                         modifier = Modifier.size(13.dp)
                     )
                     if (hasAlertState) {
@@ -873,7 +879,14 @@ private fun TrackHeaderCell(
                             modifier = Modifier
                                 .size(5.dp)
                                 .clip(CircleShape)
-                                .background(if (track.isLocked) colors.accent else colors.error)
+                                .background(
+                                    when {
+                                        track.isLocked -> colors.accent
+                                        track.isMaskLayerTrack -> colors.clipBlue
+                                        track.linkedMatteTrackId != null -> colors.accent
+                                        else -> colors.error
+                                    }
+                                )
                         )
                     }
                 }
@@ -979,6 +992,32 @@ private fun TrackHeaderCell(
                     },
                     modifier = Modifier.testTag("track_menu_move_down_${track.id}")
                 )
+            }
+            if (!track.isAudio) {
+                HorizontalDivider(color = colors.borderSubtle)
+                if (track.linkedMatteTrackId != null) {
+                    DropdownMenuItem(
+                        text = { Text("Unlink Mask Layer", color = colors.textPrimary) },
+                        leadingIcon = { Icon(Icons.Rounded.LinkOff, contentDescription = null, tint = colors.error) },
+                        onClick = {
+                            showMenu = false
+                            onLinkTrackToMatte(null)
+                        },
+                        modifier = Modifier.testTag("track_menu_unlink_matte_${track.id}")
+                    )
+                } else {
+                    availableLinkTargets.take(4).forEach { target ->
+                        DropdownMenuItem(
+                            text = { Text("Link to ${target.label}", color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            leadingIcon = { Icon(Icons.Rounded.Link, contentDescription = null, tint = colors.clipBlue) },
+                            onClick = {
+                                showMenu = false
+                                onLinkTrackToMatte(target.id)
+                            },
+                            modifier = Modifier.testTag("track_menu_link_matte_${track.id}_${target.id}")
+                        )
+                    }
+                }
             }
             DropdownMenuItem(
                 text = { Text("Add ${track.category.prefix} Track", color = trackTint) },

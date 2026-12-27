@@ -561,6 +561,109 @@ object EffectPresetsCatalog {
                 contrast = 1.26f, saturation = 1.28f, brightness = 0.05f, useAltPreviewImage = true
             ),
             optionalGrade = ColorGrade(contrast = 1.18f, saturation = 58f, midDetail = 28f)
+        ),
+        VisualEffectPreset(
+            id = "halation_35mm",
+            name = "35mm Halation",
+            category = EffectPresetCategory.FILM,
+            badge = "HAL",
+            effects = listOf(
+                EffectPresetEffectSpec(EffectType.HALATION, 0.68f, 0.68f, 0.52f, 0.7f),
+                EffectPresetEffectSpec(EffectType.FILM_GRAIN, 0.34f, 0.34f, 0.55f, 0.35f)
+            ),
+            preview = EffectPresetPreviewStyle(
+                mode = PreviewRenderMode.LETTERBOX_FILM,
+                tintHex = 0xFFFF6E40L, tintAlpha = 0.18f, glowAlpha = 0.34f, glowColorHex = 0xFFFF5252L,
+                contrast = 1.18f, saturation = 1.15f, hasGrain = true, hasLetterbox = true
+            )
+        ),
+        VisualEffectPreset(
+            id = "volumetric_godrays",
+            name = "God Rays",
+            category = EffectPresetCategory.GLOW,
+            badge = "RAY",
+            effects = listOf(
+                EffectPresetEffectSpec(EffectType.LIGHT_RAYS, 0.72f, 0.72f, 0.58f, 0.45f)
+            ),
+            preview = EffectPresetPreviewStyle(
+                mode = PreviewRenderMode.LIGHT_LEAK,
+                glowAlpha = 0.42f, glowColorHex = 0xFFFFE082L, brightness = 0.08f, contrast = 1.12f
+            )
+        ),
+        VisualEffectPreset(
+            id = "anamorphic_flare",
+            name = "Cinema Flare",
+            category = EffectPresetCategory.GLOW,
+            badge = "FLR",
+            effects = listOf(
+                EffectPresetEffectSpec(EffectType.LENS_FLARE, 0.74f, 0.74f, 0.5f, 0.35f)
+            ),
+            preview = EffectPresetPreviewStyle(
+                mode = PreviewRenderMode.LIGHT_LEAK,
+                tintHex = 0xFF40C4FFL, tintAlpha = 0.16f, glowAlpha = 0.38f, glowColorHex = 0xFF80D8FFL
+            )
+        ),
+        VisualEffectPreset(
+            id = "velocity_blur",
+            name = "Motion Blur",
+            category = EffectPresetCategory.BLUR,
+            badge = "VEL",
+            effects = listOf(
+                EffectPresetEffectSpec(EffectType.MOTION_BLUR, 0.62f, 0.62f, 0.5f, 0.25f)
+            ),
+            preview = EffectPresetPreviewStyle(
+                mode = PreviewRenderMode.RADIAL_ZOOM, hasBlurHint = true, contrast = 1.08f
+            )
+        ),
+        VisualEffectPreset(
+            id = "echo_trails",
+            name = "Echo Trail",
+            category = EffectPresetCategory.DREAM,
+            badge = "ECH",
+            effects = listOf(
+                EffectPresetEffectSpec(EffectType.ECHO_TRAIL, 0.65f, 0.65f, 0.55f, 0.6f)
+            ),
+            preview = EffectPresetPreviewStyle(
+                mode = PreviewRenderMode.DUOTONE_NEON,
+                tintHex = 0xFF7C4DFFL, tintAlpha = 0.2f, glowAlpha = 0.26f, glowColorHex = 0xFFEA80FCL
+            )
+        ),
+        VisualEffectPreset(
+            id = "handheld_shake",
+            name = "Impact Shake",
+            category = EffectPresetCategory.GLITCH,
+            badge = "SHK",
+            effects = listOf(
+                EffectPresetEffectSpec(EffectType.CAMERA_SHAKE, 0.58f, 0.58f, 0.64f, 0.4f)
+            ),
+            preview = EffectPresetPreviewStyle(
+                mode = PreviewRenderMode.RGB_SPLIT, hasRgbSplit = true, contrast = 1.18f
+            )
+        ),
+        VisualEffectPreset(
+            id = "liquid_displacement",
+            name = "Heat Ripple",
+            category = EffectPresetCategory.DREAM,
+            badge = "DSP",
+            effects = listOf(
+                EffectPresetEffectSpec(EffectType.DISPLACEMENT, 0.62f, 0.62f, 0.55f, 0.5f)
+            ),
+            preview = EffectPresetPreviewStyle(
+                mode = PreviewRenderMode.SOFT_BLUR, hasBlurHint = true, tintHex = 0xFFFFAB40L, tintAlpha = 0.14f
+            )
+        ),
+        VisualEffectPreset(
+            id = "studio_light_wrap",
+            name = "Edge Light Wrap",
+            category = EffectPresetCategory.GLOW,
+            badge = "WRP",
+            effects = listOf(
+                EffectPresetEffectSpec(EffectType.LIGHT_WRAP, 0.6f, 0.6f, 0.48f, 0.5f),
+                EffectPresetEffectSpec(EffectType.EDGE_COLOR_MATCH, 0.48f, 0.48f, 0.5f, 0.4f)
+            ),
+            preview = EffectPresetPreviewStyle(
+                mode = PreviewRenderMode.STANDARD, glowAlpha = 0.28f, glowColorHex = 0xFFFFF59DL, contrast = 1.1f
+            )
         )
     )
 

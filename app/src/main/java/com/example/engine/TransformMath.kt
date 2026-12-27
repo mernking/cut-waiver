@@ -799,6 +799,9 @@ object TransformMath {
         rotHandleDistancePx: Float = 44f,
         playheadMs: Long = clip.startTimeMs
     ): GizmoGeometry {
+        val c = transform.clampedCrop()
+        var cropOffsetLocalX = 0f
+        var cropOffsetLocalY = 0f
         val (baseW, baseH) = when {
             clip.type == MediaType.SHAPE && clip.shapeSpec != null -> {
                 val evalShape = ShapeAndMaskEngine.evaluateShapeAt(
@@ -819,20 +822,27 @@ object TransformMath {
                 (canvasWidth * normW).coerceAtLeast(36f) to (canvasHeight * normH).coerceAtLeast(24f)
             }
             else -> {
-                val (srcW, srcH) = transform.effectiveSize(clip.sourceWidth, clip.sourceHeight)
-                val fitScale = minOf(canvasWidth / srcW, canvasHeight / srcH)
-                (srcW * fitScale) to (srcH * fitScale)
+                val origW = clip.sourceWidth.coerceAtLeast(1).toFloat()
+                val origH = clip.sourceHeight.coerceAtLeast(1).toFloat()
+                val fitScale = minOf(canvasWidth / origW, canvasHeight / origH)
+                val fullW = origW * fitScale
+                val fullH = origH * fitScale
+                val keepW = (1f - c.cropLeft - c.cropRight).coerceAtLeast(0.10f)
+                val keepH = (1f - c.cropTop - c.cropBottom).coerceAtLeast(0.10f)
+                cropOffsetLocalX = ((c.cropLeft - c.cropRight) * 0.5f) * fullW * transform.scale
+                cropOffsetLocalY = ((c.cropTop - c.cropBottom) * 0.5f) * fullH * transform.scale
+                (fullW * keepW) to (fullH * keepH)
             }
         }
         val halfW = (baseW * transform.scale) / 2f
         val halfHeight = (baseH * transform.scale) / 2f
 
-        val cx = canvasWidth * (0.5f + transform.offsetX)
-        val cy = canvasHeight * (0.5f + transform.offsetY)
-
         val rad = Math.toRadians(transform.rotationDeg.toDouble())
         val cosA = cos(rad).toFloat()
         val sinA = sin(rad).toFloat()
+
+        val cx = canvasWidth * (0.5f + transform.offsetX) + (cropOffsetLocalX * cosA - cropOffsetLocalY * sinA)
+        val cy = canvasHeight * (0.5f + transform.offsetY) + (cropOffsetLocalX * sinA + cropOffsetLocalY * cosA)
 
         fun rotatePoint(lx: Float, ly: Float): Pair<Float, Float> {
             return (cx + lx * cosA - ly * sinA) to (cy + lx * sinA + ly * cosA)

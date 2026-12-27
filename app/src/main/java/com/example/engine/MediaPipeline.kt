@@ -1385,8 +1385,9 @@ object MediaPipeline {
         padPx: Int = 12
     ): VisibleScissorBounds? {
         if (bmpW <= 0 || bmpH <= 0 || canvasW <= 0 || canvasH <= 0) return null
-        val (cw, ch) = transform.effectiveSize(bmpW, bmpH)
-        val fitScale = minOf(canvasW.toFloat() / cw, canvasH.toFloat() / ch)
+        val origW = bmpW.toFloat()
+        val origH = bmpH.toFloat()
+        val fitScale = minOf(canvasW.toFloat() / origW, canvasH.toFloat() / origH)
         val totalScale = (fitScale * transform.scale).coerceAtLeast(0.001f)
         val cx = canvasW * (0.5f + transform.offsetX)
         val cy = canvasH * (0.5f + transform.offsetY)
@@ -1394,20 +1395,16 @@ object MediaPipeline {
         val cosA = cos(rad).toFloat()
         val sinA = sin(rad).toFloat()
 
-        // Quick rotated AABB check against viewport [0..canvasW, 0..canvasH]
-        val hw = (cw * totalScale) * 0.5f
-        val hh = (ch * totalScale) * 0.5f
+        // Quick rotated AABB check against viewport [0..canvasW, 0..canvasH] using full uncropped frame
+        val hw = (origW * totalScale) * 0.5f
+        val hh = (origH * totalScale) * 0.5f
         val aabbHalfW = hw * abs(cosA) + hh * abs(sinA)
         val aabbHalfH = hw * abs(sinA) + hh * abs(cosA)
         if (cx + aabbHalfW < 0f || cx - aabbHalfW > canvasW || cy + aabbHalfH < 0f || cy - aabbHalfH > canvasH) {
             return null
         }
 
-        val c = transform.clampedCrop()
-        val cropLeftPx = bmpW * c.cropLeft
-        val cropTopPx = bmpH * c.cropTop
-
-        // Map the 4 viewport corners back into local bitmap pixel space (with inverse rotation & scale)
+        // Map the 4 viewport corners back into uncropped local bitmap pixel space (with inverse rotation & scale)
         var minX = Float.POSITIVE_INFINITY
         var maxX = Float.NEGATIVE_INFINITY
         var minY = Float.POSITIVE_INFINITY
@@ -1419,8 +1416,8 @@ object MediaPipeline {
             val dy = cornersY[i] - cy
             val rx = dx * cosA + dy * sinA
             val ry = -dx * sinA + dy * cosA
-            val bx = rx / totalScale + cw * 0.5f + cropLeftPx
-            val by = ry / totalScale + ch * 0.5f + cropTopPx
+            val bx = rx / totalScale + origW * 0.5f
+            val by = ry / totalScale + origH * 0.5f
             if (bx < minX) minX = bx
             if (bx > maxX) maxX = bx
             if (by < minY) minY = by
@@ -1636,6 +1633,8 @@ object MediaPipeline {
             this.colorFilter = colorFilter
         }
         val c = transform.clampedCrop()
+        val origW = bmp.width.toFloat().coerceAtLeast(1f)
+        val origH = bmp.height.toFloat().coerceAtLeast(1f)
         val srcLeft = (bmp.width * c.cropLeft).toInt().coerceIn(0, (bmp.width - 1).coerceAtLeast(0))
         val srcTop = (bmp.height * c.cropTop).toInt().coerceIn(0, (bmp.height - 1).coerceAtLeast(0))
         val srcRight = (bmp.width * (1f - c.cropRight)).toInt().coerceIn(srcLeft + 1, bmp.width.coerceAtLeast(1))
@@ -1643,9 +1642,15 @@ object MediaPipeline {
         val cw = (srcRight - srcLeft).toFloat().coerceAtLeast(1f)
         val ch = (srcBottom - srcTop).toFloat().coerceAtLeast(1f)
         val srcRect = Rect(srcLeft, srcTop, srcRight, srcBottom)
-        val dstRect = RectF(-cw / 2f, -ch / 2f, cw / 2f, ch / 2f)
+        // True crop: keep dstRect at its exact position inside the uncropped frame instead of re-centering/zooming.
+        val dstRect = RectF(
+            -origW / 2f + srcLeft,
+            -origH / 2f + srcTop,
+            -origW / 2f + srcRight,
+            -origH / 2f + srcBottom
+        )
 
-        val fitScale = minOf(canvasW.toFloat() / cw, canvasH.toFloat() / ch)
+        val fitScale = minOf(canvasW.toFloat() / origW, canvasH.toFloat() / origH)
         val cx = canvasW * (0.5f + transform.offsetX)
         val cy = canvasH * (0.5f + transform.offsetY)
 
@@ -1665,19 +1670,19 @@ object MediaPipeline {
                 val ghostPaint = Paint(paint).apply {
                     alpha = (paint.alpha * 0.35f).toInt()
                 }
-                drawBitmap(bmp, srcRect, RectF(-cw / 2f - shift, -ch / 2f, cw / 2f - shift, ch / 2f), ghostPaint)
-                drawBitmap(bmp, srcRect, RectF(-cw / 2f + shift, -ch / 2f, cw / 2f + shift, ch / 2f), ghostPaint)
+                drawBitmap(bmp, srcRect, RectF(dstRect.left - shift, dstRect.top, dstRect.right - shift, dstRect.bottom), ghostPaint)
+                drawBitmap(bmp, srcRect, RectF(dstRect.left + shift, dstRect.top, dstRect.right + shift, dstRect.bottom), ghostPaint)
             }
             drawBitmap(bmp, srcRect, dstRect, paint)
             if (glowAmt > 0.05f) {
                 val gPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     shader = RadialGradient(
-                        0f, 0f, maxOf(cw, ch) * 0.55f,
+                        dstRect.centerX(), dstRect.centerY(), maxOf(cw, ch) * 0.55f,
                         intArrayOf(Color.argb((glowAmt * 70).toInt().coerceIn(0, 90), 255, 224, 178), Color.TRANSPARENT),
                         floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
                     )
                 }
-                drawRect(-cw / 2f, -ch / 2f, cw / 2f, ch / 2f, gPaint)
+                drawRect(dstRect, gPaint)
             }
             if (grainAmt > 0.05f) {
                 val rng = Random((playheadMs / 33L) * 7919L + bmp.width)
@@ -1685,11 +1690,9 @@ object MediaPipeline {
                     strokeWidth = 1.6f
                 }
                 val dotCount = (110 * grainAmt).toInt().coerceIn(12, 160)
-                val hw = cw / 2f
-                val hh = ch / 2f
                 for (i in 0 until dotCount) {
-                    val gx = (rng.nextFloat() * 2f - 1f) * hw
-                    val gy = (rng.nextFloat() * 2f - 1f) * hh
+                    val gx = dstRect.left + rng.nextFloat() * cw
+                    val gy = dstRect.top + rng.nextFloat() * ch
                     val bright = rng.nextBoolean()
                     dotPaint.color = Color.argb(
                         (grainAmt * 65).toInt().coerceIn(8, 85),
@@ -1704,8 +1707,8 @@ object MediaPipeline {
                 val radius = maxOf(cw, ch) * 0.65f
                 val vigPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     shader = RadialGradient(
-                        0f,
-                        0f,
+                        dstRect.centerX(),
+                        dstRect.centerY(),
                         radius,
                         intArrayOf(Color.TRANSPARENT, Color.argb((vignetteAmt * 210).toInt().coerceIn(0, 230), 0, 0, 0)),
                         floatArrayOf(0.45f, 1.0f),

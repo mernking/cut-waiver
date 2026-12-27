@@ -182,6 +182,7 @@ fun InspectorWorkspacePanel(
     onPrevMaskKeyframe: (String) -> Unit = {},
     onNextMaskKeyframe: (String) -> Unit = {},
     onMotionTrackMask: (String) -> Unit = {},
+    onCreateMaskLayer: (String) -> Unit = {},
     onUpdateShape: (ClipShapeSpec) -> Unit = {},
     onToggleShapeKeyframe: () -> Unit = {},
     onPrevShapeKeyframe: () -> Unit = {},
@@ -228,6 +229,36 @@ fun InspectorWorkspacePanel(
     onSetTransition: (ClipTransition?, Boolean) -> Unit,
     isCropMode: Boolean = false,
     onToggleCropMode: () -> Unit = {},
+    allClips: List<TimelineClip> = emptyList(),
+    availableAssets: List<com.example.model.MediaAsset> = emptyList(),
+    transcripts: List<com.example.model.TranscriptDocument> = emptyList(),
+    multicamGroups: List<com.example.model.MulticamGroup> = emptyList(),
+    virtualCamera3D: com.example.model.VirtualCamera3D = com.example.model.VirtualCamera3D(),
+    onTranscribeClipToScript: (String) -> Unit = {},
+    onCutTranscriptWords: (String, Set<String>) -> Unit = { _, _ -> },
+    onRestoreTranscriptWords: (String, Set<String>) -> Unit = { _, _ -> },
+    onBatchCutTranscriptFillers: (String) -> Unit = {},
+    onBatchCutTranscriptPauses: (String, Long) -> Unit = { _, _ -> },
+    onExportTranscriptSrt: (String) -> Unit = {},
+    onCreateMulticamGroup: () -> Unit = {},
+    onSyncMulticamByWaveform: (String) -> Unit = {},
+    onPunchMulticamAngleCut: (String, Int) -> Unit = { _, _ -> },
+    onSwapClipMulticamAngle: (String, Int) -> Unit = { _, _ -> },
+    onToggleMulticamAudioFollowsVideo: (String, Boolean) -> Unit = { _, _ -> },
+    onUpdateBlendMode: (com.example.model.BlendMode) -> Unit = {},
+    onUpdateMatteMode: (com.example.model.MatteMode) -> Unit = {},
+    onUpdateFrameInterp: (com.example.model.FrameInterpolationMode) -> Unit = {},
+    onUpdateRoto: (com.example.model.RotoRefinement) -> Unit = {},
+    onUpdateTracker: (com.example.model.MotionTrackerSpec) -> Unit = {},
+    onRunMotionTrack: () -> Unit = {},
+    onAttachClipToTracker: (String) -> Unit = {},
+    onUpdateStabilization: (com.example.model.StabilizationSpec) -> Unit = {},
+    onRunStabilize: () -> Unit = {},
+    onUpdateVirtualCamera3D: (com.example.model.VirtualCamera3D) -> Unit = {},
+    onAddAdjustmentLayerTrack: () -> Unit = {},
+    onAnalyzeReelsReframe: (com.example.model.ReframeMode) -> Unit = {},
+    onUpdateCornerPin: (com.example.model.CornerPinSpec) -> Unit = {},
+    onUpdateMeshWarp: (com.example.model.MeshWarpSpec) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalGradenColors.current
@@ -420,6 +451,10 @@ fun InspectorWorkspacePanel(
                     if (clip.type == MediaType.TEXT || clip.type == MediaType.CAPTION) add(ActiveInspectorTab.TEXT_STYLE to "Style")
                     add(ActiveInspectorTab.EFFECTS to "FX")
                     add(ActiveInspectorTab.MASKS to "Masks")
+                    add(ActiveInspectorTab.TRACKING to "Track")
+                    add(ActiveInspectorTab.WARP to "Warp")
+                    add(ActiveInspectorTab.SCRIPT to "Script")
+                    add(ActiveInspectorTab.MULTICAM to "Multi")
                     add(ActiveInspectorTab.TRANSFORM to "Xform")
                     add(ActiveInspectorTab.KEYFRAMES to "Key")
                     add(ActiveInspectorTab.INTERPOLATION to "Interp")
@@ -552,7 +587,8 @@ fun InspectorWorkspacePanel(
                         onToggleMaskKeyframe = onToggleMaskKeyframe,
                         onPrevMaskKeyframe = onPrevMaskKeyframe,
                         onNextMaskKeyframe = onNextMaskKeyframe,
-                        onMotionTrackMask = onMotionTrackMask
+                        onMotionTrackMask = onMotionTrackMask,
+                        onCreateMaskLayer = onCreateMaskLayer
                     )
                     ActiveInspectorTab.SHAPE -> ShapeInspectorPane(
                         clip = clip,
@@ -623,6 +659,54 @@ fun InspectorWorkspacePanel(
                         isGridMode = isGridMode,
                         onToggleGridMode = onToggleGridMode,
                         onSetTransition = onSetTransition
+                    )
+                    ActiveInspectorTab.SCRIPT -> TextBasedEditingPanel(
+                        clip = clip,
+                        document = transcripts.firstOrNull { it.sourceClipId == clip.id },
+                        playheadMs = playheadMs,
+                        isProcessingAiTask = isProcessingAiTask,
+                        onTranscribeOffline = { onTranscribeClipToScript(clip.id) },
+                        onSeek = onSeek,
+                        onCutWords = { ids -> onCutTranscriptWords(clip.id, ids) },
+                        onRestoreWords = { ids -> onRestoreTranscriptWords(clip.id, ids) },
+                        onBatchCutFillers = { onBatchCutTranscriptFillers(clip.id) },
+                        onBatchCutPauses = { ms -> onBatchCutTranscriptPauses(clip.id, ms) },
+                        onExportSrt = { onExportTranscriptSrt(clip.id) }
+                    )
+                    ActiveInspectorTab.MULTICAM -> MulticamPodcastPanel(
+                        selectedClip = clip,
+                        multicamGroups = multicamGroups,
+                        availableAssets = availableAssets,
+                        isPlaying = isPlaying,
+                        onCreateGroupFromVideoAssets = onCreateMulticamGroup,
+                        onSyncByWaveform = onSyncMulticamByWaveform,
+                        onPunchAngleCut = onPunchMulticamAngleCut,
+                        onSwapClipAngle = onSwapClipMulticamAngle,
+                        onToggleAudioFollowsVideo = onToggleMulticamAudioFollowsVideo
+                    )
+                    ActiveInspectorTab.TRACKING -> ProTrackingAndCompositingPanel(
+                        clip = clip,
+                        allClips = allClips,
+                        virtualCamera3D = virtualCamera3D,
+                        isProcessingAiTask = isProcessingAiTask,
+                        onUpdateBlendMode = onUpdateBlendMode,
+                        onUpdateMatteMode = onUpdateMatteMode,
+                        onUpdateFrameInterp = onUpdateFrameInterp,
+                        onUpdateRoto = onUpdateRoto,
+                        onUpdateTracker = onUpdateTracker,
+                        onRunMotionTrack = onRunMotionTrack,
+                        onAttachClipToTracker = onAttachClipToTracker,
+                        onUpdateStabilization = onUpdateStabilization,
+                        onRunStabilize = onRunStabilize,
+                        onUpdateTransform3D = onUpdateTransform,
+                        onUpdateVirtualCamera3D = onUpdateVirtualCamera3D,
+                        onAddAdjustmentLayerTrack = onAddAdjustmentLayerTrack,
+                        onAnalyzeReelsReframe = onAnalyzeReelsReframe
+                    )
+                    ActiveInspectorTab.WARP -> WarpAndCornerPinPanel(
+                        clip = clip,
+                        onUpdateCornerPin = onUpdateCornerPin,
+                        onUpdateMeshWarp = onUpdateMeshWarp
                     )
                     else -> {
                         if (selectedEffect != null) {
@@ -1768,7 +1852,7 @@ private fun EffectResponseCurveCanvas(
                         val ratio = 1f + effect.secondaryParam * 7f
                         if (nx <= thresh) nx else thresh + (nx - thresh) / ratio
                     }
-                    EffectType.NOISE_REDUCTION, EffectType.VOICE_ISOLATION, EffectType.DE_ECHO, EffectType.REMOVE_SILENCE -> {
+                    EffectType.NOISE_REDUCTION, EffectType.VOICE_ISOLATION, EffectType.DE_REVERB, EffectType.REMOVE_SILENCE -> {
                         val gate = evalIntensity * 0.45f
                         if (nx < gate) nx * 0.25f else (nx - gate * 0.75f) / (1f - gate * 0.75f).coerceAtLeast(0.2f)
                     }
@@ -3231,7 +3315,7 @@ private fun audioTransitionColor(type: AudioTransitionType): Color = when (type)
 }
 
 @Composable
-private fun SegmentedPill(
+internal fun SegmentedPill(
     label: String,
     selected: Boolean,
     accentColor: Color,
@@ -3588,6 +3672,15 @@ private fun effectIcon(type: EffectType): ImageVector = when (type) {
     EffectType.PIXELATE -> Icons.Rounded.GridOn
     EffectType.MIRROR_FLIP -> Icons.Rounded.Flip
     EffectType.POSTERIZE -> Icons.Rounded.Contrast
+    EffectType.MOTION_BLUR -> Icons.Rounded.BlurOn
+    EffectType.ECHO_TRAIL -> Icons.Rounded.BlurCircular
+    EffectType.LIGHT_RAYS -> Icons.Rounded.Flare
+    EffectType.LENS_FLARE -> Icons.Rounded.Flare
+    EffectType.DISPLACEMENT -> Icons.Rounded.Waves
+    EffectType.HALATION -> Icons.Rounded.AutoAwesome
+    EffectType.CAMERA_SHAKE -> Icons.Rounded.Tv
+    EffectType.LIGHT_WRAP -> Icons.Rounded.AutoFixHigh
+    EffectType.EDGE_COLOR_MATCH -> Icons.Rounded.Colorize
     EffectType.EQ_PARAMETRIC -> Icons.Rounded.Equalizer
     EffectType.NOISE_REDUCTION -> Icons.Rounded.NoiseControlOff
     EffectType.NOISE_GATE -> Icons.Rounded.NoiseControlOff
@@ -3599,7 +3692,7 @@ private fun effectIcon(type: EffectType): ImageVector = when (type) {
     EffectType.AUTO_DUCK -> Icons.Rounded.SurroundSound
     EffectType.AUDIO_REVERB -> Icons.Rounded.AutoAwesome
     EffectType.AUDIO_ECHO -> Icons.Rounded.GraphicEq
-    EffectType.DE_ECHO -> Icons.Rounded.NoiseControlOff
+    EffectType.DE_REVERB -> Icons.Rounded.NoiseControlOff
     EffectType.CHORUS -> Icons.Rounded.Waves
     EffectType.FLANGER -> Icons.Rounded.Waves
     EffectType.PHASER -> Icons.Rounded.Waves
@@ -3611,7 +3704,7 @@ private fun effectIcon(type: EffectType): ImageVector = when (type) {
 }
 
 private fun effectBadgeColor(type: EffectType): Color = when (type) {
-    EffectType.NOISE_REDUCTION, EffectType.VOICE_ISOLATION, EffectType.NOISE_GATE, EffectType.DE_ECHO -> Color(0xFF06B6D4)
+    EffectType.NOISE_REDUCTION, EffectType.VOICE_ISOLATION, EffectType.NOISE_GATE, EffectType.DE_REVERB -> Color(0xFF06B6D4)
     EffectType.COMPRESSOR, EffectType.LIMITER, EffectType.TRANSIENT_SHAPER -> Color(0xFF8B5CF6)
     EffectType.AUDIO_REVERB, EffectType.AUDIO_ECHO, EffectType.CHORUS -> Color(0xFF3B82F6)
     EffectType.FLANGER, EffectType.PHASER, EffectType.STEREO_WIDENER -> Color(0xFF0EA5E9)
@@ -3624,6 +3717,10 @@ private fun effectBadgeColor(type: EffectType): Color = when (type) {
     EffectType.FILM_GRAIN, EffectType.ZOOM_DRIFT, EffectType.MIRROR_FLIP -> Color(0xFF6366F1)
     EffectType.CHROMA_KEY -> Color(0xFF22C55E)
     EffectType.PIXELATE, EffectType.POSTERIZE -> Color(0xFF14B8A6)
+    EffectType.MOTION_BLUR, EffectType.ECHO_TRAIL -> Color(0xFF38BDF8)
+    EffectType.LIGHT_RAYS, EffectType.LENS_FLARE, EffectType.HALATION -> Color(0xFFFBBF24)
+    EffectType.DISPLACEMENT, EffectType.CAMERA_SHAKE -> Color(0xFFF472B6)
+    EffectType.LIGHT_WRAP, EffectType.EDGE_COLOR_MATCH -> Color(0xFF34D399)
 }
 
 private fun presetsForEffect(type: EffectType): List<EffectPreset> {

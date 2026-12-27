@@ -55,7 +55,7 @@ data class OnnxModelStatus(
     val magicMaskSizeMb: Float = 0f,
     val downloadedModelIds: Set<String> = emptySet(),
     val modelSizesMb: Map<String, Float> = emptyMap(),
-    val activeTranscriptionModelId: String = "whisper_tiny_en"
+    val activeTranscriptionModelId: String = "whisper_base_en"
 )
 
 data class TranscriptionModelSpec(
@@ -124,9 +124,9 @@ object OnnxSpeechAndMaskEngine {
         ),
         TranscriptionModelSpec(
             id = "whisper_base_en",
-            displayName = "Whisper Base EN (FP16)",
-            subtitle = "English • Higher accuracy",
-            approxSizeMb = 92,
+            displayName = "Whisper Base EN (Bundled)",
+            subtitle = "English • Built-in offline accuracy",
+            approxSizeMb = 140,
             multilingual = false,
             encoderUrls = listOf(
                 "https://huggingface.co/onnx-community/whisper-base.en/resolve/main/onnx/encoder_model_fp16.onnx",
@@ -205,6 +205,83 @@ object OnnxSpeechAndMaskEngine {
             minEncoderBytes = 18_000_000L,
             expectedDecoderBytes = 108_000_000L,
             minDecoderBytes = 40_000_000L
+        ),
+        TranscriptionModelSpec(
+            id = "whisper_distil_small_en",
+            displayName = "Distil-Whisper Small EN (FP16)",
+            subtitle = "English • High accuracy & fast distilled decoder",
+            approxSizeMb = 370,
+            multilingual = false,
+            encoderUrls = listOf(
+                "https://huggingface.co/onnx-community/distil-small.en/resolve/main/onnx/encoder_model_fp16.onnx",
+                "https://huggingface.co/distil-whisper/distil-small.en/resolve/main/onnx/encoder_model_fp16.onnx",
+                "https://huggingface.co/onnx-community/distil-small.en/resolve/main/onnx/encoder_model.onnx"
+            ),
+            decoderUrls = listOf(
+                "https://huggingface.co/onnx-community/distil-small.en/resolve/main/onnx/decoder_model_fp16.onnx",
+                "https://huggingface.co/distil-whisper/distil-small.en/resolve/main/onnx/decoder_model_fp16.onnx",
+                "https://huggingface.co/onnx-community/distil-small.en/resolve/main/onnx/decoder_model.onnx"
+            ),
+            vocabUrls = listOf(
+                "https://huggingface.co/onnx-community/distil-small.en/resolve/main/vocab.json",
+                "https://huggingface.co/onnx-community/distil-small.en/resolve/main/tokenizer.json"
+            ),
+            expectedEncoderBytes = 176_000_000L,
+            minEncoderBytes = 80_000_000L,
+            expectedDecoderBytes = 195_000_000L,
+            minDecoderBytes = 80_000_000L
+        ),
+        TranscriptionModelSpec(
+            id = "whisper_small_en",
+            displayName = "Whisper Small EN (FP16)",
+            subtitle = "English • Studio accuracy (best EN)",
+            approxSizeMb = 484,
+            multilingual = false,
+            encoderUrls = listOf(
+                "https://huggingface.co/Xenova/whisper-small.en/resolve/main/onnx/encoder_model_fp16.onnx",
+                "https://huggingface.co/onnx-community/whisper-small.en/resolve/main/onnx/encoder_model_fp16.onnx",
+                "https://huggingface.co/Xenova/whisper-small.en/resolve/main/onnx/encoder_model.onnx"
+            ),
+            decoderUrls = listOf(
+                "https://huggingface.co/Xenova/whisper-small.en/resolve/main/onnx/decoder_model_fp16.onnx",
+                "https://huggingface.co/onnx-community/whisper-small.en/resolve/main/onnx/decoder_model_fp16.onnx",
+                "https://huggingface.co/Xenova/whisper-small.en/resolve/main/onnx/decoder_model.onnx"
+            ),
+            vocabUrls = listOf(
+                "https://huggingface.co/Xenova/whisper-small.en/resolve/main/vocab.json",
+                "https://huggingface.co/onnx-community/whisper-small.en/resolve/main/vocab.json",
+                "https://huggingface.co/Xenova/whisper-small.en/resolve/main/tokenizer.json"
+            ),
+            expectedEncoderBytes = 176_000_000L,
+            minEncoderBytes = 80_000_000L,
+            expectedDecoderBytes = 308_000_000L,
+            minDecoderBytes = 120_000_000L
+        ),
+        TranscriptionModelSpec(
+            id = "whisper_small_multi",
+            displayName = "Whisper Small Multi (FP16)",
+            subtitle = "99 Languages • Studio multilingual accuracy",
+            approxSizeMb = 486,
+            multilingual = true,
+            encoderUrls = listOf(
+                "https://huggingface.co/Xenova/whisper-small/resolve/main/onnx/encoder_model_fp16.onnx",
+                "https://huggingface.co/onnx-community/whisper-small/resolve/main/onnx/encoder_model_fp16.onnx",
+                "https://huggingface.co/Xenova/whisper-small/resolve/main/onnx/encoder_model.onnx"
+            ),
+            decoderUrls = listOf(
+                "https://huggingface.co/Xenova/whisper-small/resolve/main/onnx/decoder_model_fp16.onnx",
+                "https://huggingface.co/onnx-community/whisper-small/resolve/main/onnx/decoder_model_fp16.onnx",
+                "https://huggingface.co/Xenova/whisper-small/resolve/main/onnx/decoder_model.onnx"
+            ),
+            vocabUrls = listOf(
+                "https://huggingface.co/Xenova/whisper-small/resolve/main/vocab.json",
+                "https://huggingface.co/onnx-community/whisper-small/resolve/main/vocab.json",
+                "https://huggingface.co/Xenova/whisper-small/resolve/main/tokenizer.json"
+            ),
+            expectedEncoderBytes = 176_000_000L,
+            minEncoderBytes = 80_000_000L,
+            expectedDecoderBytes = 308_000_000L,
+            minDecoderBytes = 120_000_000L
         )
     )
 
@@ -367,7 +444,50 @@ object OnnxSpeechAndMaskEngine {
         }.getOrDefault(false)
     }
 
-    fun getStatus(context: Context, activeModelId: String = "whisper_tiny_en"): OnnxModelStatus =
+    const val BUNDLED_WHISPER_MODEL_ID = "whisper_base_en"
+    private const val BUNDLED_WHISPER_ASSET_DIR = "onnx_models/whisper/whisper_base_en"
+
+    fun hasBundledWhisperAsset(context: Context): Boolean = runCatching {
+        val list = context.assets.list(BUNDLED_WHISPER_ASSET_DIR) ?: return@runCatching false
+        "encoder.onnx" in list && "decoder.onnx" in list && "vocab.json" in list
+    }.getOrDefault(false)
+
+    fun ensureBundledWhisperExtracted(
+        context: Context,
+        onProgress: ((Int, String) -> Unit)? = null
+    ): Boolean {
+        val targetDir = whisperModelDir(context, BUNDLED_WHISPER_MODEL_ID)
+        val enc = File(targetDir, "encoder.onnx")
+        val dec = File(targetDir, "decoder.onnx")
+        val voc = File(targetDir, "vocab.json")
+        if (enc.exists() && enc.length() > 20_000_000L &&
+            dec.exists() && dec.length() > 50_000_000L &&
+            voc.exists() && voc.length() > 100_000L
+        ) {
+            return true
+        }
+        if (!hasBundledWhisperAsset(context)) return false
+        return runCatching {
+            val files = listOf("vocab.json" to voc, "encoder.onnx" to enc, "decoder.onnx" to dec)
+            files.forEachIndexed { idx, (assetName, dest) ->
+                onProgress?.invoke(2 + idx * 4, "Preparing bundled Whisper Base EN ($assetName)...")
+                val tmp = File(targetDir, "${dest.name}.part")
+                context.assets.open("$BUNDLED_WHISPER_ASSET_DIR/$assetName").use { input ->
+                    FileOutputStream(tmp).use { out ->
+                        input.copyTo(out, bufferSize = 64 * 1024)
+                    }
+                }
+                if (dest.exists()) dest.delete()
+                if (!tmp.renameTo(dest)) {
+                    tmp.copyTo(dest, overwrite = true)
+                    tmp.delete()
+                }
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    fun getStatus(context: Context, activeModelId: String = BUNDLED_WHISPER_MODEL_ID): OnnxModelStatus =
         runCatching {
             val dir = modelsDir(context)
             val downloadedIds = LinkedHashSet<String>()
@@ -381,10 +501,14 @@ object OnnxSpeechAndMaskEngine {
                 if (ok) {
                     downloadedIds.add(spec.id)
                     sizeMap[spec.id] = (enc.length() + dec.length() + voc.length()) / (1024f * 1024f)
+                } else if (spec.id == BUNDLED_WHISPER_MODEL_ID && hasBundledWhisperAsset(context)) {
+                    downloadedIds.add(spec.id)
+                    sizeMap[spec.id] = spec.approxSizeMb.toFloat()
                 }
             }
 
             val resolvedActive = if (activeModelId in downloadedIds) activeModelId
+            else if (BUNDLED_WHISPER_MODEL_ID in downloadedIds) BUNDLED_WHISPER_MODEL_ID
             else downloadedIds.firstOrNull() ?: activeModelId
 
             val u2 = File(dir, "u2netp.onnx")
@@ -631,20 +755,27 @@ object OnnxSpeechAndMaskEngine {
         context: Context,
         audioClips: List<TimelineClip>,
         targetTrackId: String,
-        modelId: String = "whisper_tiny_en",
+        modelId: String = BUNDLED_WHISPER_MODEL_ID,
         wordsPerClip: Int = 4,
         onProgress: (Int, String) -> Unit
     ): TranscriptionResult = withContext(Dispatchers.Default) {
+        if (modelId == BUNDLED_WHISPER_MODEL_ID || getStatus(context, modelId).downloadedModelIds.isEmpty()) {
+            ensureBundledWhisperExtracted(context, onProgress)
+        }
         val status = getStatus(context, modelId)
         val chosenId = if (modelId in status.downloadedModelIds) modelId
+        else if (BUNDLED_WHISPER_MODEL_ID in status.downloadedModelIds) BUNDLED_WHISPER_MODEL_ID
         else status.downloadedModelIds.firstOrNull()
             ?: return@withContext TranscriptionResult(
                 captions = emptyList(),
                 usedOnnx = false,
-                errorMessage = "Download a Whisper AI model in Settings -> AI or pick one to download first."
+                errorMessage = "Bundled Whisper Base EN model unavailable. Download a model in Settings -> AI."
             )
 
         val spec = specForId(chosenId)
+        if (spec.id == BUNDLED_WHISPER_MODEL_ID) {
+            ensureBundledWhisperExtracted(context, onProgress)
+        }
         val (encFile, decFile, vocFile) = resolveModelFiles(context, spec.id)
 
         val envAttempt = runCatching { OrtEnvironment.getEnvironment() }

@@ -644,21 +644,24 @@ class CweaverNewFeaturesTest {
     }
 
     @Test
-    fun `DE_ECHO exposes presets and attenuates reverberant audio tail`() {
-        val presets = DspAudioEngine.presetsForEffect(EffectType.DE_ECHO)
-        assertEquals(3, presets.size)
-        assertTrue(EffectType.DE_ECHO.isAudioEffect)
+    fun `DE_REVERB exposes presets and attenuates reverberant room tail`() {
+        val presets = DspAudioEngine.presetsForEffect(EffectType.DE_REVERB)
+        assertEquals(4, presets.size)
+        assertTrue(EffectType.DE_REVERB.isAudioEffect)
+        assertFalse(EffectType.entries.any { it.name == "DE_ECHO" })
 
         val sr = 48000
         val frames = sr / 2
         val samples = FloatArray(frames * 2)
-        // Brief vocal burst followed by a quiet decaying echo tail
+        // Brief vocal burst (mid + low-mid body) followed by a diffuse decaying room tail
         for (i in 0 until frames) {
-            val env = if (i < 4800) 0.7f else 0.08f * kotlin.math.exp(-(i - 4800).toFloat() / 8000f)
-            val s = (env * kotlin.math.sin(2.0 * Math.PI * 440.0 * i / sr)).toFloat()
+            val env = if (i < 4800) 0.72f else 0.09f * kotlin.math.exp(-(i - 4800).toFloat() / 9000f)
+            val s = (env * (0.7f * kotlin.math.sin(2.0 * Math.PI * 320.0 * i / sr) +
+                0.3f * kotlin.math.sin(2.0 * Math.PI * 1400.0 * i / sr))).toFloat()
             samples[i * 2] = s
             samples[i * 2 + 1] = s
         }
+        val burstBefore = samples.sliceArray(1000 * 2 until 4200 * 2).map { kotlin.math.abs(it) }.average()
         val tailBefore = samples.sliceArray(9600 * 2 until frames * 2).map { kotlin.math.abs(it) }.average()
 
         val clip = TimelineClip(
@@ -667,11 +670,11 @@ class CweaverNewFeaturesTest {
             sourceDurationMs = 2000L,
             effects = listOf(
                 ClipEffect(
-                    id = "fx_de_echo",
-                    type = EffectType.DE_ECHO,
-                    intensity = 0.85f,
-                    secondaryParam = 0.55f,
-                    tertiaryParam = 0.7f,
+                    id = "fx_de_reverb",
+                    type = EffectType.DE_REVERB,
+                    intensity = 0.88f,
+                    secondaryParam = 0.75f,
+                    tertiaryParam = 0.68f,
                     rangeStartMs = 0L,
                     rangeEndMs = 2000L
                 )
@@ -679,9 +682,11 @@ class CweaverNewFeaturesTest {
         )
         val processor = DspAudioEngine.ClipDspChain(sr)
         processor.processInterleavedStereo(samples, frames, clip, 0L, false)
+        val burstAfter = samples.sliceArray(1000 * 2 until 4200 * 2).map { kotlin.math.abs(it) }.average()
         val tailAfter = samples.sliceArray(9600 * 2 until frames * 2).map { kotlin.math.abs(it) }.average()
 
-        assertTrue("DE_ECHO should reduce echo tail energy ($tailAfter < $tailBefore)", tailAfter < tailBefore)
+        assertTrue("DE_REVERB should significantly reduce room tail energy ($tailAfter < $tailBefore)", tailAfter < tailBefore * 0.78)
+        assertTrue("DE_REVERB should preserve direct speech burst ($burstAfter vs $burstBefore)", burstAfter > burstBefore * 0.45)
         assertTrue(samples.all { it.isFinite() })
     }
 
@@ -810,12 +815,12 @@ class CweaverNewFeaturesTest {
             if (type == EffectType.ZOOM_DRIFT) {
                 assertEquals("ZOOM_DRIFT is handled geometrically in RenderMath", 0, code)
             } else {
-                assertTrue("Visual effect $type must have fxCode in 1..13, got $code", code in 1..13)
+                assertTrue("Visual effect $type must have fxCode in 1..22, got $code", code in 1..22)
                 expectedCodes.add(code)
             }
         }
-        assertEquals("Expected all 13 shader FX codes to be mapped", (1..13).toSet(), expectedCodes)
-        for (code in 1..13) {
+        assertEquals("Expected all 22 shader FX codes to be mapped", (1..22).toSet(), expectedCodes)
+        for (code in 1..22) {
             assertTrue(
                 "VISUAL_FX_FRAGMENT must handle uFxType == $code",
                 ShaderLib.VISUAL_FX_FRAGMENT.contains("uFxType == $code")
@@ -1118,5 +1123,89 @@ class CweaverNewFeaturesTest {
                 privateDirs
             )
         )
+    }
+
+    @Test
+    fun `true crop shrinks gizmo without zooming and shifts center accurately`() {
+        val clip = TimelineClip(
+            id = "c_crop", assetId = "a", trackId = "v1", name = "Clip",
+            type = MediaType.VIDEO, uriString = "", startTimeMs = 0L, durationMs = 4000L,
+            sourceDurationMs = 4000L, sourceWidth = 1000, sourceHeight = 1000
+        )
+        val full = TransformMath.computeGizmoGeometry(clip, ClipTransform(), 1000f, 1000f)
+        // Crop 20% off left, 0% off right, 10% off top, 30% off bottom
+        val croppedTr = ClipTransform(cropLeft = 0.20f, cropRight = 0.0f, cropTop = 0.10f, cropBottom = 0.30f)
+        val cropped = TransformMath.computeGizmoGeometry(clip, croppedTr, 1000f, 1000f)
+
+        // True crop must shrink width to 80% (halfWidth 400) and height to 60% (halfHeight 300), NOT zoom back to 500
+        assertEquals(500f, full.halfWidth, 0.5f)
+        assertEquals(500f, full.halfHeight, 0.5f)
+        assertEquals(400f, cropped.halfWidth, 0.5f)
+        assertEquals(300f, cropped.halfHeight, 0.5f)
+        // Center shifts right by (0.20-0.0)/2 * 1000 = +100 and up by (0.10-0.30)/2 * 1000 = -100
+        assertEquals(600f, cropped.centerX, 0.5f)
+        assertEquals(400f, cropped.centerY, 0.5f)
+    }
+
+    @Test
+    fun `optical bokeh CINEMA_DOF shader and presets expose aperture depth and tilt-shift`() {
+        val presets = DspAudioEngine.presetsForEffect(EffectType.CINEMA_DOF)
+        assertEquals(3, presets.size)
+        assertEquals("Aperture", EffectType.CINEMA_DOF.param1Label)
+        assertEquals("Focus Depth", EffectType.CINEMA_DOF.param2Label)
+        assertEquals("Tilt-Shift", EffectType.CINEMA_DOF.param3Label)
+        assertEquals(3, com.example.render.gl.ShaderLib.fxCode(EffectType.CINEMA_DOF))
+        assertTrue(com.example.render.gl.ShaderLib.VISUAL_FX_FRAGMENT.contains("bokehW"))
+        assertTrue(com.example.render.gl.ShaderLib.VISUAL_FX_FRAGMENT.contains("tiltD"))
+    }
+
+    @Test
+    fun `linked mask layer track composites above middle text track in RenderMath`() {
+        val baseTrack = TimelineTrack(id = "v1", label = "V1", linkedMatteTrackId = "m1")
+        val textTrack = TimelineTrack(id = "t1", label = "T1", category = TrackCategory.TEXT)
+        val matteTrack = TimelineTrack(
+            id = "m1", label = "Mask · Subject",
+            isMuted = true, volume = 0f,
+            isMaskLayerTrack = true, linkedMatteTrackId = "v1"
+        )
+        val baseClip = TimelineClip(
+            id = "c_base", assetId = "a1", trackId = "v1", name = "Base",
+            type = MediaType.VIDEO, uriString = "file:///tmp/v.mp4",
+            startTimeMs = 0L, durationMs = 4000L, sourceDurationMs = 4000L
+        )
+        val textClip = TimelineClip(
+            id = "c_text", assetId = "at", trackId = "t1", name = "Title",
+            type = MediaType.TEXT, uriString = "", textContent = "BEHIND",
+            startTimeMs = 0L, durationMs = 4000L, sourceDurationMs = 4000L
+        )
+        val matteClip = baseClip.copy(
+            id = "c_matte", trackId = "m1", muted = true, volume = 0f,
+            masks = listOf(ClipMask(type = MaskType.MAGIC_AI, scope = com.example.model.MaskScope.ALPHA_CUTOUT))
+        )
+        val project = com.example.render.RenderProject(
+            width = 1080, height = 1920, fps = 30,
+            tracks = listOf(matteTrack, textTrack, baseTrack),
+            clips = listOf(baseClip, textClip, matteClip),
+            assets = emptyMap()
+        )
+        val layers = com.example.render.RenderMath.layers(project, 1000L)
+        assertEquals(listOf("c_base", "c_text", "c_matte"), layers.map { it.clipId })
+        assertTrue(matteTrack.isMaskLayerTrack)
+        assertEquals(1, layers.last().masks.size)
+        assertEquals(com.example.model.MaskScope.ALPHA_CUTOUT, layers.last().masks.first().scope)
+    }
+
+    @Test
+    fun `expanded whisper transcription models have unique ids and valid standalone https urls`() {
+        val models = com.example.engine.OnnxSpeechAndMaskEngine.WHISPER_MODELS
+        assertEquals(models.size, models.map { it.id }.toSet().size)
+        assertTrue(models.any { it.id == "whisper_distil_small_en" && !it.multilingual })
+        assertTrue(models.any { it.id == "whisper_small_en" && !it.multilingual })
+        assertTrue(models.any { it.id == "whisper_small_multi" && it.multilingual })
+        models.forEach { spec ->
+            assertTrue("${spec.id} encoder URLs must be HTTPS", spec.encoderUrls.all { it.startsWith("https://") })
+            assertTrue("${spec.id} decoder URLs must be HTTPS", spec.decoderUrls.all { it.startsWith("https://") })
+            assertFalse("${spec.id} first decoder must not be merged", spec.decoderUrls.first().contains("merged"))
+        }
     }
 }

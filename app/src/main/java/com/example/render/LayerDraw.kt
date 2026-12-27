@@ -32,7 +32,15 @@ data class LayerDraw(
     val chromaKeyHex: Long,
     val masks: List<ClipMask>,
     val transition: TransitionDraw?,
-    val overlay: OverlayDraw?
+    val overlay: OverlayDraw?,
+    val blendMode: com.example.model.BlendMode = com.example.model.BlendMode.NORMAL,
+    val matteMode: com.example.model.MatteMode = com.example.model.MatteMode.ALPHA,
+    val isAdjustmentLayer: Boolean = false,
+    val linkedMatteTrackId: String? = null,
+    val cornerPin: com.example.model.CornerPinSpec? = null,
+    val meshWarp: com.example.model.MeshWarpSpec? = null,
+    val roto: com.example.model.RotoRefinement? = null,
+    val frameInterpolation: com.example.model.FrameInterpolationMode = com.example.model.FrameInterpolationMode.NEAREST
 )
 
 /** Where the pixels for a layer come from. */

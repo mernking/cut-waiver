@@ -171,7 +171,9 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
     }
 
     private fun isTimeAnimatedFx(type: EffectType): Boolean =
-        type == EffectType.FILM_GRAIN || type == EffectType.GLITCH_VHS
+        type == EffectType.FILM_GRAIN || type == EffectType.GLITCH_VHS ||
+            type == EffectType.ECHO_TRAIL || type == EffectType.DISPLACEMENT ||
+            type == EffectType.CAMERA_SHAKE || type == EffectType.HALATION
 
     private fun scheduleDraw() {
         val h = handler ?: return
@@ -293,6 +295,7 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
         val uTex = GLES20.glGetUniformLocation(id, "uTex")
         val uTexMatrix = GLES20.glGetUniformLocation(id, "uTexMatrix")
         val uCornerRadius = GLES20.glGetUniformLocation(id, "uCornerRadius")
+        val uCropRect = GLES20.glGetUniformLocation(id, "uCropRect")
         val uQuadSize = GLES20.glGetUniformLocation(id, "uQuadSize")
     }
 
@@ -301,6 +304,7 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
         val aUv = GLES20.glGetAttribLocation(id, "aUv")
         val uTex = GLES20.glGetUniformLocation(id, "uTex")
         val uCornerRadius = GLES20.glGetUniformLocation(id, "uCornerRadius")
+        val uCropRect = GLES20.glGetUniformLocation(id, "uCropRect")
         val uQuadSize = GLES20.glGetUniformLocation(id, "uQuadSize")
     }
 
@@ -311,9 +315,11 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             varying vec2 vUv;
             varying vec2 vLocal;
             uniform mat4 uTexMatrix;
+            uniform vec4 uCropRect;
             void main() {
                 vUv = (uTexMatrix * vec4(aUv, 0.0, 1.0)).xy;
-                vLocal = aPos * 0.5 + 0.5;
+                vec2 span = max(uCropRect.zw - uCropRect.xy, vec2(0.001));
+                vLocal = ((aPos * 0.5 + 0.5) - uCropRect.xy) / span;
                 gl_Position = vec4(aPos, 0.0, 1.0);
             }
         """
@@ -347,9 +353,11 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             attribute vec2 aUv;
             varying vec2 vUv;
             varying vec2 vLocal;
+            uniform vec4 uCropRect;
             void main() {
                 vUv = aUv;
-                vLocal = aPos * 0.5 + 0.5;
+                vec2 span = max(uCropRect.zw - uCropRect.xy, vec2(0.001));
+                vLocal = ((aPos * 0.5 + 0.5) - uCropRect.xy) / span;
                 gl_Position = vec4(aPos, 0.0, 1.0);
             }
         """
@@ -551,11 +559,17 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             val uMax = (1f - cr).coerceIn(uMin + 0.1f, 1f)
             val vMin = cb.coerceIn(0f, 0.48f)
             val vMax = (1f - ct).coerceIn(vMin + 0.1f, 1f)
+            // True crop: shrink the rendered quad to its exact uncropped NDC sub-rect so
+            // cropping slices off edges without zooming and keeps masks 1:1 aligned.
+            val xMin = -1f + 2f * uMin
+            val xMax = -1f + 2f * uMax
+            val yMin = -1f + 2f * vMin
+            val yMax = -1f + 2f * vMax
             outQuadBuf.clear()
-            outQuadBuf.put(-1f); outQuadBuf.put(-1f); outQuadBuf.put(uMin); outQuadBuf.put(vMin)
-            outQuadBuf.put( 1f); outQuadBuf.put(-1f); outQuadBuf.put(uMax); outQuadBuf.put(vMin)
-            outQuadBuf.put(-1f); outQuadBuf.put( 1f); outQuadBuf.put(uMin); outQuadBuf.put(vMax)
-            outQuadBuf.put( 1f); outQuadBuf.put( 1f); outQuadBuf.put(uMax); outQuadBuf.put(vMax)
+            outQuadBuf.put(xMin); outQuadBuf.put(yMin); outQuadBuf.put(uMin); outQuadBuf.put(vMin)
+            outQuadBuf.put(xMax); outQuadBuf.put(yMin); outQuadBuf.put(uMax); outQuadBuf.put(vMin)
+            outQuadBuf.put(xMin); outQuadBuf.put(yMax); outQuadBuf.put(uMin); outQuadBuf.put(vMax)
+            outQuadBuf.put(xMax); outQuadBuf.put(yMax); outQuadBuf.put(uMax); outQuadBuf.put(vMax)
             outQuadBuf.position(0)
         }
 
@@ -631,6 +645,14 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
 
             updateOutQuad(cl, ct, cr, cb)
 
+            val uMinCrop = cl.coerceIn(0f, 0.48f)
+            val uMaxCrop = (1f - cr).coerceIn(uMinCrop + 0.1f, 1f)
+            val vMinCrop = cb.coerceIn(0f, 0.48f)
+            val vMaxCrop = (1f - ct).coerceIn(vMinCrop + 0.1f, 1f)
+            val hasCrop = uMinCrop > 0.001f || vMinCrop > 0.001f || uMaxCrop < 0.999f || vMaxCrop < 0.999f
+            val cropQuadW = (width * (uMaxCrop - uMinCrop)).coerceAtLeast(1f)
+            val cropQuadH = (height * (vMaxCrop - vMinCrop)).coerceAtLeast(1f)
+
             val needsShading = !gradeSnapshot.isNeutral || fxSnapshot.isNotEmpty() || masksSnapshot.isNotEmpty()
             if (!needsShading) {
                 // Fast single-pass path: sample decoded OES texture directly to the window surface.
@@ -638,16 +660,19 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
                 GLES20.glViewport(0, 0, width, height)
                 GLES20.glDisable(GLES20.GL_BLEND)
                 if (hasOesFrame) {
-                    if (cRad > 0.001f) {
+                    if (hasCrop || cRad > 0.001f) {
                         GLES20.glClearColor(0f, 0f, 0f, 0f)
                         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                    }
+                    if (cRad > 0.001f) {
                         GLES20.glUseProgram(roundOesProg.id)
                         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
                         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oes)
                         GLES20.glUniform1i(roundOesProg.uTex, 0)
                         GLES20.glUniformMatrix4fv(roundOesProg.uTexMatrix, 1, false, texMatrix, 0)
                         GLES20.glUniform1f(roundOesProg.uCornerRadius, cRad)
-                        GLES20.glUniform2f(roundOesProg.uQuadSize, width.toFloat(), height.toFloat())
+                        if (roundOesProg.uCropRect >= 0) GLES20.glUniform4f(roundOesProg.uCropRect, uMinCrop, vMinCrop, uMaxCrop, vMaxCrop)
+                        GLES20.glUniform2f(roundOesProg.uQuadSize, cropQuadW, cropQuadH)
                         drawQuadBuf(outQuadBuf, roundOesProg.aPos, roundOesProg.aUv)
                     } else {
                         GLES20.glUseProgram(oesProg.id)
@@ -704,6 +729,7 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
                 GLES20.glUseProgram(blitProg.id)
                 bindTex2D(textureA, 0, blitProg.uTex)
                 if (blitProg.uCornerRadius >= 0) GLES20.glUniform1f(blitProg.uCornerRadius, 0f)
+                if (blitProg.uCropRect >= 0) GLES20.glUniform4f(blitProg.uCropRect, 0f, 0f, 1f, 1f)
                 if (blitProg.uQuadSize >= 0) GLES20.glUniform2f(blitProg.uQuadSize, fboWidth.toFloat(), fboHeight.toFloat())
                 drawQuadCached(blitProg.aPos, blitProg.aUv)
             }
@@ -745,14 +771,15 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
             GLES20.glViewport(0, 0, width, height)
             GLES20.glDisable(GLES20.GL_BLEND)
-            if (cRad > 0.001f || hasCutoutMasks || fxSnapshot.any { it.type == EffectType.CHROMA_KEY }) {
+            if (hasCrop || cRad > 0.001f || hasCutoutMasks || fxSnapshot.any { it.type == EffectType.CHROMA_KEY }) {
                 GLES20.glClearColor(0f, 0f, 0f, 0f)
                 GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
             }
             GLES20.glUseProgram(blitProg.id)
             bindTex2D(curTex, 0, blitProg.uTex)
             if (blitProg.uCornerRadius >= 0) GLES20.glUniform1f(blitProg.uCornerRadius, cRad)
-            if (blitProg.uQuadSize >= 0) GLES20.glUniform2f(blitProg.uQuadSize, width.toFloat(), height.toFloat())
+            if (blitProg.uCropRect >= 0) GLES20.glUniform4f(blitProg.uCropRect, uMinCrop, vMinCrop, uMaxCrop, vMaxCrop)
+            if (blitProg.uQuadSize >= 0) GLES20.glUniform2f(blitProg.uQuadSize, cropQuadW, cropQuadH)
             drawQuadBuf(outQuadBuf, blitProg.aPos, blitProg.aUv)
 
             egl.swapBuffers(window)

@@ -104,10 +104,11 @@ class NewFeaturesAndFixesTest {
         assertEquals(0.125f, mid.cropBottom, 1e-3f)
 
         val end = TransformMath.evaluateAt(clip, 1000L)
-        // Cropped effective source is 600x1000 inside 1000x1000 canvas -> gizmo covers 600x1000
+        // True crop (no zooming): uncropped 1000x2000 fits into 1000x1000 as 500x1000.
+        // Cropping 20% left/right (keep 60% W) and 25% top/bottom (keep 50% H) yields 300x500.
         val gizmo = TransformMath.computeGizmoGeometry(clip, end, 1000f, 1000f)
-        assertEquals(300f, gizmo.halfWidth, 1e-2f)
-        assertEquals(500f, gizmo.halfHeight, 1e-2f)
+        assertEquals(150f, gizmo.halfWidth, 1e-2f)
+        assertEquals(250f, gizmo.halfHeight, 1e-2f)
 
         val exportLayout = ExportLayoutCalculator.computeClipExportLayout(
             clip = clip,
@@ -117,8 +118,8 @@ class NewFeaturesAndFixesTest {
             exportWidth = 2000,
             exportHeight = 2000
         )
-        assertEquals(1200f, exportLayout.targetPixelWidth, 1e-2f)
-        assertEquals(2000f, exportLayout.targetPixelHeight, 1e-2f)
+        assertEquals(600f, exportLayout.targetPixelWidth, 1e-2f)
+        assertEquals(1000f, exportLayout.targetPixelHeight, 1e-2f)
 
         // Cropped UV quad maps inner crop window for both bitmap (flipV=false) and video (flipV=true)
         val bmpVerts = Compositor.computeQuadVertices(

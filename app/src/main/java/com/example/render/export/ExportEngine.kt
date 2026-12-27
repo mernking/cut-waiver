@@ -62,15 +62,22 @@ class ExportEngine(private val context: Context) {
         val ext = settings.format.extension
         val outFile = File(stagingDir, "${safeName}_${System.currentTimeMillis() % 10000}.$ext")
 
-        val rawW = if (settings.resolutionPreset == ResolutionPreset.TIMELINE) {
+        val baseW = if (settings.resolutionPreset == ResolutionPreset.TIMELINE) {
             project.width
         } else {
             settings.effectiveWidth
         }
-        val rawH = if (settings.resolutionPreset == ResolutionPreset.TIMELINE) {
+        val baseH = if (settings.resolutionPreset == ResolutionPreset.TIMELINE) {
             project.height
         } else {
             settings.effectiveHeight
+        }
+        val (rawW, rawH) = if (settings.autoReframeToReels && baseW >= baseH) {
+            val shortSide = baseH.coerceAtLeast(360)
+            val portraitH = (shortSide * 16) / 9
+            shortSide to portraitH
+        } else {
+            baseW to baseH
         }
         val outW = (rawW.coerceAtLeast(16) and 1.inv()).coerceAtLeast(16)
         val outH = (rawH.coerceAtLeast(16) and 1.inv()).coerceAtLeast(16)

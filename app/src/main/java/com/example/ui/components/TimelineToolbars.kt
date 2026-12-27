@@ -800,6 +800,34 @@ fun ContextualBottomToolbar(
                         testTag = "toolbar_clip_masks"
                     )
                     ToolbarPill(
+                        icon = Icons.Rounded.CenterFocusStrong,
+                        label = "Track",
+                        highlighted = activeInspectorTab == ActiveInspectorTab.TRACKING,
+                        onClick = { onOpenInspectorTab(ActiveInspectorTab.TRACKING) },
+                        testTag = "toolbar_clip_tracking"
+                    )
+                    ToolbarPill(
+                        icon = Icons.Rounded.AutoFixHigh,
+                        label = "Warp",
+                        highlighted = activeInspectorTab == ActiveInspectorTab.WARP,
+                        onClick = { onOpenInspectorTab(ActiveInspectorTab.WARP) },
+                        testTag = "toolbar_clip_warp"
+                    )
+                    ToolbarPill(
+                        icon = Icons.Rounded.GraphicEq,
+                        label = "Script",
+                        highlighted = activeInspectorTab == ActiveInspectorTab.SCRIPT,
+                        onClick = { onOpenInspectorTab(ActiveInspectorTab.SCRIPT) },
+                        testTag = "toolbar_clip_script"
+                    )
+                    ToolbarPill(
+                        icon = Icons.Rounded.AutoAwesome,
+                        label = "Multicam",
+                        highlighted = activeInspectorTab == ActiveInspectorTab.MULTICAM,
+                        onClick = { onOpenInspectorTab(ActiveInspectorTab.MULTICAM) },
+                        testTag = "toolbar_clip_multicam"
+                    )
+                    ToolbarPill(
                         icon = Icons.Rounded.OpenWith,
                         label = "Transform",
                         highlighted = activeInspectorTab == ActiveInspectorTab.TRANSFORM,

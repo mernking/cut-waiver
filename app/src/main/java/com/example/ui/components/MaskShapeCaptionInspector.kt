@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FontDownload
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sync
@@ -61,6 +62,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RangeSlider
@@ -131,7 +133,8 @@ fun MaskInspectorPane(
     onToggleMaskKeyframe: (String) -> Unit,
     onPrevMaskKeyframe: (String) -> Unit,
     onNextMaskKeyframe: (String) -> Unit,
-    onMotionTrackMask: (String) -> Unit
+    onMotionTrackMask: (String) -> Unit,
+    onCreateMaskLayer: (String) -> Unit = {}
 ) {
     val colors = LocalGradenColors.current
     val activeMask = clip.masks.firstOrNull { it.id == selectedMaskId } ?: clip.masks.firstOrNull()
@@ -296,6 +299,29 @@ fun MaskInspectorPane(
                     Icon(Icons.Rounded.CenterFocusStrong, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.size(6.dp))
                     Text(if (isProcessingAiTask) "Tracking frames..." else "Auto Motion Track Across Clip")
+                }
+            }
+
+            if (clip.type == MediaType.VIDEO || clip.type == MediaType.IMAGE) {
+                OutlinedButton(
+                    onClick = { onCreateMaskLayer(activeMask.id) },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("mask_create_layer_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Layers,
+                        contentDescription = null,
+                        tint = colors.accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.size(6.dp))
+                    Text(
+                        text = "Create Linked Mask Layer",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.accent
+                    )
                 }
             }
 

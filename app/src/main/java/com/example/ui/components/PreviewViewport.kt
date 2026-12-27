@@ -283,11 +283,7 @@ private fun TimelineVideoLane(
     val detectedBaseAspect = playerVideoAspect?.let { pAsp ->
         if (abs(clipRawAspect - pAsp) > 0.08f) pAsp else clipRawAspect
     } ?: clipRawAspect
-    val sourceAspect = (
-        detectedBaseAspect *
-            (1f - transform.cropLeft - transform.cropRight).coerceAtLeast(0.10f) /
-            (1f - transform.cropTop - transform.cropBottom).coerceAtLeast(0.10f)
-        ).coerceIn(0.05f, 20f)
+    val sourceAspect = detectedBaseAspect.coerceIn(0.05f, 20f)
     val projectAspect = projectWidth.coerceAtLeast(1).toFloat() / projectHeight.coerceAtLeast(1)
     val fitX = if (sourceAspect < projectAspect) sourceAspect / projectAspect else 1f
     val fitY = if (sourceAspect > projectAspect) projectAspect / sourceAspect else 1f
@@ -457,33 +453,32 @@ private fun sampleBitmapColorAt(
 private fun cropBitmapNormalized(bmp: Bitmap, tr: ClipTransform): Bitmap {
     val c = tr.clampedCrop()
     if (!c.hasCrop) return bmp
+    // Preserve full uncropped dimensions so ContentScale.Fit never zooms the cropped sub-rect
+    // back up to fill the frame; cut outside pixels cleanly to transparency instead.
     val left = (bmp.width * c.cropLeft).toInt().coerceIn(0, (bmp.width - 2).coerceAtLeast(0))
     val top = (bmp.height * c.cropTop).toInt().coerceIn(0, (bmp.height - 2).coerceAtLeast(0))
     val right = (bmp.width * (1f - c.cropRight)).toInt().coerceIn(left + 1, bmp.width.coerceAtLeast(1))
     val bottom = (bmp.height * (1f - c.cropBottom)).toInt().coerceIn(top + 1, bmp.height.coerceAtLeast(1))
     val w = (right - left).coerceAtLeast(1)
     val h = (bottom - top).coerceAtLeast(1)
-    val cropped = if (left == 0 && top == 0 && w == bmp.width && h == bmp.height) {
-        bmp
-    } else {
-        runCatching { Bitmap.createBitmap(bmp, left, top, w, h) }.getOrDefault(bmp)
-    }
-    if (c.cropCornerRadius <= 0.001f) return cropped
     return runCatching {
-        val out = Bitmap.createBitmap(cropped.width, cropped.height, Bitmap.Config.ARGB_8888)
+        val out = Bitmap.createBitmap(bmp.width, bmp.height, Bitmap.Config.ARGB_8888)
         val cv = android.graphics.Canvas(out)
-        val r = minOf(cropped.width, cropped.height) * c.cropCornerRadius.coerceIn(0f, 0.5f)
+        val r = if (c.cropCornerRadius > 0.001f) minOf(w, h) * c.cropCornerRadius.coerceIn(0f, 0.5f) else 0f
         val path = android.graphics.Path().apply {
-            addRoundRect(
-                0f, 0f, cropped.width.toFloat(), cropped.height.toFloat(),
-                r, r, android.graphics.Path.Direction.CW
-            )
+            if (r > 0.5f) {
+                addRoundRect(
+                    left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat(),
+                    r, r, android.graphics.Path.Direction.CW
+                )
+            } else {
+                addRect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat(), android.graphics.Path.Direction.CW)
+            }
         }
         cv.clipPath(path)
-        cv.drawBitmap(cropped, 0f, 0f, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG))
-        if (cropped !== bmp) cropped.recycle()
+        cv.drawBitmap(bmp, 0f, 0f, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG))
         out
-    }.getOrDefault(cropped)
+    }.getOrDefault(bmp)
 }
 
 private fun decodeStillBitmap(context: android.content.Context, uriString: String, reqW: Int, reqH: Int): Bitmap? {

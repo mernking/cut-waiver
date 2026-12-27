@@ -114,14 +114,14 @@ object RenderMath {
 
             val pair = transitionFor(clips, clip, timelineMs)
             if (pair != null) {
-                val from = layerOf(pair.from, track, pair.fromTimelineMs, pair.fromSourceMs, order, bypassGradeForClipId, pair.draw(TransitionRole.FROM))
-                val to = layerOf(pair.to, track, pair.toTimelineMs, pair.toSourceMs, order + 1, bypassGradeForClipId, pair.draw(TransitionRole.TO))
+                val from = layerOf(project, pair.from, track, pair.fromTimelineMs, pair.fromSourceMs, order, bypassGradeForClipId, pair.draw(TransitionRole.FROM))
+                val to = layerOf(project, pair.to, track, pair.toTimelineMs, pair.toSourceMs, order + 1, bypassGradeForClipId, pair.draw(TransitionRole.TO))
                 if (from != null) { out += from; order++ }
                 if (to != null) { out += to; order++ }
             } else {
                 val soloTr = soloTransitionFor(clip, timelineMs)
                 val source = sourceTimeMs(clip, timelineMs)
-                val layer = layerOf(clip, track, timelineMs, source, order, bypassGradeForClipId, soloTr)
+                val layer = layerOf(project, clip, track, timelineMs, source, order, bypassGradeForClipId, soloTr)
                 if (layer != null) { out += layer; order++ }
             }
         }
@@ -259,6 +259,7 @@ object RenderMath {
     // ---------------------------------------------------------------- layer construction
 
     private fun layerOf(
+        project: RenderProject,
         clip: TimelineClip,
         track: TimelineTrack,
         timelineMs: Long,
@@ -267,8 +268,71 @@ object RenderMath {
         bypassGradeForClipId: String?,
         transition: TransitionDraw?
     ): LayerDraw? {
-        val transform = transformAt(clip, timelineMs)
+        var transform = transformAt(clip, timelineMs)
+        val local = localMs(clip, timelineMs)
+
+        // Apply stabilization corrective delta & auto-zoom border crop if analyzed
+        clip.stabilization?.takeIf { it.enabled && it.samples.isNotEmpty() }?.let { stab ->
+            val sample = stab.samples.minByOrNull { kotlin.math.abs(it.timeOffsetMs - local) }
+            if (sample != null) {
+                transform = transform.copy(
+                    offsetX = (transform.offsetX + sample.dx).coerceIn(-2f, 2f),
+                    offsetY = (transform.offsetY + sample.dy).coerceIn(-2f, 2f),
+                    rotationDeg = transform.rotationDeg + sample.rotDeg,
+                    scale = (transform.scale * stab.computedZoom).coerceIn(MIN_SCALE, MAX_SCALE)
+                )
+            }
+        }
+
+        // Apply motion tracker offset if any parent clip attached this clip id
+        for (parent in project.clips) {
+            val tracker = parent.motionTracker ?: continue
+            if (tracker.enabled && clip.id in tracker.attachedClipIds && timelineMs in parent.startTimeMs..parent.endTimeMs) {
+                val parentLocal = (timelineMs - parent.startTimeMs).coerceIn(0L, parent.durationMs)
+                val delta = com.example.engine.CompositingMathEngine.evaluateTrackerDelta(tracker, parentLocal)
+                if (delta != null) {
+                    transform = transform.copy(
+                        offsetX = (transform.offsetX + delta.x).coerceIn(-2f, 2f),
+                        offsetY = (transform.offsetY + delta.y).coerceIn(-2f, 2f),
+                        scale = (transform.scale * delta.scale).coerceIn(MIN_SCALE, MAX_SCALE),
+                        rotationDeg = transform.rotationDeg + delta.rotationDeg
+                    )
+                }
+                break
+            }
+        }
+
+        // Apply 3D virtual camera Z-depth parallax projection
+        if (project.virtualCamera3D.enabled) {
+            val proj = com.example.engine.CompositingMathEngine.project3DParallax(transform, project.virtualCamera3D)
+            if (!proj.visible) return null
+            transform = transform.copy(
+                offsetX = proj.offsetX,
+                offsetY = proj.offsetY,
+                scale = proj.scale,
+                rotationDeg = proj.rotDeg
+            )
+        }
+
+        // Apply active-speaker 9:16 Reels auto-reframe pan/zoom if present
+        val activeReframe = clip.reframePlan ?: project.reframePlan
+        if (activeReframe != null && activeReframe.keyframes.isNotEmpty() && clip.type == com.example.model.MediaType.VIDEO) {
+            val kf = com.example.engine.ActiveSpeakerReframeEngine.evaluateReframeAt(activeReframe, local)
+            val srcAspect = clip.sourceWidth.coerceAtLeast(1).toFloat() / clip.sourceHeight.coerceAtLeast(1).toFloat()
+            val tgtAspect = activeReframe.targetWidth.coerceAtLeast(1).toFloat() / activeReframe.targetHeight.coerceAtLeast(1).toFloat()
+            val coverScale = if (srcAspect > tgtAspect) (srcAspect / tgtAspect).coerceIn(1f, 3.5f) else 1f
+            val panShiftX = ((0.5f - kf.centerX) * coverScale * 2f).coerceIn(-2f, 2f)
+            val panShiftY = ((0.5f - kf.centerY) * 0.45f).coerceIn(-1f, 1f)
+            transform = transform.copy(
+                offsetX = (transform.offsetX + panShiftX).coerceIn(-2f, 2f),
+                offsetY = (transform.offsetY + panShiftY).coerceIn(-2f, 2f),
+                scale = (transform.scale * coverScale * kf.zoom.coerceIn(1f, 1.6f)).coerceIn(MIN_SCALE, MAX_SCALE)
+            )
+        }
+
         if (transform.opacity <= MIN_OPACITY) return null
+        val effBlend = if (clip.blendMode != com.example.model.BlendMode.NORMAL) clip.blendMode else track.blendMode
+        val effMatte = if (clip.matteMode != com.example.model.MatteMode.ALPHA) clip.matteMode else track.matteMode
         return LayerDraw(
             clipId = clip.id,
             trackId = track.id,
@@ -283,7 +347,7 @@ object RenderMath {
                 speed = clip.speed
             ),
             sourceTimeMs = sourceMs,
-            localMs = localMs(clip, timelineMs),
+            localMs = local,
             order = order,
             transform = transform,
             opacity = transform.opacity.coerceIn(0f, 1f),
@@ -292,7 +356,15 @@ object RenderMath {
             chromaKeyHex = clip.chromaKeyColorHex,
             masks = masksAt(clip, timelineMs),
             transition = transition,
-            overlay = if (isOverlay(clip)) OverlayDraw(clip, clip.shapeSpec) else null
+            overlay = if (isOverlay(clip)) OverlayDraw(clip, clip.shapeSpec) else null,
+            blendMode = effBlend,
+            matteMode = effMatte,
+            isAdjustmentLayer = track.isAdjustmentLayer,
+            linkedMatteTrackId = track.linkedMatteTrackId,
+            cornerPin = clip.cornerPin,
+            meshWarp = clip.meshWarp,
+            roto = clip.roto,
+            frameInterpolation = clip.frameInterpolation
         )
     }
 }

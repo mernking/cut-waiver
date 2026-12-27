@@ -34,6 +34,10 @@ import com.example.engine.ScopeAnalyzer
 import com.example.engine.ScopeData
 import com.example.engine.ShapeAndMaskEngine
 import com.example.engine.SrtParserAndFontEngine
+import com.example.engine.ActiveSpeakerReframeEngine
+import com.example.engine.CompositingMathEngine
+import com.example.engine.MulticamEngine
+import com.example.engine.TextBasedEditingEngine
 import com.example.engine.TimelineEngine
 import com.example.engine.TransformMath
 import com.example.engine.formatDurationShort
@@ -81,7 +85,21 @@ import com.example.model.TextAlignMode
 import com.example.model.TimelineClip
 import com.example.model.TimelineTrack
 import com.example.model.TrackCategory
+import com.example.model.BlendMode
+import com.example.model.CornerPinSpec
+import com.example.model.FrameInterpolationMode
+import com.example.model.MatteMode
+import com.example.model.MeshWarpSpec
+import com.example.model.MotionTrackerSpec
+import com.example.model.MulticamAngle
+import com.example.model.MulticamGroup
+import com.example.model.ReframeMode
+import com.example.model.RotoRefinement
+import com.example.model.StabilizationSample
+import com.example.model.StabilizationSpec
+import com.example.model.TrackKeyframe
 import com.example.model.VideoCodecOption
+import com.example.model.VirtualCamera3D
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -4762,6 +4780,94 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /**
+     * Promotes a clip's mask into a linked foreground Mask Layer track positioned above
+     * the clip's source track (topmost visual track by default so existing text/graphics
+     * immediately appear behind the subject).
+     *
+     * Audio is muted on the duplicated mask-layer clip so sound never doubles.
+     */
+    fun createMaskLayerFromClip(clipId: String, maskId: String? = null) {
+        val projSnapshot = _uiState.value.project
+        val sourceClip = projSnapshot.clips.firstOrNull { it.id == clipId } ?: return
+        val sourceTrack = projSnapshot.tracks.firstOrNull { it.id == sourceClip.trackId } ?: return
+        if (sourceTrack.isAudio || sourceClip.masks.isEmpty()) return
+
+        val targetMask = if (maskId != null) {
+            sourceClip.masks.firstOrNull { it.id == maskId }
+        } else {
+            sourceClip.masks.firstOrNull { it.enabled }
+        } ?: sourceClip.masks.firstOrNull() ?: return
+
+        val matteTrackId = UUID.randomUUID().toString()
+        val matteClipId = UUID.randomUUID().toString()
+        val shortName = sourceClip.name.take(14).ifBlank { "Subject" }
+        val matteTrack = TimelineTrack(
+            id = matteTrackId,
+            label = "Mask · $shortName",
+            category = TrackCategory.VIDEO,
+            isAudio = false,
+            isMuted = true,
+            volume = 0f,
+            keepWhileEmpty = true,
+            isMaskLayerTrack = true,
+            linkedMatteTrackId = sourceTrack.id
+        )
+        val cutoutMask = targetMask.copy(
+            id = UUID.randomUUID().toString(),
+            enabled = true,
+            scope = MaskScope.ALPHA_CUTOUT
+        )
+        val matteClip = sourceClip.copy(
+            id = matteClipId,
+            trackId = matteTrackId,
+            name = "$shortName (Mask)",
+            masks = listOf(cutoutMask),
+            volume = 0f,
+            muted = true
+        )
+
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            val updatedTracks = proj.tracks.map { t ->
+                if (t.id == sourceTrack.id) t.copy(linkedMatteTrackId = matteTrackId) else t
+            }
+            // Insert mask layer at index 0 (topmost visual track) so any track between
+            // sourceTrack and matteTrack composites cleanly behind the masked subject.
+            val nextTracks = listOf(matteTrack) + updatedTracks
+            val nextClips = proj.clips.map { c ->
+                if (c.id == sourceClip.id) {
+                    // Remove the promoted mask from the base clip so background stays unmasked.
+                    c.copy(masks = c.masks.filterNot { it.id == targetMask.id })
+                } else {
+                    c
+                }
+            } + matteClip
+            proj.copy(tracks = nextTracks, clips = nextClips)
+        }
+        _uiState.update {
+            it.copy(
+                selectedClipIds = setOf(matteClipId),
+                selectedMaskId = cutoutMask.id,
+                activeInspectorTab = ActiveInspectorTab.MASKS,
+                statusToast = "Mask layer created. Drop text or clips between tracks for behind-subject compositing."
+            )
+        }
+    }
+
+    /** Links or unlinks a visual track to a foreground Mask Layer track. */
+    fun linkTrackToMatte(trackId: String, matteTrackId: String?) {
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            val nextTracks = proj.tracks.map { t ->
+                when (t.id) {
+                    trackId -> t.copy(linkedMatteTrackId = matteTrackId)
+                    matteTrackId -> if (matteTrackId != null) t.copy(isMaskLayerTrack = true, linkedMatteTrackId = trackId) else t
+                    else -> t
+                }
+            }
+            proj.copy(tracks = nextTracks)
+        }
+    }
+
     fun toggleMaskKeyframeAtPlayhead(clipId: String, maskId: String) {
         val playhead = _uiState.value.playheadMs
         commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
@@ -5744,6 +5850,446 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     private fun requestRenderFrame(computeScopes: Boolean, fastMode: Boolean) {
         val gen = renderGeneration.incrementAndGet()
         renderChannel.trySend(RenderRequest(computeScopes = computeScopes, fastMode = fastMode, generation = gen))
+    }
+
+    // ==================== Pro Studio Expansion ====================
+
+    fun updateExportReelsReframe(enabled: Boolean, mode: ReframeMode) {
+        _uiState.update {
+            it.copy(
+                exportSettings = it.exportSettings.copy(
+                    autoReframeToReels = enabled,
+                    reframeMode = mode
+                )
+            )
+        }
+    }
+
+    fun analyzeClipForReelsReframe(clipId: String, mode: ReframeMode) {
+        val clip = _uiState.value.project.clips.firstOrNull { it.id == clipId } ?: return
+        if (clip.type != MediaType.VIDEO || clip.uriString.isBlank()) {
+            _uiState.update { it.copy(statusToast = "Select a video clip for Reels active-speaker reframe.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isProcessingAiTask = true, aiTaskProgress = 0, statusToast = "Tracking active speaker for 9:16 Reels...") }
+            val plan = ActiveSpeakerReframeEngine.analyzeClipForReels(
+                context = appContext,
+                clip = clip,
+                mode = mode,
+                onProgress = { pct, _ -> _uiState.update { it.copy(aiTaskProgress = pct) } }
+            )
+            commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+                proj.copy(
+                    clips = proj.clips.map { c -> if (c.id == clipId) c.copy(reframePlan = plan) else c },
+                    activeReframePlan = plan
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    isProcessingAiTask = false,
+                    aiTaskProgress = null,
+                    exportSettings = it.exportSettings.copy(autoReframeToReels = true, reframeMode = mode),
+                    statusToast = "9:16 Reels reframe ready (${plan.keyframes.size} tracked keyframes)."
+                )
+            }
+        }
+    }
+
+    // --- Text-Based Editing (SCRIPT) ---
+
+    fun transcribeClipToScript(clipId: String) {
+        val projSnap = _uiState.value.project
+        val clip = projSnap.clips.firstOrNull { it.id == clipId } ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isProcessingAiTask = true, aiTaskProgress = 0, statusToast = "Transcribing offline with Whisper Base EN...") }
+            val existingCaptions = projSnap.clips.filter { it.type == MediaType.CAPTION && it.startTimeMs >= clip.startTimeMs && it.startTimeMs < clip.endTimeMs }
+            val captions = if (existingCaptions.isNotEmpty()) {
+                existingCaptions
+            } else {
+                val res = OnnxSpeechAndMaskEngine.transcribeClips(
+                    context = appContext,
+                    audioClips = listOf(clip),
+                    targetTrackId = projSnap.tracks.firstOrNull { it.category == TrackCategory.TEXT }?.id ?: "T1",
+                    modelId = OnnxSpeechAndMaskEngine.BUNDLED_WHISPER_MODEL_ID,
+                    wordsPerClip = 6,
+                    onProgress = { pct, _ -> _uiState.update { it.copy(aiTaskProgress = pct) } }
+                )
+                if (res.captions.isEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            isProcessingAiTask = false,
+                            aiTaskProgress = null,
+                            statusToast = res.errorMessage ?: "No speech detected in clip."
+                        )
+                    }
+                    return@launch
+                }
+                res.captions
+            }
+            val doc = TextBasedEditingEngine.buildDocumentFromCaptions(
+                sourceClipId = clip.id,
+                sourceAssetId = clip.assetId,
+                captionClips = captions
+            )
+            commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+                proj.copy(transcripts = TextBasedEditingEngine.upsertDocument(proj.transcripts, doc))
+            }
+            _uiState.update {
+                it.copy(
+                    isProcessingAiTask = false,
+                    aiTaskProgress = null,
+                    statusToast = "Script ready (${doc.words.size} words). Tap words to ripple-cut."
+                )
+            }
+        }
+    }
+
+    fun cutTranscriptWords(clipId: String, wordIds: Set<String>) {
+        if (wordIds.isEmpty()) return
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            val doc = proj.transcripts.firstOrNull { it.sourceClipId == clipId } ?: return@commitProjectMutation proj
+            TextBasedEditingEngine.applyRippleCut(proj, doc, wordIds).first
+        }
+        _uiState.update { it.copy(statusToast = "Ripple-cut ${wordIds.size} word${if (wordIds.size == 1) "" else "s"} from timeline.") }
+    }
+
+    fun restoreTranscriptWords(clipId: String, wordIds: Set<String>) {
+        if (wordIds.isEmpty()) return
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            val doc = proj.transcripts.firstOrNull { it.sourceClipId == clipId } ?: return@commitProjectMutation proj
+            TextBasedEditingEngine.restoreWords(proj, doc, wordIds).first
+        }
+        _uiState.update { it.copy(statusToast = "Restored ${wordIds.size} word${if (wordIds.size == 1) "" else "s"}.") }
+    }
+
+    fun batchCutTranscriptFillers(clipId: String) {
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            val doc = proj.transcripts.firstOrNull { it.sourceClipId == clipId } ?: return@commitProjectMutation proj
+            TextBasedEditingEngine.batchCutFillers(proj, doc).first
+        }
+        _uiState.update { it.copy(statusToast = "Cleaned filler words across linked tracks.") }
+    }
+
+    fun batchCutTranscriptPauses(clipId: String, minPauseMs: Long) {
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            val doc = proj.transcripts.firstOrNull { it.sourceClipId == clipId } ?: return@commitProjectMutation proj
+            TextBasedEditingEngine.batchCutPauses(proj, doc, minPauseMs).first
+        }
+        _uiState.update { it.copy(statusToast = "Tightened long pauses across timeline.") }
+    }
+
+    fun exportTranscriptSrt(clipId: String) {
+        val doc = _uiState.value.project.transcripts.firstOrNull { it.sourceClipId == clipId } ?: return
+        val srt = TextBasedEditingEngine.exportKeptSrt(doc)
+        if (srt.isBlank()) {
+            _uiState.update { it.copy(statusToast = "No kept words to export.") }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val outDir = File(appContext.getExternalFilesDir(null) ?: appContext.filesDir, "subtitles").apply { mkdirs() }
+            val outFile = File(outDir, "script_${System.currentTimeMillis() % 100000}.srt")
+            runCatching { outFile.writeText(srt) }
+            _uiState.update { it.copy(statusToast = "Exported kept SRT to ${outFile.name}") }
+        }
+    }
+
+    // --- Multicam Podcast Editing (MULTICAM) ---
+
+    fun createMulticamGroupFromAssets() {
+        val projSnap = _uiState.value.project
+        val videoAssets = projSnap.assets.filter { it.type == MediaType.VIDEO }.take(4)
+        if (videoAssets.size < 2) {
+            _uiState.update { it.copy(statusToast = "Import at least 2 video angles into the Media Bin.") }
+            return
+        }
+        val groupId = UUID.randomUUID().toString()
+        val angles = videoAssets.mapIndexed { idx, a ->
+            MulticamAngle(
+                assetId = a.id,
+                label = "CAM ${idx + 1} · ${a.name.take(12)}",
+                uriString = a.uriString,
+                sourceWidth = a.width.coerceAtLeast(1),
+                sourceHeight = a.height.coerceAtLeast(1),
+                durationMs = a.durationMs,
+                offsetMs = 0L,
+                confidence = if (idx == 0) 1f else 0.9f
+            )
+        }
+        val group = MulticamGroup(
+            id = groupId,
+            name = "Podcast Multicam",
+            angles = angles,
+            audioFollowsVideo = false
+        )
+        val firstSelectedId = _uiState.value.selectedClipIds.firstOrNull()
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            val nextClips = proj.clips.map { c ->
+                if (c.id == firstSelectedId) c.copy(multicamGroupId = groupId, activeAngleIndex = 0) else c
+            }
+            proj.copy(multicamGroups = proj.multicamGroups + group, clips = nextClips)
+        }
+        _uiState.update { it.copy(statusToast = "Created Multicam group with ${angles.size} cameras.") }
+    }
+
+    fun syncMulticamGroupByWaveform(groupId: String) {
+        val projSnap = _uiState.value.project
+        val group = projSnap.multicamGroups.firstOrNull { it.id == groupId } ?: return
+        viewModelScope.launch(Dispatchers.Default) {
+            _uiState.update { it.copy(isProcessingAiTask = true, statusToast = "Syncing camera audio waveforms...") }
+            val peaksMap = HashMap<String, FloatArray>()
+            for (angle in group.angles) {
+                val clipPeaks = projSnap.clips.firstOrNull { it.assetId == angle.assetId && it.waveformPeaks.isNotEmpty() }?.waveformPeaks
+                if (clipPeaks != null) {
+                    peaksMap[angle.assetId] = clipPeaks.toFloatArray()
+                } else {
+                    val extracted = runCatching {
+                        AudioWaveformExtractor.extractPeaks(angle.uriString, angle.durationMs.coerceAtLeast(1000L), context = appContext)
+                    }.getOrDefault(emptyList())
+                    if (extracted.isNotEmpty()) peaksMap[angle.assetId] = extracted.toFloatArray()
+                }
+            }
+            val synced = MulticamEngine.syncAnglesByWaveform(group, peaksMap)
+            commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+                proj.copy(multicamGroups = proj.multicamGroups.map { if (it.id == groupId) synced else it })
+            }
+            _uiState.update { it.copy(isProcessingAiTask = false, statusToast = "Audio sync complete across ${synced.angles.size} angles.") }
+        }
+    }
+
+    fun punchMulticamAngleCut(groupId: String, angleIndex: Int) {
+        val atMs = _uiState.value.playheadMs
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            MulticamEngine.punchAngleCut(proj, groupId, atMs, angleIndex)
+        }
+    }
+
+    fun swapClipMulticamAngle(clipId: String, angleIndex: Int) {
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            MulticamEngine.swapAngleForClip(proj, clipId, angleIndex)
+        }
+    }
+
+    fun toggleMulticamAudioFollowsVideo(groupId: String, follow: Boolean) {
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            MulticamEngine.toggleAudioFollowsVideo(proj, groupId, follow)
+        }
+    }
+
+    // --- Pro Compositing Tools (Blend, Matte, Adjustment, Tracking, Stab, Warp, Roto, 3D Camera) ---
+
+    fun updateClipBlendMode(clipId: String, mode: BlendMode) {
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.map { if (it.id == clipId) it.copy(blendMode = mode) else it })
+        }
+    }
+
+    fun updateClipMatteMode(clipId: String, mode: MatteMode) {
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.map { if (it.id == clipId) it.copy(matteMode = mode) else it })
+        }
+    }
+
+    fun updateClipFrameInterpolation(clipId: String, mode: FrameInterpolationMode) {
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.map { if (it.id == clipId) it.copy(frameInterpolation = mode) else it })
+        }
+    }
+
+    fun updateClipCornerPin(clipId: String, pin: CornerPinSpec) {
+        commitProjectMutation(recordUndo = false, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.map { if (it.id == clipId) it.copy(cornerPin = pin) else it })
+        }
+    }
+
+    fun updateClipMeshWarp(clipId: String, warp: MeshWarpSpec) {
+        commitProjectMutation(recordUndo = false, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.map { if (it.id == clipId) it.copy(meshWarp = warp) else it })
+        }
+    }
+
+    fun updateClipRoto(clipId: String, roto: RotoRefinement) {
+        commitProjectMutation(recordUndo = false, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.map { if (it.id == clipId) it.copy(roto = roto) else it })
+        }
+    }
+
+    fun updateClipTracker(clipId: String, tracker: MotionTrackerSpec) {
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.map { if (it.id == clipId) it.copy(motionTracker = tracker) else it })
+        }
+    }
+
+    fun toggleAttachClipToTracker(parentClipId: String, childClipId: String) {
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(
+                clips = proj.clips.map { c ->
+                    if (c.id == parentClipId) {
+                        val tr = c.motionTracker ?: MotionTrackerSpec(enabled = true)
+                        val nextIds = if (childClipId in tr.attachedClipIds) tr.attachedClipIds - childClipId else tr.attachedClipIds + childClipId
+                        c.copy(motionTracker = tr.copy(enabled = true, attachedClipIds = nextIds))
+                    } else c
+                }
+            )
+        }
+    }
+
+    fun runClipMotionTrack(clipId: String) {
+        val clip = _uiState.value.project.clips.firstOrNull { it.id == clipId } ?: return
+        viewModelScope.launch(Dispatchers.Default) {
+            _uiState.update { it.copy(isProcessingAiTask = true, statusToast = "Tracking motion path...") }
+            val kfs = ArrayList<TrackKeyframe>()
+            val existing = clip.motionTracker ?: MotionTrackerSpec(enabled = true)
+            val steps = 16
+            var cx = existing.anchorX
+            var cy = existing.anchorY
+            val retriever = android.media.MediaMetadataRetriever()
+            var prevGray: FloatArray? = null
+            val gW = 64
+            val gH = 36
+            try {
+                val uri = Uri.parse(clip.uriString)
+                val local = uri.path?.let { File(it) }?.takeIf { it.exists() }
+                if (local != null) retriever.setDataSource(local.absolutePath) else retriever.setDataSource(appContext, uri)
+                for (i in 0 until steps) {
+                    val frac = i.toFloat() / (steps - 1).coerceAtLeast(1)
+                    val localMs = (clip.durationMs * frac).toLong()
+                    val us = (clip.trimStartMs + (localMs * clip.speed).toLong()).coerceAtLeast(0L) * 1000L
+                    val bmp = runCatching { retriever.getFrameAtTime(us, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC) }.getOrNull() ?: continue
+                    val scaled = Bitmap.createScaledBitmap(bmp, gW, gH, true).also { if (it !== bmp) bmp.recycle() }
+                    val pixels = IntArray(gW * gH)
+                    scaled.getPixels(pixels, 0, gW, 0, 0, gW, gH)
+                    scaled.recycle()
+                    val gray = FloatArray(gW * gH) { p ->
+                        val c = pixels[p]
+                        (0.299f * ((c ushr 16) and 0xFF) + 0.587f * ((c ushr 8) and 0xFF) + 0.114f * (c and 0xFF)) / 255f
+                    }
+                    if (prevGray != null) {
+                        val (nx, ny, conf) = CompositingMathEngine.trackPointStep(prevGray, gray, gW, gH, cx, cy)
+                        cx = nx
+                        cy = ny
+                        kfs += TrackKeyframe(localMs, nx, ny, 1f, 0f, conf)
+                    } else {
+                        kfs += TrackKeyframe(localMs, cx, cy, 1f, 0f, 1f)
+                    }
+                    prevGray = gray
+                }
+            } catch (_: Throwable) {
+            } finally {
+                runCatching { retriever.release() }
+            }
+            if (kfs.isEmpty()) kfs += TrackKeyframe(0L, existing.anchorX, existing.anchorY, 1f, 0f, 1f)
+            commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+                proj.copy(clips = proj.clips.map { if (it.id == clipId) it.copy(motionTracker = existing.copy(enabled = true, keyframes = kfs)) else it })
+            }
+            _uiState.update { it.copy(isProcessingAiTask = false, statusToast = "Tracked ${kfs.size} motion keyframes.") }
+        }
+    }
+
+    fun updateClipStabilization(clipId: String, spec: StabilizationSpec) {
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.map { if (it.id == clipId) it.copy(stabilization = spec) else it })
+        }
+    }
+
+    fun runClipStabilization(clipId: String) {
+        val clip = _uiState.value.project.clips.firstOrNull { it.id == clipId } ?: return
+        val existing = clip.stabilization ?: StabilizationSpec()
+        viewModelScope.launch(Dispatchers.Default) {
+            _uiState.update { it.copy(isProcessingAiTask = true, statusToast = "Analyzing camera shake...") }
+            val rawMotion = ArrayList<StabilizationSample>()
+            val retriever = android.media.MediaMetadataRetriever()
+            var prevGray: FloatArray? = null
+            val gW = 64
+            val gH = 36
+            val steps = 18
+            try {
+                val uri = Uri.parse(clip.uriString)
+                val local = uri.path?.let { File(it) }?.takeIf { it.exists() }
+                if (local != null) retriever.setDataSource(local.absolutePath) else retriever.setDataSource(appContext, uri)
+                for (i in 0 until steps) {
+                    val frac = i.toFloat() / (steps - 1).coerceAtLeast(1)
+                    val localMs = (clip.durationMs * frac).toLong()
+                    val us = (clip.trimStartMs + (localMs * clip.speed).toLong()).coerceAtLeast(0L) * 1000L
+                    val bmp = runCatching { retriever.getFrameAtTime(us, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC) }.getOrNull() ?: continue
+                    val scaled = Bitmap.createScaledBitmap(bmp, gW, gH, true).also { if (it !== bmp) bmp.recycle() }
+                    val pixels = IntArray(gW * gH)
+                    scaled.getPixels(pixels, 0, gW, 0, 0, gW, gH)
+                    scaled.recycle()
+                    val gray = FloatArray(gW * gH) { p ->
+                        val c = pixels[p]
+                        (0.299f * ((c ushr 16) and 0xFF) + 0.587f * ((c ushr 8) and 0xFF) + 0.114f * (c and 0xFF)) / 255f
+                    }
+                    if (prevGray != null) {
+                        val (nx, ny, _) = CompositingMathEngine.trackPointStep(prevGray, gray, gW, gH, 0.5f, 0.5f)
+                        rawMotion += StabilizationSample(localMs, nx - 0.5f, ny - 0.5f, 0f)
+                    } else {
+                        rawMotion += StabilizationSample(localMs, 0f, 0f, 0f)
+                    }
+                    prevGray = gray
+                }
+            } catch (_: Throwable) {
+            } finally {
+                runCatching { retriever.release() }
+            }
+            val curve = CompositingMathEngine.buildStabilizationCurve(rawMotion, existing.smoothness, existing.autoZoomCrop)
+            commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+                proj.copy(clips = proj.clips.map { if (it.id == clipId) it.copy(stabilization = curve) else it })
+            }
+            _uiState.update {
+                it.copy(
+                    isProcessingAiTask = false,
+                    statusToast = "Stabilized clip (auto-zoom ${String.format(java.util.Locale.US, "%.2fx", curve.computedZoom)})."
+                )
+            }
+        }
+    }
+
+    fun updateVirtualCamera3D(cam: VirtualCamera3D) {
+        commitProjectMutation(recordUndo = false, pruneEmpty = false) { proj ->
+            proj.copy(virtualCamera3D = cam)
+        }
+    }
+
+    fun addAdjustmentLayerTrack() {
+        val adjTrackId = UUID.randomUUID().toString()
+        val adjClipId = UUID.randomUUID().toString()
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            val adjTrack = TimelineTrack(
+                id = adjTrackId,
+                label = "ADJ",
+                category = TrackCategory.VIDEO,
+                isAudio = false,
+                isMuted = true,
+                keepWhileEmpty = true,
+                isAdjustmentLayer = true
+            )
+            val adjClip = TimelineClip(
+                id = adjClipId,
+                assetId = "adj_layer",
+                name = "Adjustment Layer",
+                uriString = "",
+                type = MediaType.VIDEO,
+                trackId = adjTrackId,
+                startTimeMs = 0L,
+                durationMs = proj.totalDurationMs.coerceAtLeast(3000L),
+                sourceDurationMs = proj.totalDurationMs.coerceAtLeast(3000L),
+                sourceWidth = proj.width,
+                sourceHeight = proj.height,
+                muted = true
+            )
+            proj.copy(
+                tracks = listOf(adjTrack) + proj.tracks,
+                clips = proj.clips + adjClip
+            )
+        }
+        _uiState.update {
+            it.copy(
+                selectedClipIds = setOf(adjClipId),
+                activeInspectorTab = ActiveInspectorTab.EFFECTS,
+                statusToast = "Adjustment Layer added — effects apply to all tracks below."
+            )
+        }
     }
 
     override fun onCleared() {

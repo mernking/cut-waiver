@@ -929,11 +929,11 @@ object ShapeAndMaskEngine {
                 blendBitmaps(src, blurred, mix)
             }
             EffectType.CINEMA_DOF -> {
-                val blurRad = (2 + (p1 * 15f).roundToInt()).coerceIn(2, 18)
+                val blurRad = (2 + (p1 * 16f).roundToInt()).coerceIn(2, 20)
                 val blurred = fastBoxBlurBitmap(src, blurRad)
-                val focusRadius = (0.14f + p2 * 0.46f).coerceIn(0.10f, 0.72f)
-                val rimWarmth = p3.coerceIn(0f, 1f)
-                blendDofCenterFocus(src, blurred, focusRadius, rimWarmth)
+                val focusRadius = (0.14f + p2 * 0.48f).coerceIn(0.12f, 0.72f)
+                val tiltShiftMix = p3.coerceIn(0f, 1f)
+                blendDofCenterFocus(src, blurred, focusRadius, tiltShiftMix)
             }
             EffectType.GLOW -> {
                 val radius = (4 + (p1 * 12f).roundToInt()).coerceIn(3, 18)
@@ -1345,7 +1345,7 @@ object ShapeAndMaskEngine {
         return Bitmap.createBitmap(outPx, w, h, Bitmap.Config.ARGB_8888)
     }
 
-    private fun blendDofCenterFocus(src: Bitmap, blurred: Bitmap, focusRadius: Float, rimWarmth: Float): Bitmap {
+    private fun blendDofCenterFocus(src: Bitmap, blurred: Bitmap, focusRadius: Float, tiltShiftMix: Float): Bitmap {
         val w = src.width
         val h = src.height
         val sPx = IntArray(w * h)
@@ -1356,18 +1356,21 @@ object ShapeAndMaskEngine {
         val cx = w * 0.5f
         val cy = h * 0.5f
         val maxD = hypot(cx, cy).coerceAtLeast(1f)
+        val halfH = cy.coerceAtLeast(1f)
         for (y in 0 until h) {
-            val dy = (y - cy) / maxD
+            val dyNorm = (y - cy) / maxD
+            val tiltD = abs(y - cy) / halfH
             val rowOff = y * w
             for (x in 0 until w) {
-                val dx = (x - cx) / maxD
-                val d = hypot(dx, dy)
-                val t = smoothStep(focusRadius * 0.65f, focusRadius + 0.32f, d)
+                val dxNorm = (x - cx) / maxD
+                val radialD = hypot(dxNorm, dyNorm) * 1.4142f
+                val d = lerp(radialD, tiltD, tiltShiftMix)
+                val t = smoothStep(focusRadius * 0.62f, focusRadius + 0.34f, d)
                 if (t <= 0.002f) continue
                 val c0 = sPx[rowOff + x]
                 val c1 = bPx[rowOff + x]
-                val r = (lerp(((c0 ushr 16) and 0xFF).toFloat(), ((c1 ushr 16) and 0xFF).toFloat(), t) + rimWarmth * t * 14f).roundToInt().coerceIn(0, 255)
-                val g = (lerp(((c0 ushr 8) and 0xFF).toFloat(), ((c1 ushr 8) and 0xFF).toFloat(), t) + rimWarmth * t * 6f).roundToInt().coerceIn(0, 255)
+                val r = lerp(((c0 ushr 16) and 0xFF).toFloat(), ((c1 ushr 16) and 0xFF).toFloat(), t).roundToInt().coerceIn(0, 255)
+                val g = lerp(((c0 ushr 8) and 0xFF).toFloat(), ((c1 ushr 8) and 0xFF).toFloat(), t).roundToInt().coerceIn(0, 255)
                 val b = lerp((c0 and 0xFF).toFloat(), (c1 and 0xFF).toFloat(), t).roundToInt().coerceIn(0, 255)
                 sPx[rowOff + x] = (c0 and 0xFF000000.toInt()) or (r shl 16) or (g shl 8) or b
             }

@@ -33,7 +33,8 @@ enum class ColorSubTab {
 
 @Serializable
 enum class ActiveInspectorTab {
-    NONE, EFFECTS, TRANSFORM, KEYFRAMES, INTERPOLATION, TRANSITION, AUDIO_MIX, MASKS, SHAPE, TEXT_STYLE
+    NONE, EFFECTS, TRANSFORM, KEYFRAMES, INTERPOLATION, TRANSITION, AUDIO_MIX, MASKS, SHAPE, TEXT_STYLE,
+    SCRIPT, MULTICAM, TRACKING, WARP
 }
 
 @Serializable
@@ -101,7 +102,7 @@ data class AppSettings(
     val autoSaveEnabled: Boolean = true,
     val autoSaveIntervalSec: Int = 5,
     val defaultImageDurationMs: Long = 5000L,
-    val selectedTranscriptionModelId: String = "whisper_tiny_en",
+    val selectedTranscriptionModelId: String = "whisper_base_en",
     val convertMediaToEditFriendly: Boolean = false,
     val separateAudioOnInsert: Boolean = false,
     val themeMode: AppThemeMode = AppThemeMode.OBSIDIAN,
@@ -354,7 +355,7 @@ enum class EffectType(
 ) {
     // Video / Visual FX
     DRIFT_BLUR("Gaussian Blur", "Smooth optical blur across the frame.", false, "Blur", "Feather", "Mix"),
-    CINEMA_DOF("Cinema DOF", "Shallow depth-of-field bokeh falloff around subject.", false, "Aperture", "Focus Radius", "Rim Warmth"),
+    CINEMA_DOF("Depth of Field", "Optical bokeh depth-of-field with radial portrait and tilt-shift focus plane.", false, "Aperture", "Focus Depth", "Tilt-Shift"),
     GLOW("Warm Glow", "Soft highlight bloom and atmospheric halation.", false, "Bloom", "Threshold", "Warmth"),
     VIGNETTE("Cinema Vignette", "Organic edge darkening to focus attention.", false, "Amount", "Midpoint", "Feather"),
     FILM_GRAIN("Film Grain", "35mm photochemical texture and micro-contrast.", false, "Strength", "Grain Size", "Shadow"),
@@ -367,6 +368,15 @@ enum class EffectType(
     PIXELATE("Pixelate", "Crisp retro mosaic block quantization.", false, "Block Size", "Grid", "Mix"),
     MIRROR_FLIP("Mirror / Flip", "Horizontal symmetry prism or mirror reflection.", false, "Mix", "Split Mode", "Flip"),
     POSTERIZE("Posterize", "Stylized color banding with bold comic ink edges.", false, "Levels", "Ink Edge", "Vibrance"),
+    MOTION_BLUR("Motion Blur", "Directional velocity blur scaled to motion angle & speed.", false, "Shutter", "Angle", "Mix"),
+    ECHO_TRAIL("Echo Trail", "Temporal ghost copies with smooth exponential decay.", false, "Decay", "Spread", "Count"),
+    LIGHT_RAYS("Light Rays", "Volumetric god rays radiating from an adjustable origin.", false, "Intensity", "Origin X", "Origin Y"),
+    LENS_FLARE("Lens Flare", "Anamorphic streak flare and optical ghost elements.", false, "Intensity", "Warmth", "Origin X"),
+    DISPLACEMENT("Displacement", "Procedural wave & luma distortion warp.", false, "Strength", "Frequency", "Speed"),
+    HALATION("Halation & Film", "Red-orange highlight bloom with print curve & organic grain.", false, "Halation", "Film Curve", "Grain"),
+    CAMERA_SHAKE("Camera Shake", "Procedural Perlin handheld or impact camera shake.", false, "Intensity", "Frequency", "Roll"),
+    LIGHT_WRAP("Light Wrap", "Bleeds bright background glow softly around cutout edges.", false, "Intensity", "Radius", "Warmth"),
+    EDGE_COLOR_MATCH("Edge Color Match", "Matches cutout edge shadows & highlights to plate color.", false, "Strength", "Shadow Bias", "Tint Hue"),
 
     // Audio DSP Rack (bmc0/dsp Biquad, Dynamics, Delay, Modulation & Spatial suite)
     EQ_PARAMETRIC("Parametric EQ", "Biquad 3-band tone sculpt (Low shelf, Presence peak, Air shelf).", true, "Presence", "Bass", "Treble"),
@@ -380,7 +390,7 @@ enum class EffectType(
     AUTO_DUCK("Auto-Duck", "Automatically lowers background music under dialogue.", true, "Duck dB", "Sensitivity", "Recovery"),
     AUDIO_REVERB("Reverb", "Schroeder comb/allpass stereo room ambiance & tail.", true, "Mix", "Room Size", "Damping"),
     AUDIO_ECHO("Delay / Echo", "Fractional feedback delay line with warm tone damping.", true, "Feedback", "Delay Time", "Mix"),
-    DE_ECHO("De-Echo", "Attenuates room reflections, slapback, and echo tails.", true, "Reduction", "Tail Length", "Damping"),
+    DE_REVERB("De-Reverb", "Multi-band room tail reducer with low-mid mud cut and consonant preservation.", true, "Amount", "Tail Cutoff", "De-Mud"),
     CHORUS("Chorus", "LFO-modulated stereo detune delay for lush width.", true, "Depth", "Rate", "Mix"),
     FLANGER("Flanger", "Swept comb filter delay with metallic jet resonance.", true, "Depth", "Rate", "Feedback"),
     PHASER("Phaser", "4-stage cascaded biquad allpass sweep & feedback.", true, "Depth", "Rate", "Feedback"),
@@ -4038,7 +4048,10 @@ data class ClipTransform(
     val cropTop: Float = 0f,
     val cropRight: Float = 0f,
     val cropBottom: Float = 0f,
-    val cropCornerRadius: Float = 0f
+    val cropCornerRadius: Float = 0f,
+    val zDepth: Float = 0f,
+    val rotXDeg: Float = 0f,
+    val rotYDeg: Float = 0f
 ) {
     val hasCrop: Boolean
         get() = cropLeft > 0.001f || cropTop > 0.001f || cropRight > 0.001f || cropBottom > 0.001f || cropCornerRadius > 0.001f
@@ -4294,7 +4307,18 @@ data class TimelineClip(
     val transitionIn: ClipTransition? = null,
     val transitionOut: ClipTransition? = null,
     val thumbnailPaths: List<String> = emptyList(),
-    val waveformPeaks: List<Float> = emptyList()
+    val waveformPeaks: List<Float> = emptyList(),
+    val blendMode: BlendMode = BlendMode.NORMAL,
+    val matteMode: MatteMode = MatteMode.ALPHA,
+    val frameInterpolation: FrameInterpolationMode = FrameInterpolationMode.NEAREST,
+    val cornerPin: CornerPinSpec? = null,
+    val meshWarp: MeshWarpSpec? = null,
+    val roto: RotoRefinement? = null,
+    val motionTracker: MotionTrackerSpec? = null,
+    val stabilization: StabilizationSpec? = null,
+    val multicamGroupId: String? = null,
+    val activeAngleIndex: Int = 0,
+    val reframePlan: ReframePlan? = null
 ) {
     val endTimeMs: Long get() = startTimeMs + durationMs
 
@@ -4318,7 +4342,12 @@ data class TimelineTrack(
     val isSolo: Boolean = false,
     val volume: Float = 1.0f,
     val pan: Float = 0f,
-    val keepWhileEmpty: Boolean = false
+    val keepWhileEmpty: Boolean = false,
+    val isMaskLayerTrack: Boolean = false,
+    val linkedMatteTrackId: String? = null,
+    val blendMode: BlendMode = BlendMode.NORMAL,
+    val matteMode: MatteMode = MatteMode.ALPHA,
+    val isAdjustmentLayer: Boolean = false
 )
 
 @Serializable
@@ -4337,6 +4366,10 @@ data class GradenProject(
     val clips: List<TimelineClip> = emptyList(),
     val assets: List<MediaAsset> = emptyList(),
     val mediaFolders: List<MediaFolder> = emptyList(),
+    val transcripts: List<TranscriptDocument> = emptyList(),
+    val multicamGroups: List<MulticamGroup> = emptyList(),
+    val virtualCamera3D: VirtualCamera3D = VirtualCamera3D(),
+    val activeReframePlan: ReframePlan? = null,
     val updatedAtMs: Long = System.currentTimeMillis()
 ) {
     val totalDurationMs: Long
@@ -4354,7 +4387,9 @@ data class ExportSettings(
     val fps: Int = 30,
     val bitrateMbps: Int = 11,
     val masterPlatformTarget: MasterPlatformTarget = MasterPlatformTarget.YOUTUBE,
-    val normalizeAudio: Boolean = true
+    val normalizeAudio: Boolean = true,
+    val autoReframeToReels: Boolean = false,
+    val reframeMode: ReframeMode = ReframeMode.FOLLOW_SPEAKER
 ) {
     val effectiveWidth: Int
         get() = if (resolutionPreset == ResolutionPreset.CUSTOM) customWidth.coerceIn(320, 7680) else resolutionPreset.width

@@ -20,7 +20,9 @@ data class RenderProject(
     val fps: Int,
     val tracks: List<TimelineTrack>,
     val clips: List<TimelineClip>,
-    val assets: Map<String, MediaAsset>
+    val assets: Map<String, MediaAsset>,
+    val virtualCamera3D: com.example.model.VirtualCamera3D = com.example.model.VirtualCamera3D(),
+    val reframePlan: com.example.model.ReframePlan? = null
 ) {
     val aspect: Float get() = width.coerceAtLeast(1).toFloat() / height.coerceAtLeast(1).toFloat()
 
@@ -40,14 +42,17 @@ data class RenderProject(
             project: GradenProject,
             width: Int = project.width,
             height: Int = project.height,
-            fps: Int = project.fps
+            fps: Int = project.fps,
+            reframePlan: com.example.model.ReframePlan? = project.activeReframePlan
         ): RenderProject = RenderProject(
             width = width.coerceAtLeast(2),
             height = height.coerceAtLeast(2),
             fps = fps.coerceAtLeast(1),
             tracks = project.tracks,
             clips = project.clips,
-            assets = project.assets.associateBy { it.id }
+            assets = project.assets.associateBy { it.id },
+            virtualCamera3D = project.virtualCamera3D,
+            reframePlan = reframePlan
         )
     }
 }

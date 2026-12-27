@@ -89,6 +89,7 @@ fun ExportScreen(
     onSelectFps: (Int) -> Unit,
     onSelectMasterTarget: (MasterPlatformTarget) -> Unit = {},
     onToggleNormalizeAudio: () -> Unit = {},
+    onUpdateReelsReframe: (Boolean, com.example.model.ReframeMode) -> Unit = { _, _ -> },
     onPickExportsFolder: () -> Unit = {},
     onResetExportsFolder: () -> Unit = {},
     onRenderClick: () -> Unit,
@@ -523,6 +524,45 @@ fun ExportScreen(
                                 )
                             }
                         }
+                    }
+                }
+
+                if (!isAudioOnly && !isPng && !isArchive) {
+                    HorizontalDivider(color = colors.borderSubtle)
+                    SettingRow(label = "9:16 Reels (Auto Reframe)") {
+                        Switch(
+                            checked = settings.autoReframeToReels,
+                            onCheckedChange = { enabled -> onUpdateReelsReframe(enabled, settings.reframeMode) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                checkedTrackColor = colors.accent,
+                                uncheckedTrackColor = colors.card
+                            ),
+                            modifier = Modifier.testTag("export_reels_reframe_switch")
+                        )
+                    }
+                    if (settings.autoReframeToReels) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                com.example.model.ReframeMode.FOLLOW_SPEAKER to "Follow Speaker",
+                                com.example.model.ReframeMode.SPLIT_TWO_SPEAKER to "2-Speaker Split"
+                            ).forEach { (mode, label) ->
+                                SegmentedPill(
+                                    label = label,
+                                    selected = settings.reframeMode == mode,
+                                    onClick = { onUpdateReelsReframe(true, mode) },
+                                    testTag = "export_reframe_mode_${mode.name.lowercase()}"
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Exports portrait 9:16 using ML Kit face tracking + audio energy VAD.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.accent
+                        )
                     }
                 }
 

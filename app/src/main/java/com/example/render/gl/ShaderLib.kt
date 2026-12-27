@@ -165,6 +165,70 @@ object ShaderLib {
         }
     """
 
+    /** Track matte shader supporting Alpha, Inverted Alpha, Luma, and Inverted Luma modes. */
+    const val MATTE_COMPOSITE_FRAGMENT: String = """
+        precision mediump float;
+        varying vec2 vUv;
+        uniform sampler2D uTex;
+        uniform sampler2D uMatteTex;
+        uniform int uMatteMode;
+        void main() {
+            vec4 c = texture2D(uTex, vUv);
+            vec4 mc = texture2D(uMatteTex, vUv);
+            float luma = dot(mc.rgb, vec3(0.2126, 0.7152, 0.0722));
+            float m = mc.a;
+            if (uMatteMode == 1) m = 1.0 - mc.a;
+            else if (uMatteMode == 2) m = luma;
+            else if (uMatteMode == 3) m = 1.0 - luma;
+            gl_FragColor = vec4(c.rgb * m, c.a * m);
+        }
+    """
+
+    /** Blend mode compositor (Normal, Screen, Multiply, Add, Overlay, Difference, Soft Light). */
+    const val BLEND_COMPOSITE_FRAGMENT: String = """
+        precision mediump float;
+        varying vec2 vUv;
+        uniform sampler2D uBaseTex;
+        uniform sampler2D uTopTex;
+        uniform int uBlendMode;
+        uniform float uOpacity;
+
+        float blendCh(float b, float t, int mode) {
+            if (mode == 1) return 1.0 - (1.0 - b) * (1.0 - t);
+            if (mode == 2) return b * t;
+            if (mode == 3) return min(1.0, b + t);
+            if (mode == 4) return b < 0.5 ? (2.0 * b * t) : (1.0 - 2.0 * (1.0 - b) * (1.0 - t));
+            if (mode == 5) return abs(b - t);
+            if (mode == 6) {
+                if (t <= 0.5) return b - (1.0 - 2.0 * t) * b * (1.0 - b);
+                float d = b <= 0.25 ? ((16.0 * b - 12.0) * b + 4.0) * b : sqrt(max(b, 0.0));
+                return b + (2.0 * t - 1.0) * (d - b);
+            }
+            return t;
+        }
+
+        void main() {
+            vec4 dst = texture2D(uBaseTex, vUv);
+            vec4 src = texture2D(uTopTex, vUv) * uOpacity;
+            float sa = clamp(src.a, 0.0, 1.0);
+            float da = clamp(dst.a, 0.0, 1.0);
+            if (sa <= 0.001) {
+                gl_FragColor = dst;
+                return;
+            }
+            vec3 srgb = clamp(src.rgb / max(sa, 0.001), 0.0, 1.0);
+            vec3 drgb = da > 0.001 ? clamp(dst.rgb / max(da, 0.001), 0.0, 1.0) : vec3(0.0);
+            vec3 blended = vec3(
+                blendCh(drgb.r, srgb.r, uBlendMode),
+                blendCh(drgb.g, srgb.g, uBlendMode),
+                blendCh(drgb.b, srgb.b, uBlendMode)
+            );
+            vec3 outRgb = mix(drgb, blended, da) * sa * da + srgb * sa * (1.0 - da) + dst.rgb * (1.0 - sa);
+            float outA = sa + da * (1.0 - sa);
+            gl_FragColor = vec4(clamp(outRgb, 0.0, 1.0), clamp(outA, 0.0, 1.0));
+        }
+    """
+
     const val COLOR_GRADE_FRAGMENT: String = """
         precision mediump float;
         varying vec2 vUv;
@@ -317,8 +381,8 @@ object ShaderLib {
                 return;
             }
 
-            if (uFxType == 2 || uFxType == 3) {
-                // DRIFT_BLUR (2) or CINEMA_DOF (3) — resolution-independent kernel so 1080p/4K matches preview
+            if (uFxType == 2) {
+                // DRIFT_BLUR (2) — resolution-independent Gaussian blur so 1080p/4K matches preview
                 float rad = p1 * mix(2.2, 10.0, p2);
                 vec2 stepOff = max(uTexel, vec2(0.0014)) * rad;
                 vec4 sum = base * 0.227;
@@ -328,14 +392,43 @@ object ShaderLib {
                 sum += texture2D(uTex, clamp(vUv - vec2(stepOff.x, -stepOff.y) * 2.3, 0.0, 1.0)) * 0.121;
                 sum += texture2D(uTex, clamp(vUv + vec2(0.0, stepOff.y * 3.1), 0.0, 1.0)) * 0.071;
                 sum += texture2D(uTex, clamp(vUv - vec2(0.0, stepOff.y * 3.1), 0.0, 1.0)) * 0.071;
-                if (uFxType == 3) {
-                    float d = length(vUv - 0.5);
-                    float focusR = mix(0.16, 0.44, p2);
-                    float mask = smoothstep(focusR * 0.65, focusR * 1.25, d);
-                    gl_FragColor = mix(base, sum, mask * clamp(p1 * 1.15, 0.0, 1.0));
-                } else {
-                    gl_FragColor = mix(base, sum, p3 * 0.4 + 0.6);
+                gl_FragColor = mix(base, sum, p3 * 0.4 + 0.6);
+                return;
+            }
+
+            if (uFxType == 3) {
+                // CINEMA_DOF (3) — Optical Depth of Field with highlight-weighted 12-tap bokeh disc
+                // p1 = Aperture (CoC blur radius), p2 = Focus Depth/Size, p3 = Mode (0 = Radial Portrait, 1 = Tilt-Shift Plane)
+                vec2 centered = vUv - vec2(0.5);
+                float radialD = length(centered) * 1.4142;
+                float tiltD = abs(centered.y) * 2.0;
+                float dofDist = mix(radialD, tiltD, clamp(p3, 0.0, 1.0));
+                float focusBand = mix(0.14, 0.62, p2);
+                float coc = smoothstep(focusBand * 0.62, focusBand + 0.34, dofDist);
+                float amount = coc * clamp(p1, 0.0, 1.0);
+                if (amount <= 0.004) {
+                    gl_FragColor = base;
+                    return;
                 }
+                vec2 discR = max(uTexel, vec2(0.0014)) * (1.8 + p1 * 13.5) * coc;
+                vec3 acc = base.rgb;
+                float wSum = 1.0;
+                float alphaAcc = base.a;
+                // 12-tap golden-angle Poisson/bokeh ring distribution with soft specular weighting
+                for (int i = 0; i < 12; i++) {
+                    float fi = float(i);
+                    float ang = fi * 2.3999632;
+                    float rNorm = sqrt((fi + 0.5) / 12.0);
+                    vec2 off = vec2(cos(ang), sin(ang)) * (discR * rNorm);
+                    vec4 s = texture2D(uTex, clamp(vUv + off, 0.0, 1.0));
+                    float lum = dot(s.rgb, vec3(0.299, 0.587, 0.114));
+                    float bokehW = 1.0 + smoothstep(0.62, 1.0, lum) * (1.6 * p1);
+                    acc += s.rgb * bokehW;
+                    alphaAcc += s.a * bokehW;
+                    wSum += bokehW;
+                }
+                vec4 bokeh = vec4(acc / wSum, alphaAcc / wSum);
+                gl_FragColor = mix(base, bokeh, clamp(amount * 1.15, 0.0, 1.0));
                 return;
             }
 
@@ -480,6 +573,142 @@ object ShaderLib {
                 return;
             }
 
+            if (uFxType == 14) {
+                // MOTION_BLUR (directional velocity blur)
+                float ang = p2 * 6.2831853;
+                vec2 dir = vec2(cos(ang), sin(ang)) * max(uTexel, vec2(0.0014)) * (p1 * 22.0);
+                vec4 acc = base;
+                for (int i = 1; i <= 4; i++) {
+                    float fi = float(i) * 0.25;
+                    acc += texture2D(uTex, clamp(vUv + dir * fi, 0.0, 1.0));
+                    acc += texture2D(uTex, clamp(vUv - dir * fi, 0.0, 1.0));
+                }
+                gl_FragColor = mix(base, acc / 9.0, clamp(p3 * 0.65 + 0.35, 0.0, 1.0));
+                return;
+            }
+
+            if (uFxType == 15) {
+                // ECHO_TRAIL (temporal ghost copies along drift vector)
+                float spread = (0.008 + p2 * 0.055) * p1;
+                vec2 stepV = vec2(cos(uTimeSec * 0.7), sin(uTimeSec * 0.5)) * spread;
+                vec4 acc = base;
+                float wSum = 1.0;
+                float decay = mix(0.25, 0.82, p1);
+                float w = 1.0;
+                int echoes = 2 + int(floor(p3 * 3.0 + 0.5));
+                for (int i = 1; i <= 5; i++) {
+                    if (i > echoes) break;
+                    w *= decay;
+                    acc += texture2D(uTex, clamp(vUv - stepV * float(i), 0.0, 1.0)) * w;
+                    wSum += w;
+                }
+                gl_FragColor = vec4(clamp((acc / wSum).rgb, 0.0, 1.0), base.a);
+                return;
+            }
+
+            if (uFxType == 16) {
+                // LIGHT_RAYS (volumetric god rays from adjustable origin)
+                vec2 origin = vec2(p2, p3);
+                vec2 delta = (vUv - origin) * (0.04 + p1 * 0.14);
+                vec2 coord = vUv;
+                vec3 ray = vec3(0.0);
+                float illum = 1.0;
+                for (int i = 0; i < 8; i++) {
+                    coord -= delta * 0.12;
+                    vec3 s = texture2D(uTex, clamp(coord, 0.0, 1.0)).rgb;
+                    float lum = dot(s, vec3(0.299, 0.587, 0.114));
+                    ray += s * smoothstep(0.35, 0.95, lum) * illum * 0.22;
+                    illum *= 0.88;
+                }
+                gl_FragColor = vec4(clamp(base.rgb + ray * (p1 * 1.4), 0.0, 1.0), base.a);
+                return;
+            }
+
+            if (uFxType == 17) {
+                // LENS_FLARE (anamorphic horizontal streak + optical core)
+                vec2 origin = vec2(clamp(p3, 0.05, 0.95), 0.36);
+                vec2 d = vUv - origin;
+                float core = exp(-dot(d, d) * 18.0);
+                float streak = exp(-abs(d.y) * 34.0) * exp(-abs(d.x) * 2.2);
+                vec3 warm = mix(vec3(0.62, 0.86, 1.0), vec3(1.0, 0.78, 0.48), p2);
+                vec3 flare = (warm * (streak * 0.9 + core * 1.15)) * (p1 * 1.1);
+                gl_FragColor = vec4(clamp(base.rgb + flare, 0.0, 1.0), base.a);
+                return;
+            }
+
+            if (uFxType == 18) {
+                // DISPLACEMENT (wave & luma warp)
+                float freq = mix(6.0, 36.0, p2);
+                float phase = uTimeSec * (0.8 + p3 * 5.0);
+                float lum = dot(base.rgb, vec3(0.299, 0.587, 0.114));
+                vec2 off = vec2(
+                    sin(vUv.y * freq + phase) * 0.025,
+                    cos(vUv.x * freq - phase * 0.8) * 0.025
+                ) * p1 * (0.5 + lum);
+                gl_FragColor = texture2D(uTex, clamp(vUv + off, 0.0, 1.0));
+                return;
+            }
+
+            if (uFxType == 19) {
+                // HALATION (red-orange highlight bloom + Kodak print curve + grain)
+                vec2 off = max(uTexel, vec2(0.002)) * (3.0 + p1 * 8.0);
+                vec3 b = (texture2D(uTex, clamp(vUv + vec2(off.x, 0.0), 0.0, 1.0)).rgb +
+                          texture2D(uTex, clamp(vUv - vec2(off.x, 0.0), 0.0, 1.0)).rgb +
+                          texture2D(uTex, clamp(vUv + vec2(0.0, off.y), 0.0, 1.0)).rgb +
+                          texture2D(uTex, clamp(vUv - vec2(0.0, off.y), 0.0, 1.0)).rgb) * 0.25;
+                float lum = dot(b, vec3(0.299, 0.587, 0.114));
+                vec3 halo = vec3(1.0, 0.34, 0.12) * smoothstep(0.52, 0.96, lum) * p1 * 0.95;
+                vec3 col = clamp(base.rgb + halo, 0.0, 1.0);
+                // S-curve film print emulation
+                vec3 sCurve = col * col * (3.0 - 2.0 * col);
+                col = mix(col, sCurve, p2 * 0.72);
+                float g = (rand2(floor(vUv / max(uTexel, vec2(0.001)))) - 0.5) * p3 * 0.18;
+                gl_FragColor = vec4(clamp(col + vec3(g), 0.0, 1.0), base.a);
+                return;
+            }
+
+            if (uFxType == 20) {
+                // CAMERA_SHAKE (UV offset + slight auto-zoom border protection)
+                float t = uTimeSec * (1.2 + p2 * 12.0);
+                vec2 shake = vec2(
+                    sin(t * 1.17 + 0.3) * 0.6 + sin(t * 3.1) * 0.4,
+                    cos(t * 0.93 + 1.2) * 0.6 + sin(t * 2.7) * 0.4
+                ) * (p1 * 0.032);
+                float zoom = 1.0 + p1 * 0.085;
+                vec2 cUv = (vUv - 0.5) / zoom + 0.5 + shake;
+                float roll = sin(t * 0.8 + 2.0) * p3 * 0.055;
+                float cr = cos(roll);
+                float sr = sin(roll);
+                vec2 d = cUv - 0.5;
+                cUv = vec2(d.x * cr - d.y * sr, d.x * sr + d.y * cr) + 0.5;
+                gl_FragColor = texture2D(uTex, clamp(cUv, 0.0, 1.0));
+                return;
+            }
+
+            if (uFxType == 21) {
+                // LIGHT_WRAP (bleeds soft warm/cool edge glow inside cutout alpha rim)
+                vec2 r = max(uTexel, vec2(0.002)) * (2.0 + p2 * 10.0);
+                float a0 = base.a;
+                float aAvg = (texture2D(uTex, clamp(vUv + vec2(r.x, 0.0), 0.0, 1.0)).a +
+                              texture2D(uTex, clamp(vUv - vec2(r.x, 0.0), 0.0, 1.0)).a +
+                              texture2D(uTex, clamp(vUv + vec2(0.0, r.y), 0.0, 1.0)).a +
+                              texture2D(uTex, clamp(vUv - vec2(0.0, r.y), 0.0, 1.0)).a) * 0.25;
+                float rim = clamp(a0 - aAvg + (1.0 - smoothstep(0.15, 0.85, a0)) * a0, 0.0, 1.0);
+                vec3 wrapTint = mix(vec3(0.85, 0.94, 1.0), vec3(1.0, 0.86, 0.68), p3);
+                gl_FragColor = vec4(clamp(base.rgb + wrapTint * rim * p1 * 0.95, 0.0, 1.0), base.a);
+                return;
+            }
+
+            if (uFxType == 22) {
+                // EDGE_COLOR_MATCH (matches shadows/highlights tint along edge & plate bias)
+                float lum = dot(base.rgb, vec3(0.2126, 0.7152, 0.0722));
+                vec3 targetTint = mix(vec3(0.45, 0.68, 0.98), vec3(1.0, 0.78, 0.52), p3);
+                float biasMask = mix(1.0 - lum, lum, p2);
+                vec3 matched = mix(base.rgb, base.rgb * targetTint * 1.18, p1 * 0.55 * biasMask);
+                gl_FragColor = vec4(clamp(matched, 0.0, 1.0), base.a);
+                return;
+            }
+
             gl_FragColor = base;
         }
     """
@@ -499,6 +728,15 @@ object ShaderLib {
         EffectType.PIXELATE -> 11
         EffectType.MIRROR_FLIP -> 12
         EffectType.POSTERIZE -> 13
+        EffectType.MOTION_BLUR -> 14
+        EffectType.ECHO_TRAIL -> 15
+        EffectType.LIGHT_RAYS -> 16
+        EffectType.LENS_FLARE -> 17
+        EffectType.DISPLACEMENT -> 18
+        EffectType.HALATION -> 19
+        EffectType.CAMERA_SHAKE -> 20
+        EffectType.LIGHT_WRAP -> 21
+        EffectType.EDGE_COLOR_MATCH -> 22
         EffectType.ZOOM_DRIFT -> 0 // Handled geometrically in RenderMath.transformAt
         else -> 0 // Audio DSP effects handled in DspAudioEngine
     }

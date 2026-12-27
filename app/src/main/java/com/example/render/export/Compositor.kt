@@ -58,6 +58,8 @@ class Compositor(
     private val fxProgram = GlUtil.link(ShaderLib.QUAD_VERTEX, ShaderLib.VISUAL_FX_FRAGMENT)
     private val cutoutProgram = GlUtil.link(ShaderLib.QUAD_VERTEX, ShaderLib.ALPHA_CUTOUT_FRAGMENT)
     private val isolateProgram = GlUtil.link(ShaderLib.QUAD_VERTEX, ShaderLib.ISOLATE_MASK_FRAGMENT)
+    private val blendProgram = GlUtil.link(ShaderLib.QUAD_VERTEX, ShaderLib.BLEND_COMPOSITE_FRAGMENT)
+    private val matteProgram = GlUtil.link(ShaderLib.QUAD_VERTEX, ShaderLib.MATTE_COMPOSITE_FRAGMENT)
     private val transitionPrograms = HashMap<GLTransitionType, Int>()
 
     private val accum = Target(canvasW, canvasH)
@@ -124,8 +126,30 @@ class Compositor(
                 i++
                 continue
             }
-            val texture = renderLayer(layer)
-            if (texture != 0) blend(texture, accum, 1f)
+            if (layer.isAdjustmentLayer) {
+                applyAdjustmentLayer(layer)
+                i++
+                continue
+            }
+            var texture = renderLayer(layer)
+            if (texture != 0 && layer.linkedMatteTrackId != null) {
+                val matteLayer = layers.firstOrNull { it.trackId == layer.linkedMatteTrackId }
+                if (matteLayer != null) {
+                    val matteTex = renderLayer(matteLayer)
+                    if (matteTex != 0) {
+                        clearTarget(canvasB)
+                        runMatteCompositePass(texture, matteTex, layer.matteMode.shaderCode, canvasB, canvasW, canvasH)
+                        texture = canvasB.texture
+                    }
+                }
+            }
+            if (texture != 0) {
+                if (layer.blendMode == com.example.model.BlendMode.NORMAL) {
+                    blend(texture, accum, 1f)
+                } else {
+                    blendWithMode(texture, accum, layer.blendMode.shaderCode, layer.opacity)
+                }
+            }
             i++
         }
 
@@ -171,22 +195,33 @@ class Compositor(
         val displayedW = processed.displayWidth.coerceAtLeast(1)
         val displayedH = processed.displayHeight.coerceAtLeast(1)
         val transform = layer.transform.clampedCrop()
-        val croppedW = (displayedW * (1f - transform.cropLeft - transform.cropRight)).coerceAtLeast(1f)
-        val croppedH = (displayedH * (1f - transform.cropTop - transform.cropBottom)).coerceAtLeast(1f)
-        val fit = min(canvasW.toFloat() / croppedW, canvasH.toFloat() / croppedH)
-        val quadW = croppedW * fit * transform.scale
-        val quadH = croppedH * fit * transform.scale
         val uMin = transform.cropLeft
         val vMin = transform.cropTop
         val uMax = 1f - transform.cropRight
         val vMax = 1f - transform.cropBottom
+        val croppedW = (displayedW * (uMax - uMin)).coerceAtLeast(1f)
+        val croppedH = (displayedH * (vMax - vMin)).coerceAtLeast(1f)
+        // Always fit using the UNCROPPED frame so cropping slices away edges without zooming,
+        // keeping masks and transform offsets locked to the exact same source pixels.
+        val fit = min(canvasW.toFloat() / displayedW, canvasH.toFloat() / displayedH)
+        val totalScale = fit * transform.scale
+        val quadW = croppedW * totalScale
+        val quadH = croppedH * totalScale
+        val totalRotDeg = transform.rotationDeg + processed.rotationDeg
+        val rotRad = Math.toRadians(totalRotDeg.toDouble())
+        val localOffX = ((uMin + uMax - 1f) * 0.5f) * displayedW * totalScale
+        val localOffY = ((vMin + vMax - 1f) * 0.5f) * displayedH * totalScale
+        val cosR = cos(rotRad).toFloat()
+        val sinR = sin(rotRad).toFloat()
+        val cx = canvasW * (0.5f + transform.offsetX) + (localOffX * cosR - localOffY * sinR)
+        val cy = canvasH * (0.5f + transform.offsetY) + (localOffX * sinR + localOffY * cosR)
         val flipV = layer.media.mediaType == MediaType.VIDEO
-        val vertices = quadVertices(
+        val rawVertices = quadVertices(
             halfW = quadW / 2f,
             halfH = quadH / 2f,
-            centerX = canvasW * (0.5f + transform.offsetX),
-            centerY = canvasH * (0.5f + transform.offsetY),
-            rotationDeg = transform.rotationDeg + processed.rotationDeg,
+            centerX = cx,
+            centerY = cy,
+            rotationDeg = totalRotDeg,
             // Bitmap textures have v=0 at the image top; OES/FBO textures have v=0 at the
             // image bottom. Pass flipV=true for video layers so ndcY=+1 (top) samples v=1 (top).
             flipV = flipV,
@@ -195,6 +230,7 @@ class Compositor(
             uMax = uMax,
             vMax = vMax
         )
+        val vertices = applyCornerPinToVertices(rawVertices, layer.cornerPin, flipV)
         val cropV0 = if (flipV) 1f - vMax else vMin
         val cropV1 = if (flipV) 1f - vMin else vMax
         val target = canvasA
@@ -363,12 +399,17 @@ class Compositor(
             }
         }
 
-        if (layer.masks.any { it.scope == MaskScope.ALPHA_CUTOUT }) {
-            val matte = ShapeAndMaskEngine.buildCombinedAlphaMaskAtSize(
-                w = procW, h = procH, masks = layer.masks, localMs = layer.localMs,
-                desiredScope = MaskScope.ALPHA_CUTOUT,
-                srcPixels = basePixels, srcForAi = aiBitmap
-            )
+        if (layer.masks.any { it.scope == MaskScope.ALPHA_CUTOUT } || layer.roto?.enabled == true) {
+            val baseMatte = if (layer.masks.any { it.scope == MaskScope.ALPHA_CUTOUT }) {
+                ShapeAndMaskEngine.buildCombinedAlphaMaskAtSize(
+                    w = procW, h = procH, masks = layer.masks, localMs = layer.localMs,
+                    desiredScope = MaskScope.ALPHA_CUTOUT,
+                    srcPixels = basePixels, srcForAi = aiBitmap
+                )
+            } else null
+            val matte = layer.roto?.takeIf { it.enabled }?.let { roto ->
+                com.example.engine.CompositingMathEngine.applyRotoRefinement(baseMatte, procW, procH, roto)
+            } ?: baseMatte
             if (matte != null) {
                 withMatteTexture(matte, procW, procH) { matteTex ->
                     val target = otherTarget(currentTarget, proc)
@@ -629,6 +670,79 @@ class Compositor(
         bind(srcTex, 0, "uTex")
         bind(matteTex, 1, "uMatteTex")
         GlUtil.drawQuad(cutoutProgram, GlUtil.FULL_QUAD)
+    }
+
+    private fun runMatteCompositePass(srcTex: Int, matteTex: Int, matteMode: Int, target: Target, w: Int, h: Int) {
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, target.fbo)
+        GLES20.glViewport(0, 0, w, h)
+        GLES20.glDisable(GLES20.GL_BLEND)
+        useProgram(matteProgram)
+        bind(srcTex, 0, "uTex")
+        bind(matteTex, 1, "uMatteTex")
+        uniform1i("uMatteMode", matteMode)
+        GlUtil.drawQuad(matteProgram, GlUtil.FULL_QUAD)
+    }
+
+    private fun blendWithMode(topTex: Int, target: Target, blendModeCode: Int, opacity: Float) {
+        clearTarget(canvasB)
+        blit(target.texture, canvasB)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, target.fbo)
+        GLES20.glViewport(0, 0, target.width, target.height)
+        GLES20.glDisable(GLES20.GL_BLEND)
+        useProgram(blendProgram)
+        bind(canvasB.texture, 0, "uBaseTex")
+        bind(topTex, 1, "uTopTex")
+        uniform1i("uBlendMode", blendModeCode)
+        uniform1("uOpacity", opacity.coerceIn(0f, 1f))
+        GlUtil.drawQuad(blendProgram, GlUtil.FULL_QUAD)
+    }
+
+    private fun applyAdjustmentLayer(layer: LayerDraw) {
+        if (layer.fx.isEmpty() && layer.grade.isNeutral) return
+        var curSrc = accum
+        var dst = canvasA
+        for (pass in layer.fx) {
+            clearTarget(dst)
+            runFxPass(curSrc.texture, dst, canvasW, canvasH, pass, layer.chromaKeyHex)
+            val tmp = curSrc
+            curSrc = dst
+            dst = if (tmp === accum) canvasB else tmp
+        }
+        if (!layer.grade.isNeutral) {
+            clearTarget(dst)
+            runGradePass(curSrc.texture, dst, canvasW, canvasH, layer.grade)
+            curSrc = dst
+        }
+        if (curSrc !== accum) {
+            clearTarget(accum)
+            blit(curSrc.texture, accum)
+        }
+    }
+
+    private fun applyCornerPinToVertices(
+        rawVertices: FloatArray,
+        pin: com.example.model.CornerPinSpec?,
+        flipV: Boolean
+    ): FloatArray {
+        if (pin == null || pin.isIdentity) return rawVertices
+        // Corners in quad order: TL/BL/TR/BR mapped from original NDC box
+        val minX = min(min(rawVertices[0], rawVertices[4]), min(rawVertices[8], rawVertices[12]))
+        val maxX = max(max(rawVertices[0], rawVertices[4]), max(rawVertices[8], rawVertices[12]))
+        val minY = min(min(rawVertices[1], rawVertices[5]), min(rawVertices[9], rawVertices[13]))
+        val maxY = max(max(rawVertices[1], rawVertices[5]), max(rawVertices[9], rawVertices[13]))
+        val spanX = (maxX - minX).coerceAtLeast(0.01f)
+        val spanY = (maxY - minY).coerceAtLeast(0.01f)
+        val out = rawVertices.copyOf()
+        val uvs = arrayOf(0f to 0f, 1f to 0f, 0f to 1f, 1f to 1f)
+        for (idx in 0 until 4) {
+            val (u, v) = uvs[idx]
+            val (wu, wv) = com.example.engine.CompositingMathEngine.mapCornerPin(pin, u, v)
+            val ndcX = minX + wu * spanX
+            val ndcY = maxY - wv * spanY
+            out[idx * 4] = ndcX
+            out[idx * 4 + 1] = ndcY
+        }
+        return out
     }
 
     private fun runTransition(layer: LayerDraw, type: GLTransitionType, progress: Float) {
@@ -941,7 +1055,7 @@ class Compositor(
         imageTextures.clear()
         for ((_, bitmap) in overlayCache.values) runCatching { bitmap.recycle() }
         overlayCache.clear()
-        listOf(drawProgram, premultDrawProgram, oesProgram, blitProgram, gradeProgram, fxProgram, cutoutProgram, isolateProgram)
+        listOf(drawProgram, premultDrawProgram, oesProgram, blitProgram, gradeProgram, fxProgram, cutoutProgram, isolateProgram, blendProgram, matteProgram)
             .forEach { runCatching { GLES20.glDeleteProgram(it) } }
         transitionPrograms.values.forEach { runCatching { GLES20.glDeleteProgram(it) } }
         transitionPrograms.clear()

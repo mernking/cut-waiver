@@ -1177,12 +1177,20 @@ class GradenCoreTddTest {
 
         val settings = com.example.model.AppSettings()
         assertEquals(5000L, settings.defaultImageDurationMs)
-        assertEquals("whisper_tiny_en", settings.selectedTranscriptionModelId)
+        assertEquals("whisper_base_en", settings.selectedTranscriptionModelId)
 
         val models = com.example.engine.OnnxSpeechAndMaskEngine.WHISPER_MODELS
-        assertEquals(4, models.size)
+        assertEquals(7, models.size)
         assertEquals(
-            setOf("whisper_tiny_en", "whisper_base_en", "whisper_tiny_multi", "whisper_base_multi"),
+            setOf(
+                "whisper_tiny_en",
+                "whisper_base_en",
+                "whisper_tiny_multi",
+                "whisper_base_multi",
+                "whisper_distil_small_en",
+                "whisper_small_en",
+                "whisper_small_multi"
+            ),
             models.map { it.id }.toSet()
         )
         assertTrue(models.all { spec ->
