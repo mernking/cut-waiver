@@ -468,6 +468,8 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
         private var lastCt = -1f
         private var lastCr = -1f
         private var lastCb = -1f
+        private var cachedHslGrade: ColorGrade? = null
+        private var cachedHslPacked: FloatArray? = null
 
         private val texMatrix = FloatArray(16)
         private var hasTextureA = false
@@ -521,7 +523,7 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
         private fun computeFboSize(): Pair<Int, Int> {
             val viewLong = max(width, height).coerceAtLeast(2)
             val srcLong = max(sourceVideoW, sourceVideoH)
-            val capLong = if (srcLong > 0) minOf(viewLong, srcLong.coerceAtLeast(2)) else minOf(viewLong, 720)
+            val capLong = if (srcLong > 0) minOf(viewLong, srcLong.coerceAtLeast(2), 960) else minOf(viewLong, 720)
             val scale = minOf(1f, capLong.toFloat() / viewLong.toFloat())
             return (width * scale).toInt().coerceAtLeast(2) to (height * scale).toInt().coerceAtLeast(2)
         }
@@ -804,9 +806,17 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             GLES20.glUniform1f(gradeProg.uShadows, grade.shadows / 100f)
             GLES20.glUniform1f(gradeProg.uHighlights, grade.highlights / 100f)
             GLES20.glUniform1f(gradeProg.uColorBoost, grade.colorBoost / 100f)
-            GLES20.glUniform1f(gradeProg.uHslEnabled, if (grade.isHslNeutral) 0f else 1f)
-            if (gradeProg.uHsl >= 0) {
-                val packed = com.example.engine.ColorMath.packHslUniformArray(grade)
+            val hslActive = !grade.isHslNeutral
+            GLES20.glUniform1f(gradeProg.uHslEnabled, if (hslActive) 1f else 0f)
+            if (hslActive && gradeProg.uHsl >= 0) {
+                val packed = if (cachedHslGrade == grade && cachedHslPacked != null) {
+                    cachedHslPacked!!
+                } else {
+                    com.example.engine.ColorMath.packHslUniformArray(grade).also {
+                        cachedHslGrade = grade
+                        cachedHslPacked = it
+                    }
+                }
                 GLES20.glUniform3fv(gradeProg.uHsl, 8, packed, 0)
             }
             drawQuadCached(gradeProg.aPos, gradeProg.aUv)

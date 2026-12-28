@@ -281,7 +281,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     val laneActiveByTrack: Map<String, Int> get() = layerEngine.activeByTrack
     fun lanePlayer(trackId: String, slot: Int) = layerEngine.player(trackId, slot)
 
-    val audioMeterSnapshot: StateFlow<AudioPlaybackEngine.AudioMeterSnapshot> = audioEngine.meterSnapshot
+    val audioMeterSnapshot: StateFlow<AudioPlaybackEngine.AudioMeterSnapshot> = layerEngine.meterSnapshot
 
     private data class RenderRequest(
         val computeScopes: Boolean,
@@ -537,7 +537,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     _scopeData.value = analyzed
                 }
-                if (!state.isPlaying) {
+                if (!state.isPlaying && !req.fastMode) {
                     MediaPipeline.prefetchUpcomingFrames(
                         context = appContext,
                         project = state.project,
@@ -2746,7 +2746,11 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     ): Triple<List<TimelineTrack>, List<TimelineClip>, TimelineClip> {
         val separateAudio = _uiState.value.appSettings.separateAudioOnInsert
         val linkId = if (separateAudio && asset.type == MediaType.VIDEO && asset.hasAudio) UUID.randomUUID().toString() else null
-        val dur = asset.durationMs.coerceAtLeast(1500L)
+        val dur = if (asset.type == MediaType.AUDIO || asset.type == MediaType.VIDEO) {
+            asset.durationMs.coerceAtLeast(50L)
+        } else {
+            asset.durationMs.coerceAtLeast(1500L)
+        }
         val anchorStart = desiredStartMs.coerceAtLeast(0L)
 
         val rawClip = TimelineClip(
@@ -2815,8 +2819,8 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val currentClips = _uiState.value.project.clips
             val needsThumbs = currentClips.filter {
-                it.thumbnailPaths.size <= 1 &&
-                    (it.type == MediaType.VIDEO || it.isAnimatedGif) &&
+                ((it.type == MediaType.VIDEO || it.isAnimatedGif) && it.thumbnailPaths.size <= 1 ||
+                    (it.type == MediaType.IMAGE || it.type == MediaType.SHAPE) && it.thumbnailPaths.isEmpty()) &&
                     it.uriString.isNotBlank()
             }
             for (clip in needsThumbs) {
@@ -6044,7 +6048,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                     peaksMap[angle.assetId] = clipPeaks.toFloatArray()
                 } else {
                     val extracted = runCatching {
-                        AudioWaveformExtractor.extractPeaks(angle.uriString, angle.durationMs.coerceAtLeast(1000L), context = appContext)
+                        AudioWaveformExtractor.extractPeaks(angle.uriString, angle.durationMs.coerceAtLeast(50L), context = appContext)
                     }.getOrDefault(emptyList())
                     if (extracted.isNotEmpty()) peaksMap[angle.assetId] = extracted.toFloatArray()
                 }

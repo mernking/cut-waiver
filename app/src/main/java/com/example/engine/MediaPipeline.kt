@@ -864,7 +864,7 @@ object MediaPipeline {
             }
             durationMs = (probedDur
                 ?: AudioDecoderSupport.probeAudioDurationMs(destFile, Uri.fromFile(destFile), context)
-                ?: 15000L).coerceAtLeast(500L)
+                ?: 15000L).coerceAtLeast(50L)
         } else if (type == MediaType.IMAGE || type == MediaType.SHAPE) {
             if (isGifFile) {
                 val meta = GifCodec.probe(destFile)
@@ -1083,14 +1083,14 @@ object MediaPipeline {
         proxyRatio: PreviewQualityRatio = PreviewQualityRatio.RATIO_1_4
     ): Bitmap = withContext(videoRenderDispatcher) {
         val activeRatio = if (!fastPlaybackMode) {
-            PreviewQualityRatio.RATIO_1_1
+            previewRatio
         } else if (project.proxyEnabled) {
             proxyRatio
         } else {
             previewRatio
         }
         val targetLongEdge = if (!fastPlaybackMode) {
-            maxOf(project.width, project.height).coerceIn(720, 1440)
+            minOf(maxOf(project.width, project.height), previewRatio.maxLongEdgePx).coerceIn(480, 1440)
         } else {
             (activeRatio.maxLongEdgePx * 0.78f).toInt().coerceIn(200, 960)
         }

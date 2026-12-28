@@ -7,10 +7,12 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -94,10 +97,13 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -507,11 +513,17 @@ fun MultiTrackTimeline(
                     }
                 }
 
-                // Tracks Virtualized Scroll Area (LazyColumn keeps only visible track rows composed for 40+ track projects)
+                // Tracks Virtualized Scroll Area (LazyColumn keeps only visible track rows composed for 40+ track projects;
+                // single horizontal scrollable gesture covers the entire lanes + empty space so scrubbing works from anywhere.)
                 BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
+                        .scrollable(
+                            state = horizontalScroll,
+                            orientation = Orientation.Horizontal,
+                            reverseDirection = true
+                        )
                         .onGloballyPositioned { coords ->
                             val rect = coords.boundsInRoot()
                             lanesBoundsInRoot = Rect(
@@ -575,14 +587,19 @@ fun MultiTrackTimeline(
                                     )
                                 }
 
-                                // Horizontally Scrolling Track Lane (shares horizontalScroll state across all visible rows)
+                                // Track Lane synced via layout-phase offset to single ruler ScrollState (zero competing scrollables)
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(laneHeight)
-                                        .horizontalScroll(horizontalScroll)
+                                        .then(if (trackHasDraggingClip) Modifier else Modifier.clipToBounds())
                                 ) {
-                                    Row(modifier = Modifier.height(laneHeight)) {
+                                    Row(
+                                        modifier = Modifier
+                                            .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                                            .height(laneHeight)
+                                            .offset { IntOffset(-horizontalScroll.value, 0) }
+                                    ) {
                                         Spacer(modifier = Modifier.width(halfViewportDp))
                                         Box(
                                             modifier = Modifier
@@ -1316,21 +1333,41 @@ private fun TimelineClipBlock(
         val hasVideoWaveform = remember(clip.type, clip.waveformPeaks) {
             clip.type == MediaType.VIDEO && clip.waveformPeaks.any { it > 0.001f }
         }
-        if (clip.thumbnailPaths.isNotEmpty()) {
+        val effectiveThumbPaths = remember(clip.thumbnailPaths, clip.type, clip.uriString) {
+            if (clip.thumbnailPaths.isNotEmpty()) {
+                clip.thumbnailPaths
+            } else if ((clip.type == MediaType.IMAGE || clip.type == MediaType.SHAPE) && clip.uriString.isNotBlank()) {
+                val path = runCatching { android.net.Uri.parse(clip.uriString).path }.getOrNull()
+                if (!path.isNullOrBlank()) listOf(path) else emptyList()
+            } else {
+                emptyList()
+            }
+        }
+        if (effectiveThumbPaths.isNotEmpty()) {
             Box(modifier = Modifier.fillMaxSize()) {
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
                         .clipToBounds()
                 ) {
-                    clip.thumbnailPaths.forEach { path ->
-                        val bmp = remember(path) { ThumbnailBitmapCache.getOrDecode(path, 256) }
-                        if (bmp != null) {
+                    effectiveThumbPaths.forEach { path ->
+                        val bmp by produceState<android.graphics.Bitmap?>(
+                            initialValue = ThumbnailBitmapCache.getCached(path, 256),
+                            key1 = path
+                        ) {
+                            if (value == null) {
+                                value = withContext(Dispatchers.IO) {
+                                    ThumbnailBitmapCache.getOrDecode(path, 256)
+                                }
+                            }
+                        }
+                        val decodedBmp = bmp
+                        if (decodedBmp != null && !decodedBmp.isRecycled) {
                             Image(
-                                bitmap = bmp.asImageBitmap(),
+                                bitmap = decodedBmp.asImageBitmap(),
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
-                                alpha = 0.72f,
+                                alpha = if (clip.type == MediaType.IMAGE) 0.90f else 0.72f,
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxHeight()
@@ -1340,8 +1377,8 @@ private fun TimelineClipBlock(
                 }
                 if (hasVideoWaveform) {
                     val waveWidthPx = barLayout.widthPx
-                    val barStepPx = with(density) { 2.8.dp.toPx() }.coerceAtLeast(2.8f)
-                    val barCount = (waveWidthPx / barStepPx).toInt().coerceIn(8, 512)
+                    val barStepPx = with(density) { 1.3.dp.toPx() }.coerceAtLeast(2.0f)
+                    val barCount = (waveWidthPx / barStepPx).toInt().coerceIn(12, 2048)
                     val slicedWave = remember(
                         clip.waveformPeaks,
                         clip.trimStartMs,
@@ -1380,7 +1417,7 @@ private fun TimelineClipBlock(
                         Canvas(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(horizontal = 3.dp, vertical = 2.dp)
+                                .padding(vertical = 2.dp)
                                 .testTag("video_waveform_${clip.id}")
                         ) {
                             val w = size.width
@@ -1389,7 +1426,7 @@ private fun TimelineClipBlock(
 
                             val count = if (slicedWave.isNotEmpty()) slicedWave.size else barCount
                             val step = w / count.toFloat()
-                            val barW = 1.25.dp.toPx().coerceAtMost(step * 0.55f)
+                            val barW = 0.7.dp.toPx().coerceAtMost(step * 0.52f).coerceAtLeast(1.0f)
                             val halfCap = barW * 0.5f
                             val baseY = (h - halfCap).coerceAtLeast(halfCap)
                             val maxRise = (baseY - halfCap).coerceAtLeast(1f)
@@ -1398,7 +1435,7 @@ private fun TimelineClipBlock(
 
                             for (idx in 0 until count) {
                                 val rawAmp = slicedWave.getOrElse(idx) { 0f }
-                                val frac = idx.toFloat() / count.coerceAtLeast(1).toFloat()
+                                val frac = if (count <= 1) 0f else idx.toFloat() / (count - 1).toFloat()
                                 val localMs = frac * durMs
                                 val remainMs = durMs - localMs
                                 var env = volScale
@@ -1446,8 +1483,8 @@ private fun TimelineClipBlock(
             }
         } else if (clip.type == MediaType.AUDIO || hasVideoWaveform) {
             val waveWidthPx = barLayout.widthPx
-            val barStepPx = with(density) { 2.6.dp.toPx() }.coerceAtLeast(2.6f)
-            val barCount = (waveWidthPx / barStepPx).toInt().coerceIn(8, 4096)
+            val barStepPx = with(density) { 1.2.dp.toPx() }.coerceAtLeast(2.0f)
+            val barCount = (waveWidthPx / barStepPx).toInt().coerceIn(12, 4096)
             val slicedWave = remember(
                 clip.waveformPeaks,
                 clip.trimStartMs,
@@ -1474,7 +1511,7 @@ private fun TimelineClipBlock(
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(top = 15.dp, bottom = 3.dp, start = 3.dp, end = 3.dp)
+                        .padding(top = 15.dp, bottom = 3.dp)
                 ) {
                     val w = size.width
                     val h = size.height
@@ -1482,7 +1519,7 @@ private fun TimelineClipBlock(
 
                     val count = if (slicedWave.isNotEmpty()) slicedWave.size else barCount
                     val step = w / count.toFloat()
-                    val barW = 1.25.dp.toPx().coerceAtMost(step * 0.55f)
+                    val barW = 0.65.dp.toPx().coerceAtMost(step * 0.52f).coerceAtLeast(1.0f)
                     val halfCap = barW * 0.5f
                     val baseY = (h - halfCap - 0.5.dp.toPx()).coerceAtLeast(halfCap)
                     val maxRise = (baseY - halfCap).coerceAtLeast(1f)
@@ -1491,7 +1528,7 @@ private fun TimelineClipBlock(
 
                     for (idx in 0 until count) {
                         val rawAmp = slicedWave.getOrElse(idx) { 0f }
-                        val frac = idx.toFloat() / count.coerceAtLeast(1).toFloat()
+                        val frac = if (count <= 1) 0f else idx.toFloat() / (count - 1).toFloat()
                         val localMs = frac * durMs
                         val remainMs = durMs - localMs
                         var env = volScale

@@ -22,12 +22,19 @@ import com.example.model.GradenProject
 import com.example.model.MediaType
 import com.example.model.TimelineClip
 import com.example.model.TimelineTrack
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.log10
+import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.math.tanh
 
 /**
@@ -45,7 +52,37 @@ class LayerPlaybackEngine(context: Context) {
     companion object {
         const val MAX_ACTIVE_VIDEO_LANES = 8
         const val MAX_ACTIVE_AUDIO_LANES = 16
-        const val LANE_LOOKAHEAD_MS = 2500L
+        const val LANE_LOOKAHEAD_MS = 3500L
+        const val SFX_PREROLL_UNMUTE_MS = 25L
+        const val AUDIO_START_LEAD_MS = 140L
+        const val VIDEO_START_LEAD_MS = 80L
+
+        internal data class LaneBufferConfig(
+            val minBufferMs: Int,
+            val maxBufferMs: Int,
+            val bufferForPlaybackMs: Int,
+            val bufferForPlaybackAfterRebufferMs: Int
+        )
+
+        internal fun bufferConfigFor(audioOnly: Boolean): LaneBufferConfig =
+            if (audioOnly) {
+                LaneBufferConfig(
+                    minBufferMs = 1000,
+                    maxBufferMs = 4000,
+                    bufferForPlaybackMs = 35,
+                    bufferForPlaybackAfterRebufferMs = 80
+                )
+            } else {
+                LaneBufferConfig(
+                    minBufferMs = 2000,
+                    maxBufferMs = 6000,
+                    bufferForPlaybackMs = 60,
+                    bufferForPlaybackAfterRebufferMs = 120
+                )
+            }
+
+        internal fun shouldUnmutePrerolledNext(startTimeMs: Long, playheadMs: Long): Boolean =
+            (startTimeMs - playheadMs) <= SFX_PREROLL_UNMUTE_MS
 
         internal fun selectLruEvictionKeys(
             lastUsedTick: Map<String, Long>,
@@ -70,6 +107,70 @@ class LayerPlaybackEngine(context: Context) {
     private val laneIsAudio = HashMap<String, Boolean>()
     private var laneTick = 0L
     val activeByTrack = mutableStateMapOf<String, Int>()
+
+    private val _meterSnapshot = MutableStateFlow(AudioPlaybackEngine.AudioMeterSnapshot())
+    val meterSnapshot: StateFlow<AudioPlaybackEngine.AudioMeterSnapshot> = _meterSnapshot.asStateFlow()
+    private val liveTrackPeaks = ConcurrentHashMap<String, Pair<Float, Float>>()
+    private val liveTrackRmsSq = ConcurrentHashMap<String, Float>()
+    @Volatile private var lastMeterEmitMs = 0L
+
+    private fun recordTrackMeter(trackId: String, peakL: Float, peakR: Float, rmsSq: Float) {
+        val prev = liveTrackPeaks[trackId]
+        val nextL = max(peakL.coerceIn(0f, 1.2f), (prev?.first ?: 0f) * 0.72f)
+        val nextR = max(peakR.coerceIn(0f, 1.2f), (prev?.second ?: 0f) * 0.72f)
+        liveTrackPeaks[trackId] = nextL to nextR
+        val prevRms = liveTrackRmsSq[trackId] ?: 0f
+        liveTrackRmsSq[trackId] = max(rmsSq.coerceIn(0f, 1.44f), prevRms * 0.72f)
+        emitMeterSnapshotThrottled(force = false)
+    }
+
+    private fun emitMeterSnapshotThrottled(force: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        if (!force && now - lastMeterEmitMs < 33L) return
+        lastMeterEmitMs = now
+        if (liveTrackPeaks.isEmpty()) {
+            if (_meterSnapshot.value.trackLevels.isNotEmpty() ||
+                _meterSnapshot.value.masterL > 0f ||
+                _meterSnapshot.value.masterR > 0f
+            ) {
+                _meterSnapshot.value = AudioPlaybackEngine.AudioMeterSnapshot()
+            }
+            return
+        }
+        val levelsCopy = HashMap<String, Pair<Float, Float>>(liveTrackPeaks.size)
+        var sumPeakL = 0f
+        var sumPeakR = 0f
+        var sumRmsSq = 0.0
+        for ((id, pair) in liveTrackPeaks) {
+            levelsCopy[id] = pair
+            sumPeakL += pair.first
+            sumPeakR += pair.second
+        }
+        for ((_, rmsSq) in liveTrackRmsSq) {
+            sumRmsSq += rmsSq.toDouble()
+        }
+        val proj = currentProject
+        val ceiling = if (proj != null) {
+            LoudnessNormalizer.ceilingLinear(proj.masterPlatformTarget)
+        } else 0.98f
+        val masterL = LoudnessNormalizer.applyCeiling(sumPeakL, ceiling).coerceIn(0f, 1.2f)
+        val masterR = LoudnessNormalizer.applyCeiling(sumPeakR, ceiling).coerceIn(0f, 1.2f)
+        val rms = sqrt(sumRmsSq.coerceAtLeast(1e-12))
+        val lufs = if (sumRmsSq <= 1e-10) -60f else (-0.691 + 20.0 * log10(rms)).toFloat().coerceIn(-60f, 0f)
+        _meterSnapshot.value = AudioPlaybackEngine.AudioMeterSnapshot(
+            trackLevels = levelsCopy,
+            masterL = masterL,
+            masterR = masterR,
+            masterLufs = lufs
+        )
+    }
+
+    private fun clearMeters() {
+        liveTrackPeaks.clear()
+        liveTrackRmsSq.clear()
+        lastMeterEmitMs = 0L
+        _meterSnapshot.value = AudioPlaybackEngine.AudioMeterSnapshot()
+    }
 
     var currentProject: GradenProject? = null
         private set
@@ -126,9 +227,12 @@ class LayerPlaybackEngine(context: Context) {
         laneLastUsedTick[track.id] = laneTick
         laneIsAudio[track.id] = track.isAudio
         return lanes.getOrPut(track.id) {
-            LanePlayer(appContext, audioOnly = track.isAudio) { active ->
-                activeByTrack[track.id] = active
-            }.also { activeByTrack[track.id] = 0 }
+            LanePlayer(
+                context = appContext,
+                audioOnly = track.isAudio,
+                onMeter = { pL, pR, rmsSq -> recordTrackMeter(track.id, pL, pR, rmsSq) },
+                onActiveChanged = { active -> activeByTrack[track.id] = active }
+            ).also { activeByTrack[track.id] = 0 }
         }
     }
 
@@ -183,11 +287,13 @@ class LayerPlaybackEngine(context: Context) {
         activeByTrack.clear()
         currentProject = null
         indexedProjectRef = null
+        clearMeters()
         invalidateSourceCache()
     }
 
     fun pauseAll() {
         lanes.values.forEach { it.pause() }
+        clearMeters()
     }
 
     /**
@@ -284,10 +390,14 @@ class LayerPlaybackEngine(context: Context) {
             val trackNeeded = current != null || next != null
             if (!trackNeeded) {
                 lanes[track.id]?.pause()
+                liveTrackPeaks.remove(track.id)
+                liveTrackRmsSq.remove(track.id)
                 continue
             }
             if (!track.isAudio && !track.isVisible && track.id != masterTrackId) {
                 lanes[track.id]?.pause()
+                liveTrackPeaks.remove(track.id)
+                liveTrackRmsSq.remove(track.id)
                 continue
             }
             if (track.isAudio) activeAudioIds += track.id else activeVideoIds += track.id
@@ -314,9 +424,23 @@ class LayerPlaybackEngine(context: Context) {
                 isMaster = (track.id == masterTrackId)
             )
             val currentSound = current?.let { soundFor(it, track, project, trackById, linkedVideoByGroup, playheadMs, anyTrackSolo, soloClipId, linkedAudioGroups) }
-            val nextSound = next?.takeIf { next.startTimeMs - playheadMs < 120L }
-                ?.let { soundFor(it, track, project, trackById, linkedVideoByGroup, playheadMs, anyTrackSolo, soloClipId, linkedAudioGroups) }
+            val nextSound = next?.let { nextClip ->
+                if (shouldUnmutePrerolledNext(nextClip.startTimeMs, playheadMs)) {
+                    soundFor(nextClip, track, project, trackById, linkedVideoByGroup, playheadMs, anyTrackSolo, soloClipId, linkedAudioGroups)
+                } else {
+                    LaneSoundNow(gain = 0f, pan = 0f, clip = nextClip, localMs = 0L)
+                }
+            }
+            if (currentSound == null || currentSound.gain <= 0.0001f) {
+                liveTrackPeaks.remove(track.id)
+                liveTrackRmsSq.remove(track.id)
+            }
             lp.setSound(currentSound, current?.pitchSemitones ?: 0f, nextSound, next?.pitchSemitones ?: 0f)
+        }
+        if (playing) {
+            emitMeterSnapshotThrottled(force = false)
+        } else {
+            clearMeters()
         }
         evictIdleLanes(activeVideoIds, activeAudioIds)
     }
@@ -528,7 +652,9 @@ class LayerPlaybackEngine(context: Context) {
     )
 
     @OptIn(UnstableApi::class)
-    class LaneSoundProcessor : BaseAudioProcessor() {
+    class LaneSoundProcessor(
+        private val onMeter: (peakL: Float, peakR: Float, rmsSq: Float) -> Unit = { _, _, _ -> }
+    ) : BaseAudioProcessor() {
         @Volatile var target: LaneSoundNow = LaneSoundNow()
         private var gainNow = 1f
         private var chain: DspAudioEngine.ClipDspChain? = null
@@ -562,9 +688,23 @@ class LayerPlaybackEngine(context: Context) {
             val hasAudioFx = clip != null && clip.effects.any { it.enabled && it.type.isAudioEffect }
             val unityGain = abs(t.gain - 1f) < 0.005f && abs(gainNow - 1f) < 0.005f
             val centerPan = abs(t.pan) < 0.005f
-            // Fast zero-math bypass for clean stereo audio (eliminates jitter & CPU load).
+            // Fast bypass for clean stereo audio while still reporting live VU meter levels.
             if (!hasAudioFx && unityGain && centerPan && channels == 2) {
                 gainNow = 1f
+                val scanBuf = inputBuffer.order(ByteOrder.nativeOrder())
+                val startPos = scanBuf.position()
+                var peakL = 0f
+                var peakR = 0f
+                var sumSq = 0.0
+                for (f in 0 until frames) {
+                    val base = startPos + f * 4
+                    val l = abs(scanBuf.getShort(base).toFloat() / 32768f)
+                    val r = abs(scanBuf.getShort(base + 2).toFloat() / 32768f)
+                    if (l > peakL) peakL = l
+                    if (r > peakR) peakR = r
+                    sumSq += (l * l + r * r).toDouble()
+                }
+                onMeter(peakL, peakR, (sumSq / (frames * 2).coerceAtLeast(1)).toFloat())
                 val out = replaceOutputBuffer(remaining)
                 out.put(inputBuffer)
                 out.flip()
@@ -600,13 +740,22 @@ class LayerPlaybackEngine(context: Context) {
             val gainR = sin(panAngle).toFloat() * 1.4142135f
             val g0 = gainNow
             val g1 = t.gain
+            var peakL = 0f
+            var peakR = 0f
+            var sumSq = 0.0
             for (f in 0 until frames) {
                 val g = g0 + (g1 - g0) * (f + 1) / frames.toFloat()
-                val l = x[f * 2] * gainL
-                val r = x[f * 2 + 1] * gainR
-                out.putShort(softClip(l * g).coerceIn(-1f, 0.99997f).times(32768f).toInt().toShort())
-                out.putShort(softClip(r * g).coerceIn(-1f, 0.99997f).times(32768f).toInt().toShort())
+                val outL = softClip(x[f * 2] * gainL * g).coerceIn(-1f, 0.99997f)
+                val outR = softClip(x[f * 2 + 1] * gainR * g).coerceIn(-1f, 0.99997f)
+                val aL = abs(outL)
+                val aR = abs(outR)
+                if (aL > peakL) peakL = aL
+                if (aR > peakR) peakR = aR
+                sumSq += (aL * aL + aR * aR).toDouble()
+                out.putShort((outL * 32768f).toInt().toShort())
+                out.putShort((outR * 32768f).toInt().toShort())
             }
+            onMeter(peakL, peakR, (sumSq / (frames * 2).coerceAtLeast(1)).toFloat())
             gainNow = g1
             inputBuffer.position(inputBuffer.limit())
             out.flip()
@@ -617,6 +766,7 @@ class LayerPlaybackEngine(context: Context) {
             chain?.reset()
             workClipId = null
             gainNow = target.gain
+            onMeter(0f, 0f, 0f)
         }
 
         private fun softClip(v: Float): Float {
@@ -636,6 +786,7 @@ class LayerPlaybackEngine(context: Context) {
     class LanePlayer(
         context: Context,
         audioOnly: Boolean = false,
+        private val onMeter: (peakL: Float, peakR: Float, rmsSq: Float) -> Unit = { _, _, _ -> },
         private val onActiveChanged: (Int) -> Unit
     ) {
         class Item(
@@ -657,7 +808,6 @@ class LayerPlaybackEngine(context: Context) {
             .setUseDecodeOnlyFlag(true)
             .build()
 
-        private val sound = List(2) { LaneSoundProcessor() }
         private val pitch = floatArrayOf(0f, 0f)
         private val clipSpeed = floatArrayOf(1f, 1f)
         private val speed = floatArrayOf(1f, 1f)
@@ -665,12 +815,18 @@ class LayerPlaybackEngine(context: Context) {
         private val pausedSeekAt = longArrayOf(0L, 0L)
         private val lastSpeedAdjustAt = longArrayOf(0L, 0L)
         private val loaded = arrayOfNulls<String>(2)
-        private var active = 0
+        @Volatile private var active = 0
         private var light = false
         private var volume = 1f
-        private var startLeadMs = 80L
+        private var startLeadMs = if (audioOnly) AUDIO_START_LEAD_MS else VIDEO_START_LEAD_MS
         private var seekAheadMs = 240L
         private val measureLanding = booleanArrayOf(false, false)
+        private val sound = List(2) { slot ->
+            LaneSoundProcessor { pL, pR, rmsSq ->
+                if (slot == active) onMeter(pL, pR, rmsSq)
+            }
+        }
+        private val bufCfg = bufferConfigFor(audioOnly)
 
         val players: List<ExoPlayer> = List(2) { k ->
             val renderers = object : DefaultRenderersFactory(context) {
@@ -685,9 +841,14 @@ class LayerPlaybackEngine(context: Context) {
             ExoPlayer.Builder(context, renderers)
                 .setLoadControl(
                     DefaultLoadControl.Builder()
-                        .setBufferDurationsMs(2500, 8000, 250, 500)
-                        .setTargetBufferBytes(8 * 1024 * 1024)
-                        .setPrioritizeTimeOverSizeThresholds(false)
+                        .setBufferDurationsMs(
+                            bufCfg.minBufferMs,
+                            bufCfg.maxBufferMs,
+                            bufCfg.bufferForPlaybackMs,
+                            bufCfg.bufferForPlaybackAfterRebufferMs
+                        )
+                        .setTargetBufferBytes(if (audioOnly) 2 * 1024 * 1024 else 8 * 1024 * 1024)
+                        .setPrioritizeTimeOverSizeThresholds(audioOnly)
                         .build()
                 )
                 .build()
@@ -724,14 +885,15 @@ class LayerPlaybackEngine(context: Context) {
 
         private fun applySound(slot: Int, now: LaneSoundNow?, pitchSemis: Float) {
             val base = now ?: LaneSoundNow(gain = 0f)
-            val finalGain = base.gain * volume
+            // soundFor() already applies track.volume, linkedTrack.volume, and masterVolume once.
+            val finalGain = base.gain
             val cur = sound[slot].target
             if (cur.clip !== base.clip ||
                 abs(cur.gain - finalGain) > 0.001f ||
                 abs(cur.pan - base.pan) > 0.001f ||
                 (base.clip != null && abs(cur.localMs - base.localMs) >= 40L)
             ) {
-                sound[slot].target = if (finalGain == base.gain) base else base.copy(gain = finalGain)
+                sound[slot].target = base
             }
             if (pitch[slot] != pitchSemis) {
                 pitch[slot] = pitchSemis

@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -601,6 +602,9 @@ fun CapCutGradientSliderRow(
 ) {
     val colors = LocalGradenColors.current
     var trackWidth by remember { mutableStateOf(1f) }
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+    val currentOnReset by rememberUpdatedState(onReset)
+    val currentTrackWidth by rememberUpdatedState(trackWidth)
     val minVal = valueRange.start
     val maxVal = valueRange.endInclusive
     val span = (maxVal - minVal).coerceAtLeast(1e-4f)
@@ -647,17 +651,17 @@ fun CapCutGradientSliderRow(
                                 .pointerInput(label, minVal, maxVal, defaultValue) {
                                     detectTapGestures(
                                         onTap = { offset ->
-                                            val frac = (offset.x / trackWidth).coerceIn(0f, 1f)
-                                            onValueChange((minVal + frac * span).coerceIn(minVal, maxVal))
+                                            val frac = (offset.x / currentTrackWidth).coerceIn(0f, 1f)
+                                            currentOnValueChange((minVal + frac * span).coerceIn(minVal, maxVal))
                                         },
-                                        onDoubleTap = { onReset() }
+                                        onDoubleTap = { currentOnReset() }
                                     )
                                 }
                                 .pointerInput(label, minVal, maxVal) {
                                     detectDragGestures { change, _ ->
                                         change.consume()
-                                        val frac = (change.position.x / trackWidth).coerceIn(0f, 1f)
-                                        onValueChange((minVal + frac * span).coerceIn(minVal, maxVal))
+                                        val frac = (change.position.x / currentTrackWidth).coerceIn(0f, 1f)
+                                        currentOnValueChange((minVal + frac * span).coerceIn(minVal, maxVal))
                                     }
                                 }
                         } else Modifier

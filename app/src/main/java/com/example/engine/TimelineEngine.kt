@@ -471,7 +471,7 @@ object TimelineEngine {
             candidates.add(c.startTimeMs)
             candidates.add(c.endTimeMs)
         }
-        val minDuration = 400L
+        val minDuration = 50L
         var bestStartDelta = deltaStartMs
         var bestEndDelta = deltaEndMs
         var guide: Long? = null
@@ -510,7 +510,7 @@ object TimelineEngine {
 
         val prevClipEnd = others.lastOrNull { it.endTimeMs <= target.startTimeMs }?.endTimeMs ?: 0L
         val nextClipStart = others.firstOrNull { it.startTimeMs >= target.endTimeMs }?.startTimeMs ?: Long.MAX_VALUE
-        val minDuration = 400L
+        val minDuration = 50L
 
         return clips.map { clip ->
             if (clip.id != clipId) clip
@@ -572,7 +572,7 @@ object TimelineEngine {
                     sourceDurationMs = newSourceDuration,
                     effects = updatedEffects,
                     masks = updatedMasks,
-                    thumbnailPaths = if (trimmed) emptyList() else clip.thumbnailPaths
+                    thumbnailPaths = if (trimmed && !isStaticExtendable) emptyList() else clip.thumbnailPaths
                 )
             }
         }
