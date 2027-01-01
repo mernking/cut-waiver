@@ -5,7 +5,7 @@ import java.util.UUID
 
 @Serializable
 enum class MediaType {
-    VIDEO, IMAGE, AUDIO, TEXT, CAPTION, SHAPE
+    VIDEO, IMAGE, AUDIO, TEXT, CAPTION, SHAPE, OBJECT_3D, CAMERA_3D
 }
 
 @Serializable
@@ -13,7 +13,9 @@ enum class TrackCategory(val prefix: String, val displayName: String) {
     VIDEO("V", "Video"),
     AUDIO("A", "Audio"),
     TEXT("T", "Text / Caption"),
-    SHAPE("S", "Shapes")
+    SHAPE("S", "Shapes"),
+    OBJECT_3D("3D", "3D Objects"),
+    CAMERA("CAM", "Camera")
 }
 
 @Serializable
@@ -34,7 +36,7 @@ enum class ColorSubTab {
 @Serializable
 enum class ActiveInspectorTab {
     NONE, EFFECTS, TRANSFORM, KEYFRAMES, INTERPOLATION, TRANSITION, AUDIO_MIX, MASKS, SHAPE, TEXT_STYLE,
-    SCRIPT, MULTICAM, TRACKING, WARP
+    SCRIPT, MULTICAM, TRACKING, WARP, PATH, OBJECT_3D, CAMERA
 }
 
 @Serializable
@@ -96,6 +98,63 @@ enum class AppAccentColor(val label: String, val primaryHex: Long, val pressedHe
 }
 
 @Serializable
+data class LinkedAssetFolder(
+    val id: String = UUID.randomUUID().toString(),
+    val treeUriString: String,
+    val displayName: String,
+    val autoRefreshOnOpen: Boolean = true,
+    val lastIndexedMs: Long = 0L
+)
+
+@Serializable
+data class DeviceLibraryEntry(
+    val id: String,
+    val rootFolderId: String,
+    val folderPath: String = "",
+    val displayName: String,
+    val uriString: String,
+    val mediaType: MediaType,
+    val mimeType: String = "",
+    val sizeBytes: Long = 0L,
+    val isDirectory: Boolean = false,
+    val childDocId: String = "",
+    val durationMs: Long = 0L
+)
+
+@Serializable
+enum class AiProviderType(
+    val displayName: String,
+    val defaultBaseUrl: String,
+    val defaultModel: String
+) {
+    ANTHROPIC("Anthropic (Claude)", "https://api.anthropic.com", "claude-sonnet-4-20250514"),
+    OPENAI("OpenAI (GPT)", "https://api.openai.com/v1", "gpt-4o"),
+    CUSTOM_OPENAI("Custom / Localhost", "http://10.0.2.2:11434/v1", "qwen2.5-vl:latest")
+}
+
+@Serializable
+enum class TranscriptionEngineMode(val displayName: String) {
+    ON_DEVICE("On-Device Whisper"),
+    BYOK_API("BYOK API")
+}
+
+@Serializable
+data class AiProviderProfile(
+    val id: String = UUID.randomUUID().toString(),
+    val label: String,
+    val providerType: AiProviderType = AiProviderType.OPENAI,
+    val baseUrl: String = providerType.defaultBaseUrl,
+    val modelId: String = providerType.defaultModel,
+    val supportsVision: Boolean = true,
+    val supportsAudio: Boolean = false,
+    val transcriptionEndpoint: String = "",
+    val transcriptionModelId: String = "",
+    val requiresApiKey: Boolean = providerType != AiProviderType.CUSTOM_OPENAI,
+    val maxTokens: Int = 4096,
+    val temperature: Float = 0.35f
+)
+
+@Serializable
 data class AppSettings(
     val proxyRatio: PreviewQualityRatio = PreviewQualityRatio.RATIO_1_4,
     val previewQualityRatio: PreviewQualityRatio = PreviewQualityRatio.RATIO_1_2,
@@ -103,6 +162,9 @@ data class AppSettings(
     val autoSaveIntervalSec: Int = 5,
     val defaultImageDurationMs: Long = 5000L,
     val selectedTranscriptionModelId: String = "whisper_base_en",
+    val transcriptionEngineMode: TranscriptionEngineMode = TranscriptionEngineMode.ON_DEVICE,
+    val activeTranscriptionProfileId: String? = null,
+    val apiTranscriptionModelId: String = "whisper-1",
     val convertMediaToEditFriendly: Boolean = false,
     val separateAudioOnInsert: Boolean = false,
     val themeMode: AppThemeMode = AppThemeMode.OBSIDIAN,
@@ -123,7 +185,10 @@ data class AppSettings(
     val customFontsTreeUri: String? = null,
     val customFontsPathLabel: String = "App Fonts",
     val uploadedFonts: List<CustomFontEntry> = emptyList(),
-    val hasInitializedStarter: Boolean = false
+    val hasInitializedStarter: Boolean = false,
+    val linkedAssetFolders: List<LinkedAssetFolder> = emptyList(),
+    val aiProviderProfiles: List<AiProviderProfile> = emptyList(),
+    val activeAiProfileId: String? = null
 )
 
 @Serializable
@@ -194,6 +259,14 @@ enum class ShapeType(val displayName: String, val supportsSides: Boolean = false
 }
 
 @Serializable
+enum class ShapeFillMode(val displayName: String) {
+    SOLID("Solid"),
+    LINEAR_GRADIENT("Linear"),
+    RADIAL_GRADIENT("Radial"),
+    SWEEP_GRADIENT("Sweep")
+}
+
+@Serializable
 data class ShapeKeyframe(
     val timeOffsetMs: Long,
     val cornerRadiusDp: Float = 20f,
@@ -203,7 +276,10 @@ data class ShapeKeyframe(
     val fillColorHex: Long = 0xFFFF9100,
     val strokeColorHex: Long = 0xFFFFFFFF,
     val widthFraction: Float = 0.45f,
-    val heightFraction: Float = 0.32f
+    val heightFraction: Float = 0.32f,
+    val fillMode: ShapeFillMode = ShapeFillMode.SOLID,
+    val fillGradientEndHex: Long = 0xFFEC4899,
+    val fillGradientAngleDeg: Float = 135f
 )
 
 @Serializable
@@ -218,7 +294,10 @@ data class ClipShapeSpec(
     val fillAlpha: Float = 1f,
     val widthFraction: Float = 0.48f,
     val heightFraction: Float = 0.34f,
-    val keyframes: List<ShapeKeyframe> = emptyList()
+    val keyframes: List<ShapeKeyframe> = emptyList(),
+    val fillMode: ShapeFillMode = ShapeFillMode.SOLID,
+    val fillGradientEndHex: Long = 0xFFEC4899,
+    val fillGradientAngleDeg: Float = 135f
 )
 
 @Serializable
@@ -327,7 +406,10 @@ enum class CaptionStylePreset(val displayName: String, val description: String) 
     CLEAN_SUBTITLE("Clean Sub", "Crisp cinema subtitle with soft drop shadow"),
     SPLIT_COLOR("Dual Tone", "Alternating crisp white and warm gold word emphasis"),
     BOUNCE_CAPTIONS("Bounce", "Energetic enlarged active word with bold dark rim"),
-    EDITORIAL_SERIF("Editorial", "Magazine-grade italic serif over dark hairline bar")
+    EDITORIAL_SERIF("Editorial", "Magazine-grade italic serif over dark hairline bar"),
+    IMAN_CARD("Iman Card", "Clean documentary dark-glass SaaS card with subtle border & key highlight"),
+    BEAST_BURST("Beast Burst", "Hyper-contrast kinetic yellow/cyan stroke with impact drop shadow"),
+    OPENMOTION_CALLOUT("OpenMotion", "Minimalist high-tracking sans callout with glowing accent rule")
 }
 
 @Serializable
@@ -377,6 +459,7 @@ enum class EffectType(
     CAMERA_SHAKE("Camera Shake", "Procedural Perlin handheld or impact camera shake.", false, "Intensity", "Frequency", "Roll"),
     LIGHT_WRAP("Light Wrap", "Bleeds bright background glow softly around cutout edges.", false, "Intensity", "Radius", "Warmth"),
     EDGE_COLOR_MATCH("Edge Color Match", "Matches cutout edge shadows & highlights to plate color.", false, "Strength", "Shadow Bias", "Tint Hue"),
+    DROP_SHADOW("Drop Shadow", "Soft silhouette drop shadow with color, blur, offset & angle.", false, "Opacity", "Softness", "Distance"),
 
     // Audio DSP Rack (bmc0/dsp Biquad, Dynamics, Delay, Modulation & Spatial suite)
     EQ_PARAMETRIC("Parametric EQ", "Biquad 3-band tone sculpt (Low shelf, Presence peak, Air shelf).", true, "Presence", "Bass", "Treble"),
@@ -3943,7 +4026,9 @@ data class ClipEffect(
     val presetName: String = "Default",
     val rangeStartMs: Long = 0L,
     val rangeEndMs: Long = 3000L,
-    val keyframes: List<EffectKeyframe> = emptyList()
+    val keyframes: List<EffectKeyframe> = emptyList(),
+    val colorHex: Long = 0xFF000000,
+    val angleDeg: Float = 135f
 )
 
 @Serializable
@@ -4051,7 +4136,11 @@ data class ClipTransform(
     val cropCornerRadius: Float = 0f,
     val zDepth: Float = 0f,
     val rotXDeg: Float = 0f,
-    val rotYDeg: Float = 0f
+    val rotYDeg: Float = 0f,
+    /** Z-up 3D vertical coordinate (Up/Down). Visible & editable only in ViewportMode.MODE_3D. */
+    val posZ: Float = 0f,
+    /** Y-depth 3D coordinate (Front/Back). Visible & editable only in ViewportMode.MODE_3D. */
+    val depthY: Float = 0f
 ) {
     val hasCrop: Boolean
         get() = cropLeft > 0.001f || cropTop > 0.001f || cropRight > 0.001f || cropBottom > 0.001f || cropCornerRadius > 0.001f
@@ -4176,7 +4265,11 @@ data class ClipKeyframe(
     /** Hand-shaped curve for the segment; when set, it wins over [ease]. */
     val curvePoints: List<KeyCurvePoint>? = null,
     /** Custom cubic Bézier handles when [ease] is [KeyframeEase.CUSTOM]. */
-    val bezier: CubicBezier? = null
+    val bezier: CubicBezier? = null,
+    val posZ: Float = 0f,
+    val depthY: Float = 0f,
+    val rotXDeg: Float = 0f,
+    val rotYDeg: Float = 0f
 ) {
     fun toTransform(): ClipTransform = ClipTransform(
         offsetX = offsetX,
@@ -4188,7 +4281,12 @@ data class ClipKeyframe(
         cropTop = cropTop,
         cropRight = cropRight,
         cropBottom = cropBottom,
-        cropCornerRadius = cropCornerRadius
+        cropCornerRadius = cropCornerRadius,
+        zDepth = depthY,
+        rotXDeg = rotXDeg,
+        rotYDeg = rotYDeg,
+        posZ = posZ,
+        depthY = depthY
     )
 }
 
@@ -4318,7 +4416,19 @@ data class TimelineClip(
     val stabilization: StabilizationSpec? = null,
     val multicamGroupId: String? = null,
     val activeAngleIndex: Int = 0,
-    val reframePlan: ReframePlan? = null
+    val reframePlan: ReframePlan? = null,
+    val parentClipId: String? = null,
+    val isNullController: Boolean = false,
+    val proceduralMotion: ProceduralMotionSpec? = null,
+    val motionBlurAmount: Float = 0f,
+    val object3D: Object3DSpec? = null,
+    val camera3D: Camera3DSpec? = null,
+    val motionPath: MotionPathSpec? = null,
+    val splatCloud: GaussianSplatCloudSpec? = null,
+    /** Node ID inside the parent imported multi-part model when expanded into a child clip. */
+    val partNodeId: String? = null,
+    /** Original single-clip container ID when expanded from a multi-part 3D model. */
+    val modelParentClipId: String? = null
 ) {
     val endTimeMs: Long get() = startTimeMs + durationMs
 
@@ -4326,6 +4436,8 @@ data class TimelineClip(
         MediaType.AUDIO -> TrackCategory.AUDIO
         MediaType.TEXT, MediaType.CAPTION -> TrackCategory.TEXT
         MediaType.SHAPE -> TrackCategory.SHAPE
+        MediaType.OBJECT_3D -> TrackCategory.OBJECT_3D
+        MediaType.CAMERA_3D -> TrackCategory.CAMERA
         MediaType.VIDEO, MediaType.IMAGE -> TrackCategory.VIDEO
     }
 }
@@ -4370,10 +4482,19 @@ data class GradenProject(
     val multicamGroups: List<MulticamGroup> = emptyList(),
     val virtualCamera3D: VirtualCamera3D = VirtualCamera3D(),
     val activeReframePlan: ReframePlan? = null,
+    val viewportMode: ViewportMode = ViewportMode.MODE_2D,
+    val markers: List<TimelineMarker> = emptyList(),
+    val splatClouds: List<GaussianSplatCloudSpec> = emptyList(),
     val updatedAtMs: Long = System.currentTimeMillis()
 ) {
     val totalDurationMs: Long
         get() = clips.maxOfOrNull { it.endTimeMs }?.coerceAtLeast(1000L) ?: 0L
+
+    val has3DElements: Boolean
+        get() = clips.any { it.type == MediaType.OBJECT_3D || it.type == MediaType.CAMERA_3D } || splatClouds.isNotEmpty()
+
+    val effectiveViewportMode: ViewportMode
+        get() = if (viewportMode == ViewportMode.MODE_3D || has3DElements) ViewportMode.MODE_3D else ViewportMode.MODE_2D
 }
 
 @Serializable
@@ -4441,5 +4562,90 @@ data class RenderQueueItem(
     val fileSizeBytes: Long = 0L,
     val durationMs: Long = 0L,
     val errorMessage: String? = null,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+@Serializable
+enum class MotionBehaviorType(
+    val displayName: String,
+    val description: String
+) {
+    NONE("None", "Static / keyframed transform only"),
+    SWING("Swing", "Pendulum rotational swing with smooth sine inertia"),
+    OSCILLATE("Oscillate", "Continuous wave float along an adjustable axis"),
+    WIGGLE("Wiggle", "Organic multi-octave handheld drift jitter"),
+    PULSE("Pulse", "Rhythmic breathing scale pulse synced to frequency"),
+    SPRING_POP("Spring Pop", "Damped harmonic overshoot pop-in at clip entry"),
+    CARD_TILT_3D("3D Card Tilt", "Documentary-style floating UI card tilt and breathing scale")
+}
+
+@Serializable
+data class ProceduralMotionSpec(
+    val type: MotionBehaviorType = MotionBehaviorType.NONE,
+    val frequencyHz: Float = 1.2f,
+    val amplitude: Float = 0.35f,
+    val phaseDeg: Float = 0f,
+    val damping: Float = 0.45f,
+    val axisAngleDeg: Float = 0f
+)
+
+@Serializable
+enum class AgentSkillId(
+    val displayName: String,
+    val tagline: String
+) {
+    OPENMOTION("OpenMotion", "Spring choreography, Null rigs, kinetic cards & velocity motion blur"),
+    IMAN_GADZHI("Iman Essay", "Clean documentary pacing, glass cards, grid B-roll, camera push & ambient bed"),
+    MRBEAST("MrBeast Retention", "Tight jump cuts, silence strip, dynamic scale pops, colorful bursts & SFX hits"),
+    KINETIC_CAPTIONS("Kinetic Captions", "Word-by-word synced viral subtitles & emphasis styling"),
+    CINEMA_COLOR("Cinema Grade", "Lift/Gamma/Gain color look, film halation, vignette & atmosphere"),
+    PODCAST_REELS("Podcast -> Reels", "Active-speaker 9:16 framing, multicam cuts & voice mastering")
+}
+
+@Serializable
+enum class AgentMessageRole {
+    USER, ASSISTANT, SYSTEM
+}
+
+@Serializable
+data class AgentAttachment(
+    val id: String = UUID.randomUUID().toString(),
+    val label: String,
+    val mimeType: String = "image/jpeg",
+    val uriString: String? = null,
+    val base64Data: String? = null,
+    val width: Int = 0,
+    val height: Int = 0
+)
+
+@Serializable
+data class AgentMentionRef(
+    val token: String,
+    val kind: String,
+    val targetId: String,
+    val displayName: String,
+    val uriString: String? = null,
+    val extraInfo: String = ""
+)
+
+@Serializable
+data class AgentToolTrace(
+    val id: String = UUID.randomUUID().toString(),
+    val toolName: String,
+    val argsSummary: String,
+    val resultSummary: String,
+    val success: Boolean = true,
+    val subAgentRole: String? = null
+)
+
+@Serializable
+data class AgentChatMessage(
+    val id: String = UUID.randomUUID().toString(),
+    val role: AgentMessageRole,
+    val text: String,
+    val attachments: List<AgentAttachment> = emptyList(),
+    val mentions: List<AgentMentionRef> = emptyList(),
+    val toolTraces: List<AgentToolTrace> = emptyList(),
+    val skillUsed: AgentSkillId? = null,
     val createdAtMs: Long = System.currentTimeMillis()
 )

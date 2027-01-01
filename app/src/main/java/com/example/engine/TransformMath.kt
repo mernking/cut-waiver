@@ -9,11 +9,16 @@ import com.example.model.EffectKeyframe
 import com.example.model.KeyCurvePoint
 import com.example.model.KeyframeEase
 import com.example.model.MediaType
+import com.example.model.MotionBehaviorType
+import com.example.model.ProceduralMotionSpec
 import com.example.model.TimelineClip
 import com.example.model.TimelineTrack
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.hypot
 import kotlin.math.pow
 import kotlin.math.sin
 
@@ -50,36 +55,59 @@ object TransformMath {
      */
     fun evaluateAt(clip: TimelineClip, timelineMs: Long): ClipTransform {
         val kfs = clip.keyframes.sortedBy { it.timeOffsetMs }
-        if (kfs.isEmpty()) return clip.transform
         val localMs = (timelineMs - clip.startTimeMs).coerceIn(0L, clip.durationMs)
-        if (kfs.size == 1 || localMs <= kfs.first().timeOffsetMs) {
-            return kfs.first().toTransform().clampedCrop()
-        }
-        if (localMs >= kfs.last().timeOffsetMs) {
-            return kfs.last().toTransform().clampedCrop()
-        }
-        for (i in 0 until kfs.size - 1) {
-            val a = kfs[i]
-            val b = kfs[i + 1]
-            if (localMs in a.timeOffsetMs..b.timeOffsetMs) {
-                val span = (b.timeOffsetMs - a.timeOffsetMs).coerceAtLeast(1L).toFloat()
-                val p = ((localMs - a.timeOffsetMs) / span).coerceIn(0f, 1f)
-                val t = easedProgress(a.ease, a.curvePoints, p, a.bezier)
-                return ClipTransform(
-                    offsetX = lerp(a.offsetX, b.offsetX, t),
-                    offsetY = lerp(a.offsetY, b.offsetY, t),
-                    scale = lerp(a.scale, b.scale, t),
-                    rotationDeg = lerp(a.rotationDeg, b.rotationDeg, t),
-                    opacity = lerp(a.opacity, b.opacity, t).coerceIn(0f, 1f),
-                    cropLeft = lerp(a.cropLeft, b.cropLeft, t).coerceIn(0f, 0.48f),
-                    cropTop = lerp(a.cropTop, b.cropTop, t).coerceIn(0f, 0.48f),
-                    cropRight = lerp(a.cropRight, b.cropRight, t).coerceIn(0f, 0.48f),
-                    cropBottom = lerp(a.cropBottom, b.cropBottom, t).coerceIn(0f, 0.48f),
-                    cropCornerRadius = lerp(a.cropCornerRadius, b.cropCornerRadius, t).coerceIn(0f, 0.5f)
-                ).clampedCrop()
+        val base = when {
+            kfs.isEmpty() -> clip.transform
+            kfs.size == 1 || localMs <= kfs.first().timeOffsetMs -> kfs.first().toTransform().clampedCrop()
+            localMs >= kfs.last().timeOffsetMs -> kfs.last().toTransform().clampedCrop()
+            else -> {
+                var eval = clip.transform
+                for (i in 0 until kfs.size - 1) {
+                    val a = kfs[i]
+                    val b = kfs[i + 1]
+                    if (localMs in a.timeOffsetMs..b.timeOffsetMs) {
+                        val span = (b.timeOffsetMs - a.timeOffsetMs).coerceAtLeast(1L).toFloat()
+                        val p = ((localMs - a.timeOffsetMs) / span).coerceIn(0f, 1f)
+                        val t = easedProgress(a.ease, a.curvePoints, p, a.bezier)
+                        val interpDepthY = lerp(a.depthY, b.depthY, t)
+                        eval = ClipTransform(
+                            offsetX = lerp(a.offsetX, b.offsetX, t),
+                            offsetY = lerp(a.offsetY, b.offsetY, t),
+                            scale = lerp(a.scale, b.scale, t),
+                            rotationDeg = lerp(a.rotationDeg, b.rotationDeg, t),
+                            opacity = lerp(a.opacity, b.opacity, t).coerceIn(0f, 1f),
+                            cropLeft = lerp(a.cropLeft, b.cropLeft, t).coerceIn(0f, 0.48f),
+                            cropTop = lerp(a.cropTop, b.cropTop, t).coerceIn(0f, 0.48f),
+                            cropRight = lerp(a.cropRight, b.cropRight, t).coerceIn(0f, 0.48f),
+                            cropBottom = lerp(a.cropBottom, b.cropBottom, t).coerceIn(0f, 0.48f),
+                            cropCornerRadius = lerp(a.cropCornerRadius, b.cropCornerRadius, t).coerceIn(0f, 0.5f),
+                            zDepth = interpDepthY,
+                            rotXDeg = lerp(a.rotXDeg, b.rotXDeg, t),
+                            rotYDeg = lerp(a.rotYDeg, b.rotYDeg, t),
+                            posZ = lerp(a.posZ, b.posZ, t),
+                            depthY = interpDepthY
+                        ).clampedCrop()
+                        break
+                    }
+                }
+                eval
             }
         }
-        return clip.transform
+        val path = clip.motionPath
+        if (path != null && path.enabled && path.points.size >= 2) {
+            val dur = clip.durationMs.coerceAtLeast(1L).toFloat()
+            val rawProgress = (localMs.toFloat() / dur).coerceIn(0f, 1f)
+            val sample = com.example.engine.scene3d.MotionPathMath.evaluateAt(path, rawProgress)
+            if (sample != null) {
+                return base.copy(
+                    offsetX = sample.x,
+                    offsetY = sample.y,
+                    posZ = sample.z,
+                    rotationDeg = if (path.autoOrient) base.rotationDeg + sample.autoOrientDeg else base.rotationDeg
+                )
+            }
+        }
+        return base
     }
 
     /**
@@ -692,6 +720,38 @@ object TransformMath {
         }
     )
 
+    /**
+     * Applies the same interpolation curve across all keyframes on a single target
+     * (transform or one effect) or across the entire clip when [applyWholeClip] is true.
+     */
+    fun withAllKeyframesEase(
+        clip: TimelineClip,
+        targetId: String,
+        ease: KeyframeEase,
+        curvePoints: List<KeyCurvePoint>?,
+        bezier: CubicBezier?,
+        applyWholeClip: Boolean
+    ): TimelineClip {
+        val applyToTransform = applyWholeClip || targetId == "__GENERAL__"
+        val updatedTransformKfs = if (applyToTransform) {
+            clip.keyframes.map { it.copy(ease = ease, curvePoints = curvePoints, bezier = bezier) }
+        } else clip.keyframes
+
+        val updatedEffects = clip.effects.map { eff ->
+            if (applyWholeClip || eff.id == targetId) {
+                eff.copy(
+                    keyframes = eff.keyframes.map {
+                        it.copy(ease = ease, curvePoints = curvePoints, bezier = bezier)
+                    }
+                )
+            } else eff
+        }
+        return clip.copy(
+            keyframes = updatedTransformKfs,
+            effects = updatedEffects
+        )
+    }
+
     fun clampClipLocalMs(clip: TimelineClip, timelineMs: Long): Long =
         (timelineMs - clip.startTimeMs).coerceIn(0L, clip.durationMs)
 
@@ -965,4 +1025,143 @@ object TransformMath {
     }
 
     private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+
+    /**
+     * Evaluates AbsentMotion-inspired procedural motion deltas on top of a base [ClipTransform]:
+     * SWING (pendulum rotation), OSCILLATE (axis wave float), WIGGLE (organic multi-octave noise),
+     * PULSE (breathing scale), SPRING_POP (damped harmonic overshoot on entry), CARD_TILT_3D (floating card sway).
+     */
+    fun applyProceduralMotion(
+        base: ClipTransform,
+        spec: ProceduralMotionSpec?,
+        localMs: Long
+    ): ClipTransform {
+        if (spec == null || spec.type == MotionBehaviorType.NONE || spec.amplitude <= 0.0001f) {
+            return base
+        }
+        val tSec = (localMs.coerceAtLeast(0L) / 1000f)
+        val freq = spec.frequencyHz.coerceIn(0.05f, 12f)
+        val amp = spec.amplitude.coerceIn(0f, 2f)
+        val phaseRad = Math.toRadians(spec.phaseDeg.toDouble()).toFloat()
+        val omega = (2.0 * PI * freq).toFloat()
+
+        return when (spec.type) {
+            MotionBehaviorType.NONE -> base
+            MotionBehaviorType.SWING -> {
+                val swingDeg = sin(omega * tSec + phaseRad) * (18f * amp)
+                val bobY = (1f - cos(omega * tSec + phaseRad)) * (0.015f * amp)
+                base.copy(
+                    rotationDeg = base.rotationDeg + swingDeg,
+                    offsetY = (base.offsetY + bobY).coerceIn(-1.5f, 1.5f)
+                )
+            }
+            MotionBehaviorType.OSCILLATE -> {
+                val axisRad = Math.toRadians(spec.axisAngleDeg.toDouble()).toFloat()
+                val wave = sin(omega * tSec + phaseRad) * (0.06f * amp)
+                base.copy(
+                    offsetX = (base.offsetX + cos(axisRad) * wave).coerceIn(-1.5f, 1.5f),
+                    offsetY = (base.offsetY + sin(axisRad) * wave).coerceIn(-1.5f, 1.5f)
+                )
+            }
+            MotionBehaviorType.WIGGLE -> {
+                val wX = (sin(omega * tSec + phaseRad) * 0.6f + sin(omega * 2.17f * tSec + 1.3f) * 0.4f) * (0.032f * amp)
+                val wY = (cos(omega * 0.91f * tSec + phaseRad + 0.7f) * 0.6f + cos(omega * 2.43f * tSec) * 0.4f) * (0.032f * amp)
+                val wRot = sin(omega * 1.37f * tSec + 2.1f) * (4.5f * amp)
+                base.copy(
+                    offsetX = (base.offsetX + wX).coerceIn(-1.5f, 1.5f),
+                    offsetY = (base.offsetY + wY).coerceIn(-1.5f, 1.5f),
+                    rotationDeg = base.rotationDeg + wRot
+                )
+            }
+            MotionBehaviorType.PULSE -> {
+                val pulse = 1f + sin(omega * tSec + phaseRad) * (0.14f * amp)
+                base.copy(scale = (base.scale * pulse).coerceIn(0.15f, 4.5f))
+            }
+            MotionBehaviorType.SPRING_POP -> {
+                val decay = exp(-(2.5f + spec.damping.coerceIn(0.05f, 1f) * 6f) * tSec)
+                val popCurve = 1f - decay * cos((omega * 1.6f + 6f) * tSec)
+                val scaleMult = (0.65f + (popCurve - 0.65f).coerceAtLeast(-0.45f) * (0.35f + 0.35f * amp)).coerceIn(0.2f, 2.2f)
+                val alphaMult = (tSec * (4.5f + freq * 2f)).coerceIn(0f, 1f)
+                base.copy(
+                    scale = (base.scale * scaleMult).coerceIn(0.15f, 4.5f),
+                    opacity = (base.opacity * alphaMult).coerceIn(0f, 1f)
+                )
+            }
+            MotionBehaviorType.CARD_TILT_3D -> {
+                val tiltDeg = sin(omega * 0.8f * tSec + phaseRad) * (4.2f * amp)
+                val floatY = sin(omega * tSec + phaseRad) * (0.022f * amp)
+                val subtleScale = 1f + cos(omega * 0.8f * tSec + phaseRad) * (0.035f * amp)
+                base.copy(
+                    offsetY = (base.offsetY + floatY).coerceIn(-1.5f, 1.5f),
+                    rotationDeg = base.rotationDeg + tiltDeg,
+                    scale = (base.scale * subtleScale).coerceIn(0.15f, 4.5f)
+                )
+            }
+        }
+    }
+
+    /**
+     * Evaluates clip transform including keyframes, procedural motion, and cycle-safe Null/parent
+     * inheritance across arbitrary parenting chains.
+     */
+    fun resolveParentedTransform(
+        clip: TimelineClip,
+        allClips: List<TimelineClip>,
+        timelineMs: Long,
+        visited: MutableSet<String> = HashSet()
+    ): ClipTransform {
+        val localMs = (timelineMs - clip.startTimeMs).coerceIn(0L, clip.durationMs)
+        val selfAnimated = applyProceduralMotion(evaluateAt(clip, timelineMs), clip.proceduralMotion, localMs)
+        val parentId = clip.parentClipId ?: return selfAnimated
+        if (!visited.add(clip.id)) return selfAnimated
+        val parent = allClips.firstOrNull { it.id == parentId } ?: return selfAnimated
+        if (!visited.add(parent.id) && allClips.any { it.id == parent.parentClipId }) {
+            // Cycle already detected on grandparent check when recursing below; guard parent self-loop
+            if (parent.parentClipId == clip.id) return selfAnimated
+        }
+        visited.remove(parent.id)
+        val parentEval = resolveParentedTransform(parent, allClips, timelineMs, visited)
+        val parentAnchor = parent.transform
+        val dX = parentEval.offsetX - parentAnchor.offsetX
+        val dY = parentEval.offsetY - parentAnchor.offsetY
+        val dRot = parentEval.rotationDeg - parentAnchor.rotationDeg
+        val scaleFactor = if (parentAnchor.scale > 0.01f) (parentEval.scale / parentAnchor.scale) else parentEval.scale
+
+        val rad = Math.toRadians(dRot.toDouble())
+        val cosA = cos(rad).toFloat()
+        val sinA = sin(rad).toFloat()
+        val relX = (selfAnimated.offsetX - parentAnchor.offsetX) * scaleFactor
+        val relY = (selfAnimated.offsetY - parentAnchor.offsetY) * scaleFactor
+        val rotatedX = relX * cosA - relY * sinA
+        val rotatedY = relX * sinA + relY * cosA
+
+        return selfAnimated.copy(
+            offsetX = (parentAnchor.offsetX + dX + rotatedX).coerceIn(-2f, 2f),
+            offsetY = (parentAnchor.offsetY + dY + rotatedY).coerceIn(-2f, 2f),
+            scale = (selfAnimated.scale * scaleFactor).coerceIn(0.15f, 4.5f),
+            rotationDeg = selfAnimated.rotationDeg + dRot,
+            opacity = (selfAnimated.opacity * parentEval.opacity).coerceIn(0f, 1f)
+        ).clampedCrop()
+    }
+
+    /**
+     * Estimates normalized shutter speed (0..1) and motion angle (0..1 representing 0..2pi) at
+     * [timelineMs] for velocity-driven GLSL Motion Blur.
+     */
+    fun estimateVelocity(
+        clip: TimelineClip,
+        allClips: List<TimelineClip>,
+        timelineMs: Long
+    ): Pair<Float, Float> {
+        val prev = resolveParentedTransform(clip, allClips, (timelineMs - 16L).coerceAtLeast(clip.startTimeMs))
+        val next = resolveParentedTransform(clip, allClips, (timelineMs + 16L).coerceAtMost(clip.endTimeMs))
+        val vx = next.offsetX - prev.offsetX
+        val vy = next.offsetY - prev.offsetY
+        val vScale = abs(next.scale - prev.scale) * 0.45f
+        val vRot = abs(next.rotationDeg - prev.rotationDeg) / 90f
+        val speed = (hypot(vx, vy) * 18f + vScale * 8f + vRot * 6f).coerceIn(0f, 1f)
+        val angleRad = if (hypot(vx, vy) > 0.0002f) atan2(vy, vx) else 0f
+        val normAngle = (((angleRad / (2f * PI.toFloat())) % 1f) + 1f) % 1f
+        return speed to normAngle
+    }
 }

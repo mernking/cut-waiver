@@ -28,7 +28,13 @@ import com.example.render.TransitionRole
 import com.example.render.export.BackgroundRenderCoordinator
 import com.example.render.gl.ShaderLib
 import com.example.ui.components.extractTrackTransitions
+import com.example.ui.screens.EditorAiAndAgentActions
+import com.example.ui.screens.EditorInspectorAndFxActions
+import com.example.ui.screens.EditorMediaAndPlaybackActions
+import com.example.ui.screens.EditorScreen
+import com.example.ui.screens.EditorTimelineEditActions
 import com.example.ui.screens.ExportScreen
+import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.MasteringScreen
 import com.example.ui.screens.computeSoundScrubPositionMs
 import com.example.ui.theme.GradenTheme
@@ -340,5 +346,79 @@ class TransitionAndBackgroundRenderTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("sound_timeline_scrubber").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w412dp-h915dp-xxhdpi")
+    fun `EditorScreen composes without ClassFormatError and shows Agent button on general toolbar`() {
+        var agentToggled: Boolean? = null
+        val project = GradenProject(
+            id = "proj_edit",
+            name = "Agent Check",
+            tracks = listOf(
+                TimelineTrack("V1", "V1", TrackCategory.VIDEO, false),
+                TimelineTrack("A1", "A1", TrackCategory.AUDIO, true)
+            )
+        )
+        val uiState = EditorUiState(
+            project = project,
+            isInitializingApp = false,
+            isAgentMode = false
+        )
+        composeRule.setContent {
+            GradenTheme {
+                EditorScreen(
+                    uiState = uiState,
+                    previewBitmap = null,
+                    isWideLayout = false,
+                    laneActiveByTrack = emptyMap(),
+                    renderProject = RenderProject.freeze(project),
+                    bypassGradeForClipId = null,
+                    previewBitmapPlayheadMs = 0L,
+                    mediaActions = EditorMediaAndPlaybackActions(),
+                    timelineActions = EditorTimelineEditActions(),
+                    inspectorActions = EditorInspectorAndFxActions(),
+                    aiActions = EditorAiAndAgentActions(
+                        onToggleAgentMode = { agentToggled = it }
+                    )
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("toolbar_default_agent").assertIsDisplayed().performClick()
+        assertEquals(true, agentToggled)
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w412dp-h915dp-xxhdpi")
+    fun `HomeScreen exposes dimensions pill on project cards and opens ProjectDimensionsDialog`() {
+        val project = GradenProject(
+            id = "proj_home_dim",
+            name = "Vertical Edit",
+            width = 1080,
+            height = 1920,
+            fps = 30
+        )
+        composeRule.setContent {
+            GradenTheme {
+                HomeScreen(
+                    projects = listOf(project),
+                    showNewProjectDialog = false,
+                    statusToast = null,
+                    onSetShowNewProjectDialog = {},
+                    onCreateProject = { _, _, _ -> },
+                    onImportProjectClick = {},
+                    onOpenProject = {},
+                    onRenameProject = { _, _ -> },
+                    onDuplicateProject = {},
+                    onDeleteProject = {},
+                    onClearToast = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home_project_dimensions_proj_home_dim").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("project_dim_save_button").assertIsDisplayed()
     }
 }

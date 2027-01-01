@@ -88,7 +88,14 @@ import com.example.engine.OnnxModelBundle
 import com.example.engine.OnnxModelStatus
 import com.example.engine.OnnxSpeechAndMaskEngine
 import com.example.engine.StorageVolumeOption
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import com.example.model.AiProviderProfile
+import com.example.model.AiProviderType
 import com.example.model.AppAccentColor
 import com.example.model.AppSettings
 import com.example.model.AppThemeMode
@@ -96,6 +103,7 @@ import com.example.model.ExportFormat
 import com.example.model.MasterPlatformTarget
 import com.example.model.PreviewQualityRatio
 import com.example.model.ResolutionPreset
+import com.example.model.TranscriptionEngineMode
 import com.example.model.VideoCodecOption
 import com.example.ui.theme.LocalGradenColors
 import java.util.Locale
@@ -148,12 +156,26 @@ fun SettingsScreen(
     storageMigrationProgress: Int = 0,
     storageMigrationMessage: String? = null,
     onRefreshStorageVolumes: () -> Unit = {},
-    onMigrateStorage: (volumeId: String, migrateExistingData: Boolean) -> Unit = { _, _ -> }
+    onMigrateStorage: (volumeId: String, migrateExistingData: Boolean) -> Unit = { _, _ -> },
+    onAddLinkedAssetFolder: () -> Unit = {},
+    onRemoveLinkedAssetFolder: (String) -> Unit = {},
+    byokKeyPreviews: Map<String, String> = emptyMap(),
+    aiConnectionTestStatus: String? = null,
+    onUpsertAiProfile: (AiProviderProfile, String?) -> Unit = { _, _ -> },
+    onDeleteAiProfile: (String) -> Unit = {},
+    onSelectAiProfile: (String) -> Unit = {},
+    onTestAiConnection: (AiProviderProfile, String?) -> Unit = { _, _ -> },
+    onClearAiTestStatus: () -> Unit = {},
+    onSelectTranscriptionEngineMode: (TranscriptionEngineMode) -> Unit = {},
+    onSelectActiveTranscriptionProfile: (String?) -> Unit = {},
+    onSetApiTranscriptionModelId: (String) -> Unit = {}
 ) {
     val colors = LocalGradenColors.current
     var selectedTab by rememberSaveable { mutableStateOf(SettingsTab.GENERAL) }
     var showCustomAccentDialog by remember { mutableStateOf(false) }
     var pendingMigrationVolume by remember { mutableStateOf<StorageVolumeOption?>(null) }
+    var editingAiProfile by remember { mutableStateOf<AiProviderProfile?>(null) }
+    var showAiConnectorDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = colors.canvas,
@@ -830,16 +852,299 @@ fun SettingsScreen(
                                 Text("Select Font Folder")
                             }
                         }
+
+                        // Linked Device Asset Library Folders (SAF)
+                        SectionCard(title = "Device Asset Library Folders (SAF)", icon = Icons.Rounded.FolderOpen, tint = colors.audioGreen) {
+                            Text(
+                                text = "Link stock footage, B-roll, SFX, or music folders on your device. Browse subfolders inside the Media Bin and cite them with @ in AI Agent chat.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+                            if (appSettings.linkedAssetFolders.isEmpty()) {
+                                Text(
+                                    text = "No device asset folders linked yet.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textMuted
+                                )
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    appSettings.linkedAssetFolders.forEach { folder ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(colors.panel)
+                                                .border(0.6.dp, colors.borderSubtle, RoundedCornerShape(10.dp))
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = colors.audioGreen, modifier = Modifier.size(18.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(folder.displayName, style = MaterialTheme.typography.labelLarge, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text("Auto-refresh on open", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                                            }
+                                            IconButton(
+                                                onClick = { onRemoveLinkedAssetFolder(folder.id) },
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("settings_remove_library_folder_${folder.id}")
+                                            ) {
+                                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Unlink ${folder.displayName}", tint = colors.error, modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Button(
+                                onClick = onAddLinkedAssetFolder,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.audioGreenContainer,
+                                    contentColor = colors.audioGreen
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("settings_add_library_folder_button")
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Link Device Folder")
+                            }
+                        }
                     }
 
                     SettingsTab.AI -> {
                         SectionCard(
-                            title = "Whisper Speech Transcription Models (4 Models)",
+                            title = "BYOK AI Editing Connectors (Anthropic / OpenAI / Localhost)",
+                            icon = Icons.Rounded.Hub,
+                            tint = colors.accent
+                        ) {
+                            Text(
+                                text = "Bring your own API keys (stored encrypted in Android Keystore) or point to a local server (Ollama, LM Studio, vLLM) to unlock the AI Director and Sub-Agents.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+
+                            if (appSettings.aiProviderProfiles.isEmpty()) {
+                                Text(
+                                    text = "No AI connectors configured yet.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textMuted
+                                )
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    appSettings.aiProviderProfiles.forEach { profile ->
+                                        val isActive = profile.id == appSettings.activeAiProfileId ||
+                                            (appSettings.activeAiProfileId == null && appSettings.aiProviderProfiles.firstOrNull()?.id == profile.id)
+                                        val keyMask = byokKeyPreviews[profile.id]
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(if (isActive) colors.accentContainer.copy(alpha = 0.45f) else colors.panel)
+                                                .border(
+                                                    width = if (isActive) 1.2.dp else 0.6.dp,
+                                                    color = if (isActive) colors.accent else colors.borderSubtle,
+                                                    shape = RoundedCornerShape(12.dp)
+                                                )
+                                                .clickable { onSelectAiProfile(profile.id) }
+                                                .padding(horizontal = 10.dp, vertical = 9.dp)
+                                                .testTag("settings_ai_profile_${profile.id}"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isActive) Icons.Rounded.CheckCircle else Icons.Rounded.Key,
+                                                contentDescription = profile.label,
+                                                tint = if (isActive) colors.accent else colors.textSecondary,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = profile.label,
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        color = colors.textPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    if (isActive) {
+                                                        Text(
+                                                            text = "ACTIVE",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                            color = colors.accent
+                                                        )
+                                                    }
+                                                }
+                                                Text(
+                                                    text = "${profile.providerType.displayName} · ${profile.modelId}${if (!keyMask.isNullOrBlank()) " · $keyMask" else " · No Key"}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.textSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    onClearAiTestStatus()
+                                                    editingAiProfile = profile
+                                                    showAiConnectorDialog = true
+                                                },
+                                                modifier = Modifier.minimumInteractiveComponentSize()
+                                            ) {
+                                                Icon(Icons.Rounded.Edit, contentDescription = "Edit ${profile.label}", tint = colors.textPrimary, modifier = Modifier.size(17.dp))
+                                            }
+                                            IconButton(
+                                                onClick = { onDeleteAiProfile(profile.id) },
+                                                modifier = Modifier.minimumInteractiveComponentSize()
+                                            ) {
+                                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete ${profile.label}", tint = colors.error, modifier = Modifier.size(17.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Button(
+                                onClick = {
+                                    onClearAiTestStatus()
+                                    editingAiProfile = null
+                                    showAiConnectorDialog = true
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.accent,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("settings_add_ai_connector_button")
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Add AI Connector")
+                            }
+                        }
+
+                        SectionCard(
+                            title = "Speech Transcription Engine",
                             icon = Icons.Rounded.AutoAwesome,
                             tint = colors.audioGreen
                         ) {
                             Text(
-                                text = "Choose any quantized on-device Whisper ONNX model. Downloaded models run 100% locally for real speech-to-text captions.",
+                                text = "Switch freely between your downloaded on-device Whisper models (100% offline) and any OpenAI-compatible BYOK /audio/transcriptions API endpoint (OpenAI, Groq, localhost Whisper).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+
+                            SettingPillGroup(
+                                label = "Default Transcription Source",
+                                options = TranscriptionEngineMode.entries,
+                                selected = appSettings.transcriptionEngineMode,
+                                labelOf = { it.displayName },
+                                onSelect = onSelectTranscriptionEngineMode
+                            )
+
+                            if (appSettings.transcriptionEngineMode == TranscriptionEngineMode.BYOK_API) {
+                                var apiModelDraft by remember(appSettings.apiTranscriptionModelId) {
+                                    mutableStateOf(appSettings.apiTranscriptionModelId)
+                                }
+                                HorizontalDivider(color = colors.borderSubtle)
+                                Text(
+                                    text = "BYOK Transcription Connector",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.textSecondary
+                                )
+                                if (appSettings.aiProviderProfiles.isEmpty()) {
+                                    Text(
+                                        text = "Add an OpenAI or Custom / Localhost connector above to transcribe via API.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.error
+                                    )
+                                } else {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        appSettings.aiProviderProfiles.forEach { profile ->
+                                            val isPicked = appSettings.activeTranscriptionProfileId == profile.id ||
+                                                (appSettings.activeTranscriptionProfileId == null &&
+                                                    (appSettings.activeAiProfileId == profile.id || appSettings.aiProviderProfiles.firstOrNull()?.id == profile.id))
+                                            val anthropicNoOverride = profile.providerType == AiProviderType.ANTHROPIC &&
+                                                profile.transcriptionEndpoint.isBlank()
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(if (isPicked) colors.audioGreenContainer.copy(alpha = 0.55f) else colors.panel)
+                                                    .border(
+                                                        width = if (isPicked) 1.2.dp else 0.6.dp,
+                                                        color = if (isPicked) colors.audioGreen else colors.borderSubtle,
+                                                        shape = RoundedCornerShape(10.dp)
+                                                    )
+                                                    .clickable { onSelectActiveTranscriptionProfile(profile.id) }
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                                                    .testTag("settings_tx_profile_${profile.id}"),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isPicked) Icons.Rounded.CheckCircle else Icons.Rounded.Key,
+                                                    contentDescription = profile.label,
+                                                    tint = if (isPicked) colors.audioGreen else colors.textSecondary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = profile.label,
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        color = colors.textPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = if (anthropicNoOverride) {
+                                                            "Set a Transcription Endpoint URL on this profile to use it for audio"
+                                                        } else {
+                                                            val mdl = profile.transcriptionModelId.ifBlank { appSettings.apiTranscriptionModelId }
+                                                            "${profile.providerType.displayName} · $mdl"
+                                                        },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (anthropicNoOverride) colors.accent else colors.textSecondary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = apiModelDraft,
+                                    onValueChange = {
+                                        apiModelDraft = it
+                                        onSetApiTranscriptionModelId(it)
+                                    },
+                                    label = { Text("Default API Transcription Model") },
+                                    placeholder = { Text("whisper-1 · gpt-4o-transcribe · whisper-large-v3-turbo") },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("settings_api_tx_model_input")
+                                )
+                            }
+
+                            HorizontalDivider(color = colors.borderSubtle)
+                            Text(
+                                text = "On-Device Downloaded Whisper Models (4 Models)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "Tap any model to make it active for offline transcription.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary
                             )
@@ -862,7 +1167,8 @@ fun SettingsScreen(
 
                             OnnxSpeechAndMaskEngine.WHISPER_MODELS.forEach { spec ->
                                 val isDownloaded = spec.id in onnxStatus.downloadedModelIds
-                                val isSelected = appSettings.selectedTranscriptionModelId == spec.id
+                                val isSelected = appSettings.transcriptionEngineMode == TranscriptionEngineMode.ON_DEVICE &&
+                                    appSettings.selectedTranscriptionModelId == spec.id
                                 val sizeMb = onnxStatus.modelSizesMb[spec.id]
                                 WhisperModelRow(
                                     title = spec.displayName,
@@ -1236,6 +1542,24 @@ fun SettingsScreen(
 
                 Spacer(modifier = Modifier.height(16.dp))
             }
+        }
+
+        if (showAiConnectorDialog) {
+            ByokConnectorEditorDialog(
+                initialProfile = editingAiProfile,
+                existingKeyMask = editingAiProfile?.let { byokKeyPreviews[it.id] },
+                testStatus = aiConnectionTestStatus,
+                onDismiss = {
+                    showAiConnectorDialog = false
+                    onClearAiTestStatus()
+                },
+                onTestConnection = onTestAiConnection,
+                onSave = { profile, rawKey ->
+                    onUpsertAiProfile(profile, rawKey)
+                    showAiConnectorDialog = false
+                    onClearAiTestStatus()
+                }
+            )
         }
     }
 }
@@ -1755,4 +2079,203 @@ private fun CustomAccentColorDialog(
         }
     )
 }
+
+@Composable
+private fun ByokConnectorEditorDialog(
+    initialProfile: AiProviderProfile?,
+    existingKeyMask: String?,
+    testStatus: String?,
+    onDismiss: () -> Unit,
+    onTestConnection: (AiProviderProfile, String?) -> Unit,
+    onSave: (AiProviderProfile, String?) -> Unit
+) {
+    val colors = LocalGradenColors.current
+    var providerType by remember(initialProfile) { mutableStateOf(initialProfile?.providerType ?: AiProviderType.OPENAI) }
+    var label by remember(initialProfile) { mutableStateOf(initialProfile?.label ?: providerType.displayName) }
+    var baseUrl by remember(initialProfile) { mutableStateOf(initialProfile?.baseUrl ?: providerType.defaultBaseUrl) }
+    var modelId by remember(initialProfile) { mutableStateOf(initialProfile?.modelId ?: providerType.defaultModel) }
+    var apiKey by remember(initialProfile) { mutableStateOf("") }
+    var supportsVision by remember(initialProfile) { mutableStateOf(initialProfile?.supportsVision ?: true) }
+    var supportsAudio by remember(initialProfile) { mutableStateOf(initialProfile?.supportsAudio ?: false) }
+    var transcriptionEndpoint by remember(initialProfile) { mutableStateOf(initialProfile?.transcriptionEndpoint.orEmpty()) }
+    var transcriptionModelId by remember(initialProfile) { mutableStateOf(initialProfile?.transcriptionModelId.orEmpty()) }
+
+    val buildDraftProfile = {
+        AiProviderProfile(
+            id = initialProfile?.id ?: java.util.UUID.randomUUID().toString(),
+            label = label.trim().ifBlank { providerType.displayName },
+            providerType = providerType,
+            baseUrl = baseUrl.trim().ifBlank { providerType.defaultBaseUrl },
+            modelId = modelId.trim().ifBlank { providerType.defaultModel },
+            supportsVision = supportsVision,
+            supportsAudio = supportsAudio,
+            transcriptionEndpoint = transcriptionEndpoint.trim(),
+            transcriptionModelId = transcriptionModelId.trim(),
+            requiresApiKey = providerType != AiProviderType.CUSTOM_OPENAI
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.panel,
+        title = {
+            Text(
+                text = if (initialProfile == null) "Add BYOK AI Connector" else "Edit ${initialProfile.label}",
+                color = colors.textPrimary
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Provider", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AiProviderType.entries.forEach { pt ->
+                        val selected = providerType == pt
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) colors.accentContainer else colors.card)
+                                .border(0.9.dp, if (selected) colors.accent else colors.borderSubtle, RoundedCornerShape(10.dp))
+                                .clickable {
+                                    providerType = pt
+                                    if (initialProfile == null || label == initialProfile.providerType.displayName) {
+                                        label = pt.displayName
+                                    }
+                                    baseUrl = pt.defaultBaseUrl
+                                    modelId = pt.defaultModel
+                                }
+                                .padding(horizontal = 10.dp, vertical = 7.dp)
+                                .testTag("byok_provider_${pt.name.lowercase()}")
+                        ) {
+                            Text(pt.displayName, style = MaterialTheme.typography.labelSmall, color = if (selected) colors.accent else colors.textPrimary)
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it },
+                    label = { Text("Profile Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("byok_label_input")
+                )
+                OutlinedTextField(
+                    value = baseUrl,
+                    onValueChange = { baseUrl = it },
+                    label = { Text("Base URL") },
+                    placeholder = { Text(providerType.defaultBaseUrl) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("byok_baseurl_input")
+                )
+                OutlinedTextField(
+                    value = modelId,
+                    onValueChange = { modelId = it },
+                    label = { Text("Model ID") },
+                    placeholder = { Text(providerType.defaultModel) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("byok_model_input")
+                )
+                OutlinedTextField(
+                    value = apiKey,
+                    onValueChange = { apiKey = it },
+                    label = { Text(if (!existingKeyMask.isNullOrBlank()) "API Key ($existingKeyMask kept if blank)" else "API Key (optional for localhost)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("byok_apikey_input")
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Vision Frame Inspection", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+                        Text("Send preview frame screenshots to model", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                    }
+                    Switch(
+                        checked = supportsVision,
+                        onCheckedChange = { supportsVision = it },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = colors.canvas,
+                            checkedTrackColor = colors.accent
+                        )
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Direct Audio Input (input_audio)", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+                        Text("Send WAV audio clips directly to audio-capable models", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                    }
+                    Switch(
+                        checked = supportsAudio,
+                        onCheckedChange = { supportsAudio = it },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = colors.canvas,
+                            checkedTrackColor = colors.audioGreen
+                        ),
+                        modifier = Modifier.testTag("byok_supports_audio_switch")
+                    )
+                }
+
+                OutlinedTextField(
+                    value = transcriptionEndpoint,
+                    onValueChange = { transcriptionEndpoint = it },
+                    label = { Text("Transcription Endpoint (optional)") },
+                    placeholder = { Text("/v1/audio/transcriptions or full URL") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("byok_tx_endpoint_input")
+                )
+                OutlinedTextField(
+                    value = transcriptionModelId,
+                    onValueChange = { transcriptionModelId = it },
+                    label = { Text("Transcription Model ID (optional)") },
+                    placeholder = { Text("whisper-1 / gpt-4o-transcribe") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("byok_tx_model_input")
+                )
+
+                if (!testStatus.isNullOrBlank()) {
+                    Text(
+                        text = testStatus,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (testStatus.startsWith("Connected", ignoreCase = true)) colors.audioGreen else colors.accent
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = { onTestConnection(buildDraftProfile(), apiKey.takeIf { it.isNotBlank() }) },
+                    modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize().testTag("byok_test_connection_button")
+                ) {
+                    Text("Test Connection")
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(buildDraftProfile(), apiKey.takeIf { it.isNotBlank() }) },
+                colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = MaterialTheme.colorScheme.onPrimary),
+                modifier = Modifier.testTag("byok_save_button")
+            ) {
+                Text("Save Connector")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = colors.textSecondary)
+            }
+        }
+    )
+}
+
 

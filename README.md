@@ -69,7 +69,21 @@
     </td>
     <td width="33%" valign="top">
       <h3>🧠 On-Device ONNX AI</h3>
-      4 selectable Whisper FP16/FP32 transcription models (English &amp; 99-language multilingual), U2Netp Magic Subject matte masks, Cut Silence tool, and zero-permission offline processing.
+      Whisper Base EN bundled in-app + 3 downloadable ONNX models, U2Netp Magic Subject matte masks, Text-Based Script Editing, Cut Silence, and ML Kit active-speaker Reels reframing.
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <h3>🤖 BYOK AI Editing Agent</h3>
+      Bring your own Anthropic, OpenAI, or Localhost/Ollama keys. Clean Agent Chat replaces the timeline with Skills (OpenMotion, Iman Gadzhi, MrBeast), Sub-Agents, frame vision, and `@` citations.
+    </td>
+    <td width="33%" valign="top">
+      <h3>✨ AbsentMotion &amp; EffectCraft</h3>
+      Null Object parenting rigs, procedural motions (<code>Spring Pop</code>, <code>Swing</code>, <code>Wiggle</code>, <code>Pulse</code>, <code>3D Card Tilt</code>), cubic-Bézier keyframes, and velocity GLSL Motion Blur.
+    </td>
+    <td width="33%" valign="top">
+      <h3>🗂️ Device Asset Library &amp; Resizer</h3>
+      Link device B-roll/SFX/music folders via SAF with live subfolder browsing, and update any project's aspect ratio, dimensions, FPS, or proxy mode straight from the Home context menu.
     </td>
   </tr>
 </table>
@@ -95,8 +109,20 @@
 - **Zoom-Invariant Professional Waveforms** — High-density thin vertical bars preserve crisp transient peaks and valleys at every zoom level.
 - **Context Controls & Track Reordering** — Double-tap/re-tap a selected clip for quick actions (Copy/Paste Effects, Audio Match, Ripple Delete, Link/Unlink); long-press track headers to rename or reorder layers while keeping audio tracks strictly beneath visual tracks.
 - **Full Keyframe Suite** — Keyframe transforms (position, scale, rotation, opacity), effect parameters (3 params + active clip ranges), masks, and parametric vector shapes with auto-keyframe recording.
-- **Media Bin Organization** — Multi-select long-press deletion, custom folders, asset movement across folders, and arbitrary file import via Android Storage Access Framework.
-- **Smart Auto-Save & Project Portability** — Serialized `.cwaiver` JSON project files with configurable auto-save (default: every `5s`) and safe deletion down to the final project.
+- **Media Bin & Linked Device Asset Library** — Multi-select long-press deletion, custom folders, plus a **Device Library** tab browsing user-linked SAF folders with subfolder drill-down, auto-refresh on open, and search/filtering with zero broad storage permissions.
+- **Home Project Dimensions & FPS Resizer** — Long-press any saved project card on Home and tap **Dimensions & FPS** to switch aspect presets (`16:9`, `9:16`, `1:1`, `4:5`, `21:9`, `4K`), custom even width×height, FPS (`24/25/30/50/60`), and proxy toggle without recreating projects.
+- **Smart Auto-Save & Project Portability** — Serialized `.cweaver` JSON & `.cwarchive` packages with configurable auto-save (default: every `5s`) and Keystore-encrypted BYOK AI connectors.
+
+### 🤖 BYOK AI Editing Director, Sub-Agents & Agent Chat Workspace
+- **Multi-Profile BYOK Connectors** — Connect **Anthropic** (`/v1/messages`), **OpenAI** (`/v1/chat/completions`), or **Custom / Localhost** endpoints (Ollama, LM Studio, vLLM) in **Settings → AI Models**; keys are AES-256-GCM encrypted via Android Keystore (`ByokKeyVault`) and never written to plaintext settings JSON.
+- **Clean Agent Chat Mode (`Agent` button in Top Bar)** — Replaces the timeline with an interactive AI workspace while keeping the live video viewport visible. Attach current preview screenshots (`+ Frame`), import files (`+ File`), pick creator Skills (`OpenMotion`, `Iman Essay`, `MrBeast Retention`, `Kinetic Captions`, `Cinema Grade`, `Podcast -> Reels`), or type `@` to cite timeline clips, Media Bin items, tracks, and linked Device Library files.
+- **27 Live Timeline Tools & 3 Specialty Sub-Agents** — The Director delegates complex edits across `script_cutter` (Whisper transcription & dead-air cuts), `motion_designer` (Null rigs, AbsentMotion procedural physics, EffectCraft cards, and keyframes), and `sound_mixer` (SFX/music placement from your Device Library & audio FX). Every run applies live with a single-tap **Undo Run** checkpoint.
+
+### ✨ AbsentMotion & EffectCraft Motion Graphics Engine
+- **Null Object Parenting & Rigs** — Promote any clip to an invisible Null Controller (`isNullController`) and parent layers via `parentClipId` with cycle-safe hierarchical transform & opacity inheritance.
+- **Procedural Motion Behaviors** — Real-time `Swing`, `Oscillate`, `Wiggle`, `Pulse`, `Spring Pop` (damped harmonic overshoot), and `3D Card Tilt` evaluated natively in `TransformMath` and `RenderMath`.
+- **Velocity-Driven GLSL Motion Blur** — Per-clip `motionBlurAmount` computes frame-to-frame transform & rotational speed via `TransformMath.estimateVelocity` and drives directional `EffectType.MOTION_BLUR` on the GPU.
+- **Creator Kinetic Caption & Motion Card Presets** — Built-in `IMAN_CARD` (frosted glass documentary card), `BEAST_BURST` (high-retention bold pop caption), and `OPENMOTION_CALLOUT` renderers.
 
 ### 🖥️ Unified OpenGL ES Render & Proxy Pipeline
 - **Single Source of Truth** — `RenderMath.layerStack(project, timeMs)` resolves active clips, speed-mapped source times, evaluated keyframes, effect passes, masks, and active transitions once for all renderers.
@@ -311,12 +337,18 @@ flowchart TB
 git clone https://github.com/OWNER/REPO.git
 cd REPO
 
-# 2. Run the core unit test suite
-./gradlew :app:testDebugUnitTest --tests "com.example.GradenCoreTddTest" --tests "com.example.ProxyStoreTest"
+# 2. Run the unit test suites (including AI Agent, Motion Graphics & Studio Expansion)
+./gradlew :app:testDebugUnitTest --tests "com.example.StudioExpansionSuiteTest" --tests "com.example.EditorFixesRegressionTest" --tests "com.example.GradenCoreTddTest" --tests "com.example.ProxyStoreTest"
 
 # 3. Build a debug APK
 ./gradlew :app:assembleDebug
 ```
+
+### Manual Verification Checklist
+1. **Device Asset Library**: Open **Settings → General → Device Asset Library Folders → Link Device Folder**, pick a folder containing video/audio subfolders, then open the **Media Bin** in any project and switch to **Device Library** to drill into subfolders and tap an item to insert it.
+2. **Home Project Dimensions**: On **Home**, long-press a project card → **Dimensions & FPS** → switch between `9:16` / `16:9` / custom `1080×1920` and `60 fps` → confirm the project card badge and Editor canvas update immediately.
+3. **AbsentMotion & EffectCraft**: Select a text/image/shape clip → **Inspector → Track**, enable **Null Controller** on a parent clip or select a parent under **Parent Rig**, pick `SPRING_POP` or `CARD_TILT_3D`, raise **Velocity Motion Blur**, and scrub across the preview.
+4. **BYOK AI Agent**: Add an OpenAI, Anthropic, or Localhost profile in **Settings → AI Models** (and tap **Test Connection**), open a timeline with talking audio, tap **Agent** in the top bar, choose a Skill (e.g., `Iman Essay` or `MrBeast Retention`), attach a frame or cite `@clip`, send a prompt, inspect collapsible tool traces, and verify **Undo Run** reverts the run cleanly.
 
 The debug APK is generated at:
 ```text

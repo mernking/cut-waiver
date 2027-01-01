@@ -56,8 +56,16 @@ import com.example.model.ClipTransition
 import com.example.model.ClipTransform
 import com.example.model.ColorGrade
 import com.example.model.ColorSubTab
+import com.example.model.Camera3DSpec
 import com.example.model.CopiedClipEffects
 import com.example.model.CubicBezier
+import com.example.model.GaussianSplatCloudSpec
+import com.example.model.MotionPathPoint
+import com.example.model.MotionPathSpec
+import com.example.model.Object3DSpec
+import com.example.model.Primitive3DType
+import com.example.model.TimelineMarker
+import com.example.model.ViewportMode
 import com.example.model.CutSilenceSettings
 import com.example.model.EffectType
 import com.example.model.ExportFormat
@@ -93,8 +101,29 @@ import com.example.model.MeshWarpSpec
 import com.example.model.MotionTrackerSpec
 import com.example.model.MulticamAngle
 import com.example.model.MulticamGroup
+import android.util.Base64
+import com.example.engine.DeviceAssetLibraryEngine
+import com.example.engine.ai.AgentSkillsRegistry
+import com.example.engine.ai.AiEditorOrchestrator
+import com.example.engine.ai.AiToolHost
+import com.example.engine.ai.AudioFileExporter
+import com.example.engine.ai.ByokKeyVault
+import com.example.engine.ai.ByokLlmClient
+import com.example.engine.ai.LlmAudioAttachment
+import com.example.engine.ai.LlmImageAttachment
+import com.example.model.AgentAttachment
+import com.example.model.AgentChatMessage
+import com.example.model.AgentMentionRef
+import com.example.model.AgentMessageRole
+import com.example.model.AgentSkillId
+import com.example.model.AiProviderProfile
+import com.example.model.AiProviderType
+import com.example.model.DeviceLibraryEntry
+import com.example.model.LinkedAssetFolder
+import com.example.model.ProceduralMotionSpec
 import com.example.model.ReframeMode
 import com.example.model.RotoRefinement
+import com.example.model.TranscriptionEngineMode
 import com.example.model.StabilizationSample
 import com.example.model.StabilizationSpec
 import com.example.model.TrackKeyframe
@@ -111,6 +140,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
@@ -222,6 +252,7 @@ data class EditorUiState(
     val renderToastTick: Int = 0,
     // Dedicated Interpolation Tab target ("__GENERAL__" or a ClipEffect.id)
     val selectedInterpTargetId: String = "__GENERAL__",
+    val editingMarkerId: String? = null,
     // Caption Batch Editor & AI/TTS Studio Modals
     val showBatchCaptionEditor: Boolean = false,
     val autoReframeClipId: String? = null,
@@ -230,7 +261,20 @@ data class EditorUiState(
     val ttsVoices: List<TtsVoiceInfo> = emptyList(),
     val isLoadingTtsVoices: Boolean = false,
     val isSynthesizingTts: Boolean = false,
-    val isTtsPreviewing: Boolean = false
+    val isTtsPreviewing: Boolean = false,
+    // AI Editing Agent, Device Asset Library & BYOK Connectors
+    val isAgentMode: Boolean = false,
+    val agentMessages: List<AgentChatMessage> = emptyList(),
+    val isAgentRunning: Boolean = false,
+    val activeAgentStatus: String? = null,
+    val selectedAgentSkill: AgentSkillId? = null,
+    val pendingAgentAttachments: List<AgentAttachment> = emptyList(),
+    val lastAgentCheckpointProject: GradenProject? = null,
+    val linkedLibraryEntries: List<DeviceLibraryEntry> = emptyList(),
+    val isRefreshingLibrary: Boolean = false,
+    val allIndexedLibraryFiles: List<DeviceLibraryEntry> = emptyList(),
+    val byokKeyPreviews: Map<String, String> = emptyMap(),
+    val aiConnectionTestStatus: String? = null
 ) {
     val activeRenderJobCount: Int
         get() = renderQueue.count { it.status == RenderJobStatus.RENDERING || it.status == RenderJobStatus.QUEUED }
@@ -383,6 +427,9 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     private var cancelExportFn: (() -> Unit)? = null
     private var activeRenderQueueJobId: String? = null
     private val ttsVoiceEngine by lazy { TtsVoiceEngine(appContext) }
+    private val byokKeyVault by lazy { ByokKeyVault(appContext) }
+    private val byokLlmClient by lazy { ByokLlmClient() }
+    private var agentRunJob: Job? = null
 
     init {
         SrtParserAndFontEngine.init(appContext)
@@ -439,6 +486,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                 val initialVolumes = withContext(Dispatchers.IO) { AppStorageManager.availableVolumes(appContext) }
                 val initialStorageId = withContext(Dispatchers.IO) { AppStorageManager.activeStorageId(appContext) }
                 val initialExportSettings = MediaPipeline.defaultExportSettingsFor(activeProj, loaded)
+                val initialKeyPreviews = withContext(Dispatchers.IO) { computeKeyPreviews(loaded.aiProviderProfiles) }
                 _uiState.update {
                     it.copy(
                         project = activeProj,
@@ -451,8 +499,12 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                         onnxStatus = onnxStatus,
                         storageVolumes = initialVolumes,
                         activeStorageId = initialStorageId,
+                        byokKeyPreviews = initialKeyPreviews,
                         loadingStatusMessage = "Preparing audio waveforms & preview..."
                     )
+                }
+                if (loaded.linkedAssetFolders.isNotEmpty()) {
+                    refreshAllIndexedLibraryFiles()
                 }
                 // Keep launch focused on the project list. Media decoding, waveforms, preview
                 // rendering and proxy generation start only after the user opens a project.
@@ -1188,7 +1240,10 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectTranscriptionModel(modelId: String) {
-        val nextSettings = _uiState.value.appSettings.copy(selectedTranscriptionModelId = modelId)
+        val nextSettings = _uiState.value.appSettings.copy(
+            selectedTranscriptionModelId = modelId,
+            transcriptionEngineMode = TranscriptionEngineMode.ON_DEVICE
+        )
         MediaPipeline.saveSettings(appContext, nextSettings)
         val status = OnnxSpeechAndMaskEngine.getStatus(appContext, modelId)
         val spec = OnnxSpeechAndMaskEngine.specForId(modelId)
@@ -1196,9 +1251,151 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
                 appSettings = nextSettings,
                 onnxStatus = status,
-                statusToast = "Active AI model: ${spec.displayName}"
+                statusToast = "On-device model: ${spec.displayName}"
             )
         }
+    }
+
+    fun setTranscriptionEngineMode(mode: TranscriptionEngineMode) {
+        val nextSettings = _uiState.value.appSettings.copy(transcriptionEngineMode = mode)
+        MediaPipeline.saveSettings(appContext, nextSettings)
+        _uiState.update {
+            it.copy(
+                appSettings = nextSettings,
+                statusToast = "Transcription engine: ${mode.displayName}"
+            )
+        }
+    }
+
+    fun setActiveTranscriptionProfile(profileId: String?) {
+        val nextSettings = _uiState.value.appSettings.copy(activeTranscriptionProfileId = profileId)
+        MediaPipeline.saveSettings(appContext, nextSettings)
+        val label = profileId?.let { id ->
+            nextSettings.aiProviderProfiles.firstOrNull { it.id == id }?.label
+        } ?: "Auto (active connector)"
+        _uiState.update {
+            it.copy(
+                appSettings = nextSettings,
+                statusToast = "API transcription profile: $label"
+            )
+        }
+    }
+
+    fun setApiTranscriptionModelId(modelId: String) {
+        val cleaned = modelId.trim().ifBlank { "whisper-1" }
+        val nextSettings = _uiState.value.appSettings.copy(apiTranscriptionModelId = cleaned)
+        MediaPipeline.saveSettings(appContext, nextSettings)
+        _uiState.update { it.copy(appSettings = nextSettings) }
+    }
+
+    private fun resolveTranscriptionProfile(
+        settings: AppSettings,
+        profileIdOverride: String? = null
+    ): AiProviderProfile? {
+        val profiles = settings.aiProviderProfiles
+        if (profiles.isEmpty()) return null
+        if (!profileIdOverride.isNullOrBlank()) {
+            profiles.firstOrNull { it.id == profileIdOverride }?.let { return it }
+        }
+        settings.activeTranscriptionProfileId?.let { id ->
+            profiles.firstOrNull { it.id == id }?.let { return it }
+        }
+        settings.activeAiProfileId?.let { id ->
+            profiles.firstOrNull { it.id == id }?.let { candidate ->
+                if (candidate.providerType != AiProviderType.ANTHROPIC || candidate.transcriptionEndpoint.isNotBlank()) {
+                    return candidate
+                }
+            }
+        }
+        return profiles.firstOrNull {
+            it.providerType != AiProviderType.ANTHROPIC || it.transcriptionEndpoint.isNotBlank()
+        } ?: profiles.firstOrNull()
+    }
+
+    private suspend fun transcribeClipsWithEngine(
+        audioClips: List<TimelineClip>,
+        targetTrackId: String,
+        wordsPerClip: Int,
+        engineOverride: TranscriptionEngineMode? = null,
+        onDeviceModelIdOverride: String? = null,
+        apiProfileIdOverride: String? = null,
+        apiModelOverride: String? = null,
+        language: String? = null,
+        onProgress: (Int, String) -> Unit
+    ): com.example.engine.TranscriptionResult {
+        val settings = _uiState.value.appSettings
+        val mode = engineOverride ?: settings.transcriptionEngineMode
+        if (mode == TranscriptionEngineMode.BYOK_API) {
+            val profile = resolveTranscriptionProfile(settings, apiProfileIdOverride)
+                ?: return com.example.engine.TranscriptionResult(
+                    captions = emptyList(),
+                    usedOnnx = false,
+                    errorMessage = "No BYOK AI connector configured for API transcription. Add an OpenAI or Custom/Localhost profile in Settings -> AI Models, or switch to On-Device Whisper."
+                )
+            val apiKey = byokKeyVault.getKey(profile.id)
+            val chosenApiModel = apiModelOverride?.trim()?.takeIf { it.isNotEmpty() }
+                ?: profile.transcriptionModelId.trim().takeIf { it.isNotEmpty() }
+                ?: settings.apiTranscriptionModelId.trim().ifBlank { "whisper-1" }
+            val outCaptions = ArrayList<TimelineClip>()
+            val sorted = audioClips.sortedBy { it.startTimeMs }
+            val total = sorted.size.coerceAtLeast(1)
+            var lastErr: String? = null
+            sorted.forEachIndexed { idx, clip ->
+                val basePct = 10 + ((idx * 85f) / total).toInt()
+                onProgress(basePct, "Preparing audio for ${profile.label} (${clip.name})...")
+                val exported = AudioFileExporter.exportClipToTempWav(
+                    context = appContext,
+                    uriString = clip.uriString,
+                    trimStartMs = clip.trimStartMs,
+                    durationMs = clip.durationMs
+                ).getOrElse { err ->
+                    lastErr = "Audio export failed for '${clip.name}': ${err.message}"
+                    return@forEachIndexed
+                }
+                try {
+                    val uploadPct = (basePct + (40f / total).toInt()).coerceIn(15, 92)
+                    onProgress(uploadPct, "Transcribing via ${profile.label} ($chosenApiModel)...")
+                    val bytes = exported.file.readBytes()
+                    val apiRes = byokLlmClient.transcribeAudio(
+                        profile = profile,
+                        apiKey = apiKey,
+                        audioBytes = bytes,
+                        fileName = "clip_${idx + 1}.wav",
+                        mimeType = "audio/wav",
+                        modelOverride = chosenApiModel,
+                        language = language
+                    ).getOrElse { err ->
+                        lastErr = err.message ?: "BYOK transcription API failed."
+                        return@forEachIndexed
+                    }
+                    outCaptions += byokLlmClient.buildCaptionClipsFromApiTranscription(
+                        result = apiRes,
+                        baseTimelineStartMs = clip.startTimeMs,
+                        fallbackDurationMs = clip.durationMs,
+                        targetTrackId = targetTrackId,
+                        wordsPerClip = wordsPerClip,
+                        preset = CaptionStylePreset.KARAOKE_POP
+                    )
+                } finally {
+                    runCatching { exported.file.delete() }
+                }
+            }
+            onProgress(100, "Completed ${outCaptions.size} captions via ${profile.label}")
+            return com.example.engine.TranscriptionResult(
+                captions = outCaptions,
+                usedOnnx = false,
+                errorMessage = if (outCaptions.isEmpty()) lastErr ?: "API returned no speech for selected clip(s)." else null
+            )
+        }
+        val chosenModelId = onDeviceModelIdOverride ?: settings.selectedTranscriptionModelId
+        return OnnxSpeechAndMaskEngine.transcribeClips(
+            context = appContext,
+            audioClips = audioClips,
+            targetTrackId = targetTrackId,
+            modelId = chosenModelId,
+            wordsPerClip = wordsPerClip,
+            onProgress = onProgress
+        )
     }
 
     fun setConvertMediaToEditFriendly(enabled: Boolean) {
@@ -2144,7 +2341,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         val created = TimelineEngine.createTrackForCategory(tracks, category)
         val updated = when (category) {
             TrackCategory.AUDIO -> tracks + created
-            TrackCategory.TEXT, TrackCategory.SHAPE -> listOf(created) + tracks
+            TrackCategory.TEXT, TrackCategory.SHAPE, TrackCategory.OBJECT_3D, TrackCategory.CAMERA -> listOf(created) + tracks
             TrackCategory.VIDEO -> {
                 val firstAudio = tracks.indexOfFirst { it.isAudio }
                 if (firstAudio >= 0) tracks.toMutableList().apply { add(firstAudio, created) }
@@ -2687,6 +2884,8 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                 MediaType.AUDIO -> TrackCategory.AUDIO
                 MediaType.TEXT, MediaType.CAPTION -> TrackCategory.TEXT
                 MediaType.SHAPE -> TrackCategory.SHAPE
+                MediaType.OBJECT_3D -> TrackCategory.OBJECT_3D
+                MediaType.CAMERA_3D -> TrackCategory.CAMERA
                 MediaType.VIDEO, MediaType.IMAGE -> TrackCategory.VIDEO
             }
             var tracks = proj.tracks
@@ -3716,9 +3915,13 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         val newEffect = ClipEffect(
             type = type,
             enabled = true,
-            intensity = if (type == EffectType.CHROMA_KEY) 0.50f else 0.65f,
+            intensity = when (type) {
+                EffectType.CHROMA_KEY -> 0.50f
+                EffectType.DROP_SHADOW -> 0.60f
+                else -> 0.65f
+            },
             secondaryParam = if (type == EffectType.CHROMA_KEY) 0.42f else 0.45f,
-            tertiaryParam = 0.35f,
+            tertiaryParam = if (type == EffectType.DROP_SHADOW) 0.30f else 0.35f,
             rangeStartMs = 0L,
             rangeEndMs = clip.durationMs.coerceAtLeast(400L)
         )
@@ -3744,7 +3947,9 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             val newEffect = ClipEffect(
                 type = type,
                 enabled = true,
-                intensity = 0.65f,
+                intensity = if (type == EffectType.DROP_SHADOW) 0.60f else 0.65f,
+                secondaryParam = 0.45f,
+                tertiaryParam = if (type == EffectType.DROP_SHADOW) 0.30f else 0.35f,
                 rangeStartMs = 0L,
                 rangeEndMs = clip.durationMs.coerceAtLeast(400L)
             )
@@ -3765,7 +3970,9 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             val newEffect = ClipEffect(
                 type = type,
                 enabled = true,
-                intensity = 0.65f,
+                intensity = if (type == EffectType.DROP_SHADOW) 0.60f else 0.65f,
+                secondaryParam = 0.45f,
+                tertiaryParam = if (type == EffectType.DROP_SHADOW) 0.30f else 0.35f,
                 rangeStartMs = 0L,
                 rangeEndMs = clip.durationMs.coerceAtLeast(400L)
             )
@@ -3838,6 +4045,31 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun updateEffectStyle(
+        clipId: String,
+        effectId: String,
+        colorHex: Long? = null,
+        angleDeg: Float? = null
+    ) {
+        commitProjectMutation(
+            recordUndo = false,
+            fastMode = true,
+            pruneEmpty = false,
+            coalesceKey = "fx_style:$clipId:$effectId"
+        ) { proj ->
+            proj.copy(clips = proj.clips.map { c ->
+                if (c.id != clipId) c
+                else c.copy(effects = c.effects.map { eff ->
+                    if (eff.id != effectId) eff
+                    else eff.copy(
+                        colorHex = colorHex ?: eff.colorHex,
+                        angleDeg = angleDeg?.let { ((it % 360f) + 360f) % 360f } ?: eff.angleDeg
+                    )
+                })
+            })
+        }
+    }
+
     fun resetEffect(clipId: String, effectId: String) {
         commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
             proj.copy(clips = proj.clips.map { c ->
@@ -3848,7 +4080,9 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                         secondaryParam = 0.45f,
                         tertiaryParam = 0.35f,
                         presetName = "Default",
-                        keyframes = emptyList()
+                        keyframes = emptyList(),
+                        colorHex = 0xFF000000L,
+                        angleDeg = 135f
                     ) else eff
                 })
             })
@@ -4225,7 +4459,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             addedLabel = newTrack.label
             val updated = when (category) {
                 TrackCategory.AUDIO -> proj.tracks + newTrack
-                TrackCategory.TEXT, TrackCategory.SHAPE -> listOf(newTrack) + proj.tracks
+                TrackCategory.TEXT, TrackCategory.SHAPE, TrackCategory.OBJECT_3D, TrackCategory.CAMERA -> listOf(newTrack) + proj.tracks
                 TrackCategory.VIDEO -> {
                     val firstAudio = proj.tracks.indexOfFirst { it.isAudio }
                     if (firstAudio >= 0) proj.tracks.toMutableList().apply { add(firstAudio, newTrack) }
@@ -5228,14 +5462,23 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     fun runAutoCaptionsOnTimeline(
         selectedClipIds: Set<String>? = null,
         modelId: String? = null,
-        wordsPerClip: Int? = null
+        wordsPerClip: Int? = null,
+        engineMode: TranscriptionEngineMode? = null,
+        apiProfileId: String? = null
     ) {
         val state = _uiState.value
         val project = state.project
+        val chosenMode = engineMode ?: state.appSettings.transcriptionEngineMode
         val chosenModelId = modelId ?: state.appSettings.selectedTranscriptionModelId
         val chosenWordsPerClip = (wordsPerClip ?: state.appSettings.captionWordsPerClip).coerceIn(1, 12)
-        if (modelId != null && modelId != state.appSettings.selectedTranscriptionModelId) {
+        if (engineMode != null && engineMode != state.appSettings.transcriptionEngineMode) {
+            setTranscriptionEngineMode(engineMode)
+        }
+        if (chosenMode == TranscriptionEngineMode.ON_DEVICE && modelId != null && modelId != state.appSettings.selectedTranscriptionModelId) {
             selectTranscriptionModel(modelId)
+        }
+        if (chosenMode == TranscriptionEngineMode.BYOK_API && apiProfileId != null && apiProfileId != state.appSettings.activeTranscriptionProfileId) {
+            setActiveTranscriptionProfile(apiProfileId)
         }
         if (wordsPerClip != null && chosenWordsPerClip != state.appSettings.captionWordsPerClip) {
             updateCaptionWordsPerClip(chosenWordsPerClip)
@@ -5257,18 +5500,23 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                 showTranscribeDialog = false,
                 isProcessingAiTask = true,
                 aiTaskProgress = 0,
-                aiTaskMessage = "Preparing speech transcription..."
+                aiTaskMessage = if (chosenMode == TranscriptionEngineMode.BYOK_API) {
+                    "Preparing BYOK API speech transcription..."
+                } else {
+                    "Preparing on-device speech transcription..."
+                }
             )
         }
         viewModelScope.launch {
             val targetTrack = project.tracks.firstOrNull { it.category == TrackCategory.TEXT }
                 ?: TimelineEngine.createTrackForCategory(project.tracks, TrackCategory.TEXT)
-            val result = OnnxSpeechAndMaskEngine.transcribeClips(
-                context = appContext,
+            val result = transcribeClipsWithEngine(
                 audioClips = audioClips,
                 targetTrackId = targetTrack.id,
-                modelId = chosenModelId,
                 wordsPerClip = chosenWordsPerClip,
+                engineOverride = chosenMode,
+                onDeviceModelIdOverride = if (chosenMode == TranscriptionEngineMode.ON_DEVICE) chosenModelId else null,
+                apiProfileIdOverride = apiProfileId,
                 onProgress = { pct, msg ->
                     _uiState.update { it.copy(aiTaskProgress = pct, aiTaskMessage = msg) }
                 }
@@ -5906,16 +6154,25 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         val projSnap = _uiState.value.project
         val clip = projSnap.clips.firstOrNull { it.id == clipId } ?: return
         viewModelScope.launch {
-            _uiState.update { it.copy(isProcessingAiTask = true, aiTaskProgress = 0, statusToast = "Transcribing offline with Whisper Base EN...") }
+            val mode = _uiState.value.appSettings.transcriptionEngineMode
+            _uiState.update {
+                it.copy(
+                    isProcessingAiTask = true,
+                    aiTaskProgress = 0,
+                    statusToast = if (mode == TranscriptionEngineMode.BYOK_API) {
+                        "Transcribing via BYOK API endpoint..."
+                    } else {
+                        "Transcribing offline with Whisper..."
+                    }
+                )
+            }
             val existingCaptions = projSnap.clips.filter { it.type == MediaType.CAPTION && it.startTimeMs >= clip.startTimeMs && it.startTimeMs < clip.endTimeMs }
             val captions = if (existingCaptions.isNotEmpty()) {
                 existingCaptions
             } else {
-                val res = OnnxSpeechAndMaskEngine.transcribeClips(
-                    context = appContext,
+                val res = transcribeClipsWithEngine(
                     audioClips = listOf(clip),
                     targetTrackId = projSnap.tracks.firstOrNull { it.category == TrackCategory.TEXT }?.id ?: "T1",
-                    modelId = OnnxSpeechAndMaskEngine.BUNDLED_WHISPER_MODEL_ID,
                     wordsPerClip = 6,
                     onProgress = { pct, _ -> _uiState.update { it.copy(aiTaskProgress = pct) } }
                 )
@@ -6293,6 +6550,1247 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                 activeInspectorTab = ActiveInspectorTab.EFFECTS,
                 statusToast = "Adjustment Layer added — effects apply to all tracks below."
             )
+        }
+    }
+
+    // --- Home Project Dimensions & Settings Updater ---
+
+    fun updateProjectDimensions(
+        projectId: String,
+        width: Int,
+        height: Int,
+        aspectLabel: String,
+        fps: Int,
+        proxyEnabled: Boolean
+    ) {
+        val evenW = (width.coerceIn(320, 4320) / 2 * 2).coerceAtLeast(320)
+        val evenH = (height.coerceIn(320, 4320) / 2 * 2).coerceAtLeast(320)
+        val safeFps = fps.coerceIn(24, 60)
+        viewModelScope.launch {
+            val target = _uiState.value.savedProjects.firstOrNull { it.id == projectId }
+                ?: if (_uiState.value.project.id == projectId) _uiState.value.project else return@launch
+            val updated = target.copy(
+                width = evenW,
+                height = evenH,
+                aspectLabel = aspectLabel,
+                fps = safeFps,
+                proxyEnabled = proxyEnabled,
+                updatedAtMs = System.currentTimeMillis()
+            )
+            withContext(Dispatchers.IO) { MediaPipeline.saveProject(appContext, updated) }
+            val all = withContext(Dispatchers.IO) { MediaPipeline.loadAllProjects(appContext) }
+            _uiState.update { st ->
+                val isCurrent = st.project.id == projectId
+                st.copy(
+                    project = if (isCurrent) st.project.copy(
+                        width = evenW,
+                        height = evenH,
+                        aspectLabel = aspectLabel,
+                        fps = safeFps,
+                        proxyEnabled = proxyEnabled,
+                        updatedAtMs = System.currentTimeMillis()
+                    ) else st.project,
+                    savedProjects = all,
+                    exportSettings = if (isCurrent) st.exportSettings.copy(
+                        fps = safeFps,
+                        customWidth = evenW,
+                        customHeight = evenH
+                    ) else st.exportSettings,
+                    statusToast = "Updated ${updated.name} -> ${evenW}×${evenH} · ${safeFps} fps"
+                )
+            }
+            if (_uiState.value.project.id == projectId) {
+                requestRenderFrame(computeScopes = false, fastMode = false)
+            }
+        }
+    }
+
+    // --- Device Asset Library (SAF Linked Folders) ---
+
+    fun addLinkedAssetFolder(treeUri: Uri) {
+        val label = MediaPipeline.resolveTreeDisplayName(appContext, treeUri)
+        val existing = _uiState.value.appSettings.linkedAssetFolders
+        if (existing.any { it.treeUriString == treeUri.toString() }) {
+            _uiState.update { it.copy(statusToast = "Folder '$label' is already linked.") }
+            return
+        }
+        val folder = LinkedAssetFolder(
+            displayName = label,
+            treeUriString = treeUri.toString(),
+            autoRefreshOnOpen = true
+        )
+        val nextSettings = _uiState.value.appSettings.copy(linkedAssetFolders = existing + folder)
+        MediaPipeline.saveSettings(appContext, nextSettings)
+        _uiState.update {
+            it.copy(appSettings = nextSettings, statusToast = "Linked library folder: $label")
+        }
+        refreshAllIndexedLibraryFiles()
+    }
+
+    fun removeLinkedAssetFolder(folderId: String) {
+        val nextFolders = _uiState.value.appSettings.linkedAssetFolders.filterNot { it.id == folderId }
+        val nextSettings = _uiState.value.appSettings.copy(linkedAssetFolders = nextFolders)
+        MediaPipeline.saveSettings(appContext, nextSettings)
+        _uiState.update {
+            it.copy(
+                appSettings = nextSettings,
+                linkedLibraryEntries = it.linkedLibraryEntries.filterNot { entry -> entry.rootFolderId == folderId },
+                allIndexedLibraryFiles = it.allIndexedLibraryFiles.filterNot { entry -> entry.rootFolderId == folderId },
+                statusToast = "Unlinked asset library folder"
+            )
+        }
+    }
+
+    fun browseLinkedLibraryFolder(
+        rootFolder: LinkedAssetFolder,
+        docId: String?,
+        folderPath: String
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshingLibrary = true) }
+            val entries = withContext(Dispatchers.IO) {
+                DeviceAssetLibraryEngine.listFolderLevel(
+                    context = appContext,
+                    folder = rootFolder,
+                    parentDocId = docId,
+                    folderPath = folderPath
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    linkedLibraryEntries = entries,
+                    isRefreshingLibrary = false
+                )
+            }
+            if (_uiState.value.allIndexedLibraryFiles.isEmpty()) {
+                refreshAllIndexedLibraryFiles()
+            }
+        }
+    }
+
+    fun importLibraryEntryToTimeline(entry: DeviceLibraryEntry) {
+        val uri = runCatching { Uri.parse(entry.uriString) }.getOrNull() ?: return
+        importMediaUris(listOf(uri), forcedType = entry.mediaType, addToTimeline = true)
+    }
+
+    private fun refreshAllIndexedLibraryFiles() {
+        val folders = _uiState.value.appSettings.linkedAssetFolders
+        if (folders.isEmpty()) {
+            _uiState.update { it.copy(allIndexedLibraryFiles = emptyList()) }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val indexed = DeviceAssetLibraryEngine.indexAllMediaFiles(appContext, folders)
+            _uiState.update { it.copy(allIndexedLibraryFiles = indexed) }
+        }
+    }
+
+    // --- BYOK AI Provider Connectors ---
+
+    private fun computeKeyPreviews(profiles: List<AiProviderProfile>): Map<String, String> =
+        profiles.mapNotNull { p ->
+            if (byokKeyVault.hasKey(p.id)) p.id to byokKeyVault.maskedPreview(p.id) else null
+        }.toMap()
+
+    fun upsertAiProviderProfile(profile: AiProviderProfile, rawApiKey: String?) {
+        if (!rawApiKey.isNullOrBlank()) {
+            byokKeyVault.setKey(profile.id, rawApiKey.trim())
+        }
+        val current = _uiState.value.appSettings.aiProviderProfiles
+        val nextList = if (current.any { it.id == profile.id }) {
+            current.map { if (it.id == profile.id) profile else it }
+        } else {
+            current + profile
+        }
+        val nextActiveId = _uiState.value.appSettings.activeAiProfileId ?: profile.id
+        val nextSettings = _uiState.value.appSettings.copy(
+            aiProviderProfiles = nextList,
+            activeAiProfileId = nextActiveId
+        )
+        MediaPipeline.saveSettings(appContext, nextSettings)
+        _uiState.update {
+            it.copy(
+                appSettings = nextSettings,
+                byokKeyPreviews = computeKeyPreviews(nextList),
+                statusToast = "Saved AI connector '${profile.label}'"
+            )
+        }
+    }
+
+    fun deleteAiProviderProfile(profileId: String) {
+        byokKeyVault.deleteKey(profileId)
+        val nextList = _uiState.value.appSettings.aiProviderProfiles.filterNot { it.id == profileId }
+        val currentActive = _uiState.value.appSettings.activeAiProfileId
+        val nextActive = if (currentActive == profileId) nextList.firstOrNull()?.id else currentActive
+        val currentTx = _uiState.value.appSettings.activeTranscriptionProfileId
+        val nextTx = if (currentTx == profileId) null else currentTx
+        val nextSettings = _uiState.value.appSettings.copy(
+            aiProviderProfiles = nextList,
+            activeAiProfileId = nextActive,
+            activeTranscriptionProfileId = nextTx
+        )
+        MediaPipeline.saveSettings(appContext, nextSettings)
+        _uiState.update {
+            it.copy(
+                appSettings = nextSettings,
+                byokKeyPreviews = computeKeyPreviews(nextList),
+                statusToast = "Removed AI connector"
+            )
+        }
+    }
+
+    fun setActiveAiProfile(profileId: String) {
+        val nextSettings = _uiState.value.appSettings.copy(activeAiProfileId = profileId)
+        MediaPipeline.saveSettings(appContext, nextSettings)
+        val label = nextSettings.aiProviderProfiles.firstOrNull { it.id == profileId }?.label ?: "AI Connector"
+        _uiState.update { it.copy(appSettings = nextSettings, statusToast = "Active AI model: $label") }
+    }
+
+    fun testAiConnection(profile: AiProviderProfile, rawApiKey: String?) {
+        val effectiveKey = rawApiKey?.takeIf { it.isNotBlank() } ?: byokKeyVault.getKey(profile.id)
+        _uiState.update { it.copy(aiConnectionTestStatus = "Testing ${profile.providerType.displayName}…") }
+        viewModelScope.launch {
+            val res = byokLlmClient.testConnection(profile, effectiveKey)
+            val msg = res.fold(
+                onSuccess = { it },
+                onFailure = { "Failed: ${it.message ?: "Connection error"}" }
+            )
+            _uiState.update { it.copy(aiConnectionTestStatus = msg) }
+        }
+    }
+
+    fun clearAiTestStatus() {
+        _uiState.update { it.copy(aiConnectionTestStatus = null) }
+    }
+
+    // --- AbsentMotion Parenting, Procedural Motion & Motion Blur ---
+
+    fun updateClipParentId(clipId: String, parentId: String?) {
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            val safeParent = if (parentId == clipId) null else parentId
+            proj.copy(clips = proj.clips.map { c ->
+                if (c.id == clipId) c.copy(parentClipId = safeParent) else c
+            })
+        }
+    }
+
+    fun toggleClipNullController(clipId: String, isNull: Boolean) {
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.map { c ->
+                if (c.id == clipId) c.copy(isNullController = isNull) else c
+            })
+        }
+    }
+
+    fun updateClipProceduralMotion(clipId: String, spec: ProceduralMotionSpec) {
+        commitProjectMutation(recordUndo = false, fastMode = true, pruneEmpty = false, coalesceKey = "proc_motion:$clipId") { proj ->
+            proj.copy(clips = proj.clips.map { c ->
+                if (c.id == clipId) c.copy(proceduralMotion = spec) else c
+            })
+        }
+    }
+
+    fun updateClipMotionBlur(clipId: String, amount: Float) {
+        commitProjectMutation(recordUndo = false, fastMode = true, pruneEmpty = false, coalesceKey = "mblur:$clipId") { proj ->
+            proj.copy(clips = proj.clips.map { c ->
+                if (c.id == clipId) c.copy(motionBlurAmount = amount.coerceIn(0f, 1f)) else c
+            })
+        }
+    }
+
+    // --- AI Editing Agent Workspace & Orchestration ---
+
+    fun setAgentMode(enabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                isAgentMode = enabled,
+                activeInspectorTab = if (enabled) ActiveInspectorTab.NONE else it.activeInspectorTab
+            )
+        }
+        if (enabled && _uiState.value.allIndexedLibraryFiles.isEmpty() && _uiState.value.appSettings.linkedAssetFolders.isNotEmpty()) {
+            refreshAllIndexedLibraryFiles()
+        }
+    }
+
+    fun selectAgentSkill(skill: AgentSkillId?) {
+        _uiState.update { it.copy(selectedAgentSkill = skill) }
+    }
+
+    fun attachCurrentFrameScreenshot() {
+        val state = _uiState.value
+        viewModelScope.launch {
+            val bmp = MediaPipeline.renderCompositeFrame(
+                context = appContext,
+                project = state.project,
+                playheadMs = state.playheadMs,
+                fastPlaybackMode = true,
+                previewRatio = state.appSettings.previewQualityRatio,
+                proxyRatio = state.appSettings.proxyRatio
+            )
+            val att = withContext(Dispatchers.Default) {
+                val llmImg = encodeBitmapForVision(bmp) ?: return@withContext null
+                AgentAttachment(
+                    label = "Frame ${formatDurationShort(state.playheadMs)}",
+                    mimeType = llmImg.mimeType,
+                    base64Data = llmImg.base64Data,
+                    width = bmp.width,
+                    height = bmp.height
+                )
+            }
+            if (att != null) {
+                _uiState.update { it.copy(pendingAgentAttachments = it.pendingAgentAttachments + att) }
+            }
+        }
+    }
+
+    fun attachAgentFileUri(uri: Uri) {
+        viewModelScope.launch {
+            val mime = appContext.contentResolver.getType(uri).orEmpty()
+            val name = MediaPipeline.queryDisplayName(appContext, uri) ?: "Attached Media"
+            if (mime.startsWith("image/")) {
+                val imgAtt = withContext(Dispatchers.IO) {
+                    appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                        android.graphics.BitmapFactory.decodeStream(stream)
+                    }?.let { bmp ->
+                        val encoded = encodeBitmapForVision(bmp)
+                        bmp.recycle()
+                        encoded?.let {
+                            AgentAttachment(
+                                label = name,
+                                mimeType = it.mimeType,
+                                uriString = uri.toString(),
+                                base64Data = it.base64Data
+                            )
+                        }
+                    }
+                }
+                if (imgAtt != null) {
+                    _uiState.update { it.copy(pendingAgentAttachments = it.pendingAgentAttachments + imgAtt) }
+                    return@launch
+                }
+            }
+            // Non-image files: import into project Media Bin so the agent can immediately edit with it.
+            // If the active AI connector supports direct input_audio and this is audio, also attach a size-capped WAV copy.
+            val imported = MediaPipeline.importMediaUri(appContext, uri, null, _uiState.value.appSettings)
+            if (imported != null) {
+                val activeProfile = _uiState.value.appSettings.let { s ->
+                    s.aiProviderProfiles.firstOrNull { it.id == s.activeAiProfileId } ?: s.aiProviderProfiles.firstOrNull()
+                }
+                val inlineAudioB64 = if (activeProfile?.supportsAudio == true && (imported.type == MediaType.AUDIO || mime.startsWith("audio/"))) {
+                    AudioFileExporter.exportInlineAudioAttachment(
+                        context = appContext,
+                        label = imported.name,
+                        uriString = imported.uriString,
+                        trimStartMs = 0L,
+                        durationMs = imported.durationMs.coerceAtLeast(1000L)
+                    ).getOrNull()?.base64Data
+                } else null
+                val attachMime = if (inlineAudioB64 != null) "audio/wav" else mime.ifBlank { "application/octet-stream" }
+                commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+                    proj.copy(assets = listOf(imported) + proj.assets)
+                }
+                _uiState.update {
+                    it.copy(
+                        pendingAgentAttachments = it.pendingAgentAttachments + AgentAttachment(
+                            label = imported.name,
+                            mimeType = attachMime,
+                            uriString = imported.uriString,
+                            base64Data = inlineAudioB64
+                        ),
+                        statusToast = "Attached '${imported.name}' to agent & Media Bin"
+                    )
+                }
+            }
+        }
+    }
+
+    fun removePendingAgentAttachment(attachmentId: String) {
+        _uiState.update {
+            it.copy(pendingAgentAttachments = it.pendingAgentAttachments.filterNot { att -> att.id == attachmentId })
+        }
+    }
+
+    fun sendAgentPrompt(promptText: String, mentions: List<AgentMentionRef>) {
+        val state = _uiState.value
+        val profiles = state.appSettings.aiProviderProfiles
+        val profile = profiles.firstOrNull { it.id == state.appSettings.activeAiProfileId } ?: profiles.firstOrNull()
+        if (profile == null) {
+            _uiState.update {
+                it.copy(
+                    agentMessages = it.agentMessages + AgentChatMessage(
+                        role = AgentMessageRole.SYSTEM,
+                        text = "Configure an Anthropic, OpenAI, or Custom/Localhost BYOK connector in Settings -> AI Models first."
+                    )
+                )
+            }
+            return
+        }
+        val attachments = state.pendingAgentAttachments
+        val skill = state.selectedAgentSkill
+        val checkpointBeforeRun = state.project
+        val userMsg = AgentChatMessage(
+            role = AgentMessageRole.USER,
+            text = promptText,
+            attachments = attachments,
+            mentions = mentions,
+            skillUsed = skill
+        )
+
+        agentRunJob?.cancel()
+        _uiState.update {
+            it.copy(
+                agentMessages = it.agentMessages + userMsg,
+                pendingAgentAttachments = emptyList(),
+                isAgentRunning = true,
+                activeAgentStatus = "Connecting to ${profile.label}…",
+                lastAgentCheckpointProject = checkpointBeforeRun
+            )
+        }
+
+        agentRunJob = viewModelScope.launch {
+            val orchestrator = AiEditorOrchestrator(
+                llmClient = byokLlmClient,
+                secretStore = byokKeyVault,
+                toolHost = buildAgentToolHost()
+            )
+            val result = orchestrator.runDirectorTurn(
+                profile = profile,
+                skill = skill,
+                userPrompt = promptText,
+                attachments = attachments,
+                mentions = mentions,
+                onProgress = { status ->
+                    _uiState.update { it.copy(activeAgentStatus = status) }
+                }
+            )
+            val assistantMsg = AgentChatMessage(
+                role = if (result.error != null) AgentMessageRole.SYSTEM else AgentMessageRole.ASSISTANT,
+                text = if (result.error != null) "Agent error: ${result.error}" else result.assistantMessage,
+                toolTraces = result.toolTraces,
+                skillUsed = skill
+            )
+            _uiState.update {
+                it.copy(
+                    agentMessages = it.agentMessages + assistantMsg,
+                    isAgentRunning = false,
+                    activeAgentStatus = null
+                )
+            }
+            refreshMissingThumbnails()
+        }
+    }
+
+    fun cancelAgentRun() {
+        agentRunJob?.cancel()
+        agentRunJob = null
+        _uiState.update {
+            it.copy(
+                isAgentRunning = false,
+                activeAgentStatus = null,
+                statusToast = "Stopped AI Agent run"
+            )
+        }
+    }
+
+    fun undoLastAgentRun() {
+        val checkpoint = _uiState.value.lastAgentCheckpointProject ?: return
+        pause()
+        _uiState.update {
+            it.copy(
+                project = checkpoint,
+                lastAgentCheckpointProject = null,
+                hasUnsavedChanges = true,
+                statusToast = "Reverted timeline to pre-agent checkpoint"
+            )
+        }
+        syncPlayerLayers(exact = true)
+        requestRenderFrame(computeScopes = false, fastMode = false)
+    }
+
+    fun clearAgentChat() {
+        _uiState.update { it.copy(agentMessages = emptyList(), pendingAgentAttachments = emptyList()) }
+    }
+
+    private fun encodeBitmapForVision(bmp: Bitmap): LlmImageAttachment? = runCatching {
+        val maxEdge = 720
+        val w = bmp.width.coerceAtLeast(1)
+        val h = bmp.height.coerceAtLeast(1)
+        val scale = (maxEdge.toFloat() / maxOf(w, h)).coerceAtMost(1f)
+        val scaled = if (scale < 0.99f) {
+            Bitmap.createScaledBitmap(bmp, (w * scale).toInt().coerceAtLeast(64), (h * scale).toInt().coerceAtLeast(64), true)
+        } else bmp
+        val baos = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, 78, baos)
+        if (scaled !== bmp) scaled.recycle()
+        val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+        LlmImageAttachment(label = "frame.jpg", mimeType = "image/jpeg", base64Data = b64)
+    }.getOrNull()
+
+    private fun buildAgentToolHost(): AiToolHost = object : AiToolHost {
+        override fun currentProject(): GradenProject = _uiState.value.project
+
+        override fun updateProject(transform: (GradenProject) -> GradenProject) {
+            commitProjectMutation(recordUndo = true, pruneEmpty = false, mutate = transform)
+        }
+
+        override fun linkedAssetFolders(): List<LinkedAssetFolder> =
+            _uiState.value.appSettings.linkedAssetFolders
+
+        override fun listLibraryMedia(): List<DeviceLibraryEntry> =
+            _uiState.value.allIndexedLibraryFiles
+
+        override suspend fun captureScreenshotBase64(timeMs: Long): LlmImageAttachment? {
+            val st = _uiState.value
+            val bmp = MediaPipeline.renderCompositeFrame(
+                context = appContext,
+                project = st.project,
+                playheadMs = timeMs.coerceAtLeast(0L),
+                fastPlaybackMode = true,
+                previewRatio = st.appSettings.previewQualityRatio,
+                proxyRatio = st.appSettings.proxyRatio
+            )
+            return withContext(Dispatchers.Default) { encodeBitmapForVision(bmp) }
+        }
+
+        private suspend fun resolveOrImportAsset(
+            assetId: String?,
+            uriString: String?,
+            libraryEntryId: String?
+        ): MediaAsset? {
+            val proj = _uiState.value.project
+            val libEntry = _uiState.value.allIndexedLibraryFiles.firstOrNull { entry ->
+                !entry.isDirectory && (
+                    (!libraryEntryId.isNullOrBlank() && entry.id == libraryEntryId) ||
+                        (!uriString.isNullOrBlank() && entry.uriString == uriString)
+                    )
+            }
+            val targetUri = libEntry?.uriString ?: uriString?.takeIf { it.isNotBlank() }
+            val existing = proj.assets.firstOrNull { asset ->
+                (!assetId.isNullOrBlank() && asset.id == assetId) ||
+                    (targetUri != null && asset.uriString == targetUri)
+            }
+            if (existing != null) return existing
+            if (targetUri.isNullOrBlank()) return null
+            return importUriToAsset(targetUri, libEntry?.mediaType)
+        }
+
+        override suspend fun extractAudioFromMedia(
+            clipId: String?,
+            assetId: String?,
+            uriString: String?,
+            libraryEntryId: String?,
+            startMs: Long?
+        ): String {
+            val projSnap = _uiState.value.project
+            val existingVideoClip = clipId?.takeIf { it.isNotBlank() }?.let { id ->
+                projSnap.clips.firstOrNull { it.id == id }
+            }
+            if (existingVideoClip != null) {
+                if (existingVideoClip.type == MediaType.AUDIO) {
+                    return "Clip '${existingVideoClip.name}' (clipId=${existingVideoClip.id}) is already an audio clip at ${existingVideoClip.startTimeMs}..${existingVideoClip.endTimeMs}ms."
+                }
+                if (existingVideoClip.type == MediaType.VIDEO) {
+                    val linkedExisting = existingVideoClip.linkedGroupId?.let { grp ->
+                        projSnap.clips.firstOrNull { it.linkedGroupId == grp && it.type == MediaType.AUDIO }
+                    }
+                    if (linkedExisting != null) {
+                        return "Audio already extracted into clipId=${linkedExisting.id} (track=${linkedExisting.trackId}, startMs=${linkedExisting.startTimeMs}, dur=${linkedExisting.durationMs}ms)."
+                    }
+                    val asset = projSnap.assets.firstOrNull { it.id == existingVideoClip.assetId }
+                    val peaks = existingVideoClip.waveformPeaks.ifEmpty {
+                        asset?.waveformPeaks.orEmpty().ifEmpty {
+                            if (existingVideoClip.uriString.isNotBlank()) {
+                                AudioWaveformExtractor.extractPeaks(
+                                    uriString = existingVideoClip.uriString,
+                                    durationMsHint = existingVideoClip.sourceDurationMs.coerceAtLeast(existingVideoClip.durationMs),
+                                    context = appContext
+                                )
+                            } else emptyList()
+                        }
+                    }
+                    val linkId = existingVideoClip.linkedGroupId ?: UUID.randomUUID().toString()
+                    var placedClip: TimelineClip? = null
+                    commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+                        val updatedClips = proj.clips.map {
+                            if (it.id == existingVideoClip.id) it.copy(linkedGroupId = linkId) else it
+                        }
+                        val rawAudio = TimelineClip(
+                            assetId = existingVideoClip.assetId,
+                            name = "${existingVideoClip.name.substringBeforeLast('.')} (Audio)",
+                            uriString = existingVideoClip.uriString,
+                            type = MediaType.AUDIO,
+                            trackId = "A1",
+                            startTimeMs = existingVideoClip.startTimeMs,
+                            durationMs = existingVideoClip.durationMs,
+                            sourceDurationMs = existingVideoClip.sourceDurationMs,
+                            trimStartMs = existingVideoClip.trimStartMs,
+                            speed = existingVideoClip.speed,
+                            volume = existingVideoClip.volume,
+                            muted = existingVideoClip.muted,
+                            fadeInMs = existingVideoClip.fadeInMs,
+                            fadeOutMs = existingVideoClip.fadeOutMs,
+                            pan = existingVideoClip.pan,
+                            eqLowDb = existingVideoClip.eqLowDb,
+                            eqMidDb = existingVideoClip.eqMidDb,
+                            eqHighDb = existingVideoClip.eqHighDb,
+                            linkedGroupId = linkId,
+                            waveformPeaks = peaks
+                        )
+                        val (nextTracks, nextClips, placed) = TimelineEngine.placeAtTimeWithAutoTrack(
+                            tracks = proj.tracks,
+                            clips = updatedClips,
+                            candidate = rawAudio,
+                            explicitTrackId = null,
+                            preferLowestVisualForLink = true
+                        )
+                        placedClip = placed
+                        proj.copy(tracks = TimelineEngine.normalizeTrackOrder(nextTracks), clips = nextClips)
+                    }
+                    val out = placedClip
+                    return if (out != null) {
+                        "Extracted embedded audio from '${existingVideoClip.name}' into clipId=${out.id}, assetId=${out.assetId}, track=${out.trackId}, startMs=${out.startTimeMs}, dur=${out.durationMs}ms."
+                    } else {
+                        "Failed to extract embedded audio from '${existingVideoClip.name}'."
+                    }
+                }
+            }
+
+            val asset = resolveOrImportAsset(assetId, uriString, libraryEntryId)
+                ?: return "Could not resolve media to extract audio from (provide clip_id, asset_id, uri_string, or library_entry_id)."
+            val peaks = asset.waveformPeaks.ifEmpty {
+                if (asset.uriString.isNotBlank()) {
+                    AudioWaveformExtractor.extractPeaks(
+                        uriString = asset.uriString,
+                        durationMsHint = asset.durationMs.coerceAtLeast(300L),
+                        context = appContext
+                    )
+                } else emptyList()
+            }
+            val insertAt = (startMs ?: 0L).coerceAtLeast(0L)
+            val dur = asset.durationMs.coerceAtLeast(300L)
+            var placedClip: TimelineClip? = null
+            commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+                val updatedAssets = if (proj.assets.any { it.id == asset.id }) proj.assets else listOf(asset) + proj.assets
+                val rawAudio = TimelineClip(
+                    assetId = asset.id,
+                    name = if (asset.type == MediaType.VIDEO) "${asset.name.substringBeforeLast('.')} (Audio)" else asset.name,
+                    uriString = asset.uriString,
+                    type = MediaType.AUDIO,
+                    trackId = "A1",
+                    startTimeMs = insertAt,
+                    durationMs = dur,
+                    sourceDurationMs = dur,
+                    waveformPeaks = peaks
+                )
+                val (nextTracks, nextClips, placed) = TimelineEngine.placeAtTimeWithAutoTrack(
+                    tracks = proj.tracks,
+                    clips = proj.clips,
+                    candidate = rawAudio
+                )
+                placedClip = placed
+                proj.copy(assets = updatedAssets, tracks = TimelineEngine.normalizeTrackOrder(nextTracks), clips = nextClips)
+            }
+            val out = placedClip
+            return if (out != null) {
+                "Extracted audio from '${asset.name}' into clipId=${out.id}, assetId=${asset.id}, track=${out.trackId}, startMs=${out.startTimeMs}, dur=${out.durationMs}ms."
+            } else {
+                "Failed to place extracted audio from '${asset.name}'."
+            }
+        }
+
+        override suspend fun transcribeClip(clipId: String): String =
+            transcribeMedia(clipId = clipId, createCaptions = false)
+
+        override suspend fun transcribeMedia(
+            clipId: String?,
+            assetId: String?,
+            uriString: String?,
+            libraryEntryId: String?,
+            createCaptions: Boolean,
+            engine: String?,
+            profileId: String?,
+            model: String?,
+            language: String?
+        ): String {
+            var projSnap = _uiState.value.project
+            var clip: TimelineClip? = clipId?.takeIf { it.isNotBlank() }?.let { id ->
+                projSnap.clips.firstOrNull { it.id == id }
+            }
+            if (clip == null && (!assetId.isNullOrBlank() || !uriString.isNullOrBlank() || !libraryEntryId.isNullOrBlank())) {
+                val resolvedAsset = resolveOrImportAsset(assetId, uriString, libraryEntryId)
+                if (resolvedAsset != null) {
+                    clip = projSnap.clips.firstOrNull {
+                        (it.assetId == resolvedAsset.id || it.uriString == resolvedAsset.uriString) &&
+                            (it.type == MediaType.AUDIO || it.type == MediaType.VIDEO)
+                    }
+                    if (clip == null) {
+                        val dur = resolvedAsset.durationMs.coerceAtLeast(300L)
+                        val trackCat = if (resolvedAsset.type == MediaType.AUDIO) TrackCategory.AUDIO else TrackCategory.VIDEO
+                        val targetTrack = projSnap.tracks.firstOrNull { it.category == trackCat }?.id
+                            ?: if (trackCat == TrackCategory.AUDIO) "A1" else "V1"
+                        var placedClip: TimelineClip? = null
+                        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+                            val updatedAssets = if (proj.assets.any { it.id == resolvedAsset.id }) proj.assets else listOf(resolvedAsset) + proj.assets
+                            val raw = TimelineClip(
+                                assetId = resolvedAsset.id,
+                                name = resolvedAsset.name,
+                                uriString = resolvedAsset.uriString,
+                                proxyUriString = resolvedAsset.proxyVideoPath,
+                                type = if (resolvedAsset.type == MediaType.AUDIO) MediaType.AUDIO else MediaType.VIDEO,
+                                trackId = targetTrack,
+                                startTimeMs = 0L,
+                                durationMs = dur,
+                                sourceDurationMs = dur,
+                                sourceWidth = resolvedAsset.width.coerceAtLeast(1),
+                                sourceHeight = resolvedAsset.height.coerceAtLeast(1),
+                                waveformPeaks = resolvedAsset.waveformPeaks
+                            )
+                            val (nextTracks, nextClips, placed) = TimelineEngine.placeAtTimeWithAutoTrack(
+                                tracks = proj.tracks,
+                                clips = proj.clips,
+                                candidate = raw
+                            )
+                            placedClip = placed
+                            proj.copy(assets = updatedAssets, tracks = TimelineEngine.normalizeTrackOrder(nextTracks), clips = nextClips)
+                        }
+                        clip = placedClip
+                        projSnap = _uiState.value.project
+                    }
+                }
+            }
+            if (clip == null && clipId.isNullOrBlank() && assetId.isNullOrBlank() && uriString.isNullOrBlank() && libraryEntryId.isNullOrBlank()) {
+                clip = projSnap.clips.firstOrNull { it.type == MediaType.AUDIO || it.type == MediaType.VIDEO }
+            }
+            val targetClip = clip ?: return "Clip or media source not found. Attach an audio/video file or pass clip_id, asset_id, uri_string, or library_entry_id."
+
+            val requestedMode = when (engine?.trim()?.lowercase()) {
+                "api", "byok", "byok_api", "provider", "cloud" -> TranscriptionEngineMode.BYOK_API
+                "on_device", "local", "whisper_local", "onnx" -> TranscriptionEngineMode.ON_DEVICE
+                else -> _uiState.value.appSettings.transcriptionEngineMode
+            }
+            val targetTrack = projSnap.tracks.firstOrNull { it.category == TrackCategory.TEXT }?.id ?: "T1"
+            val res = transcribeClipsWithEngine(
+                audioClips = listOf(targetClip),
+                targetTrackId = targetTrack,
+                wordsPerClip = if (createCaptions) 4 else 6,
+                engineOverride = requestedMode,
+                onDeviceModelIdOverride = if (requestedMode == TranscriptionEngineMode.ON_DEVICE) model else null,
+                apiProfileIdOverride = profileId,
+                apiModelOverride = if (requestedMode == TranscriptionEngineMode.BYOK_API) model else null,
+                language = language,
+                onProgress = { _, _ -> }
+            )
+            if (res.captions.isEmpty()) {
+                return res.errorMessage ?: "No speech detected in '${targetClip.name}'."
+            }
+            val doc = TextBasedEditingEngine.buildDocumentFromCaptions(
+                sourceClipId = targetClip.id,
+                sourceAssetId = targetClip.assetId,
+                captionClips = res.captions
+            )
+            commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+                var nextTracks = proj.tracks
+                var nextClips = proj.clips
+                if (createCaptions) {
+                    res.captions.forEach { cap ->
+                        val styledCap = cap.copy(
+                            textStylePreset = CaptionStylePreset.IMAN_CARD,
+                            transform = cap.transform.copy(offsetY = 0.28f)
+                        )
+                        val placed = TimelineEngine.placeAtTimeWithAutoTrack(nextTracks, nextClips, styledCap)
+                        nextTracks = placed.first
+                        nextClips = placed.second
+                    }
+                }
+                proj.copy(
+                    tracks = TimelineEngine.normalizeTrackOrder(nextTracks),
+                    clips = nextClips,
+                    transcripts = TextBasedEditingEngine.upsertDocument(proj.transcripts, doc)
+                )
+            }
+            val engineLabel = if (requestedMode == TranscriptionEngineMode.BYOK_API) "BYOK API" else "On-Device Whisper"
+            val captionNote = if (createCaptions) ", placed ${res.captions.size} synced caption clip(s)" else ""
+            return "Transcribed via $engineLabel: clipId=${targetClip.id} ('${targetClip.name}', ${doc.words.size} words$captionNote): " +
+                doc.words.joinToString(" ") { "${it.text}[${it.startMs}ms]" }
+        }
+
+        override suspend fun readAudioClipAttachment(
+            clipId: String?,
+            assetId: String?,
+            uriString: String?,
+            startOffsetMs: Long,
+            durationMs: Long
+        ): LlmAudioAttachment? {
+            val projSnap = _uiState.value.project
+            val targetClip = clipId?.takeIf { it.isNotBlank() }?.let { id ->
+                projSnap.clips.firstOrNull { it.id == id && (it.type == MediaType.AUDIO || it.type == MediaType.VIDEO) }
+            }
+            val resolvedUri = targetClip?.uriString
+                ?: assetId?.takeIf { it.isNotBlank() }?.let { id -> projSnap.assets.firstOrNull { it.id == id }?.uriString }
+                ?: uriString?.takeIf { it.isNotBlank() }
+                ?: return null
+            val label = targetClip?.name
+                ?: assetId?.let { id -> projSnap.assets.firstOrNull { it.id == id }?.name }
+                ?: "audio_clip"
+            val trimStart = (targetClip?.trimStartMs ?: 0L) + startOffsetMs.coerceAtLeast(0L)
+            return AudioFileExporter.exportInlineAudioAttachment(
+                context = appContext,
+                label = label,
+                uriString = resolvedUri,
+                trimStartMs = trimStart,
+                durationMs = durationMs.coerceIn(200L, 120_000L)
+            ).getOrNull()
+        }
+
+        override suspend fun analyzeSilence(
+            clipId: String,
+            thresholdDb: Float,
+            minSilenceMs: Long
+        ): TimelineEngine.CutSilenceAnalysis? {
+            val clip = _uiState.value.project.clips.firstOrNull { it.id == clipId } ?: return null
+            val settings = CutSilenceSettings(
+                thresholdDb = thresholdDb,
+                minSilenceMs = minSilenceMs,
+                paddingMs = 80L,
+                rippleClose = true
+            )
+            val peaks = clip.waveformPeaks.ifEmpty {
+                if (clip.uriString.isNotBlank()) {
+                    AudioWaveformExtractor.extractPeaks(
+                        uriString = clip.uriString,
+                        durationMsHint = clip.sourceDurationMs.coerceAtLeast(clip.durationMs),
+                        context = appContext
+                    )
+                } else emptyList()
+            }
+            return TimelineEngine.analyzeSilenceFromPeaks(peaks, clip.durationMs, settings)
+        }
+
+        override suspend fun importUriToAsset(uriString: String, forcedType: MediaType?): MediaAsset? {
+            val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return null
+            val imported = MediaPipeline.importMediaUri(appContext, uri, forcedType, _uiState.value.appSettings) ?: return null
+            commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+                if (proj.assets.any { it.id == imported.id }) proj
+                else proj.copy(assets = listOf(imported) + proj.assets)
+            }
+            return imported
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Interpolation-All, 2D/3D Viewport, 3D Objects, Cameras, Markers, Paths & Splats
+    // -------------------------------------------------------------------------
+
+    fun applyInterpolationToAllKeyframes(
+        clipId: String,
+        targetId: String,
+        ease: KeyframeEase,
+        curvePoints: List<KeyCurvePoint>?,
+        bezier: CubicBezier?,
+        applyWholeClip: Boolean
+    ) {
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.map { clip ->
+                if (clip.id != clipId) clip
+                else TransformMath.withAllKeyframesEase(clip, targetId, ease, curvePoints, bezier, applyWholeClip)
+            })
+        }
+        val scopeLabel = if (applyWholeClip) "whole clip" else if (targetId == "__GENERAL__") "transform keyframes" else "effect keyframes"
+        _uiState.update { it.copy(statusToast = "Applied ${ease.displayName} to $scopeLabel") }
+    }
+
+    fun toggleViewportMode() {
+        val current = _uiState.value.project.viewportMode
+        val next = if (current == ViewportMode.MODE_2D) ViewportMode.MODE_3D else ViewportMode.MODE_2D
+        setViewportMode(next)
+    }
+
+    fun setViewportMode(mode: ViewportMode) {
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(viewportMode = mode)
+        }
+        _uiState.update {
+            it.copy(
+                statusToast = if (mode == ViewportMode.MODE_3D) {
+                    "3D Viewport (X: L/R · Y: Depth · Z: Up/Down)"
+                } else {
+                    "2D Viewport"
+                }
+            )
+        }
+    }
+
+    fun addPrimitive3DClip(primitive: Primitive3DType) {
+        val playhead = _uiState.value.playheadMs
+        val dur = _uiState.value.appSettings.defaultImageDurationMs.coerceIn(1000L, 12000L)
+        val clipId = "obj3d_${System.currentTimeMillis()}"
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            val (tracksWith3D, track) = ensureTrackForCategory(proj.tracks, TrackCategory.OBJECT_3D, preferTop = true)
+            val newClip = TimelineClip(
+                id = clipId,
+                assetId = "primitive_${primitive.name.lowercase()}",
+                name = "3D ${primitive.displayName}",
+                uriString = "",
+                type = MediaType.OBJECT_3D,
+                trackId = track.id,
+                startTimeMs = playhead,
+                durationMs = dur,
+                sourceDurationMs = dur,
+                sourceWidth = proj.width,
+                sourceHeight = proj.height,
+                object3D = Object3DSpec(
+                    primitive = primitive,
+                    format = "PROCEDURAL",
+                    colorHex = when (primitive) {
+                        Primitive3DType.CUBE -> 0xFF60A5FA
+                        Primitive3DType.SPHERE -> 0xFF34D399
+                        Primitive3DType.CYLINDER -> 0xFFF59E0B
+                        Primitive3DType.CONE -> 0xFFFB7185
+                        Primitive3DType.TORUS -> 0xFFA78BFA
+                        Primitive3DType.PLANE -> 0xFF94A3B8
+                        Primitive3DType.PYRAMID -> 0xFFFBBF24
+                        Primitive3DType.CAPSULE -> 0xFF22D3EE
+                        Primitive3DType.IMPORTED -> 0xFF60A5FA
+                    }
+                )
+            )
+            proj.copy(
+                viewportMode = ViewportMode.MODE_3D,
+                tracks = TimelineEngine.normalizeTrackOrder(tracksWith3D),
+                clips = proj.clips + newClip
+            )
+        }
+        _uiState.update {
+            it.copy(
+                selectedClipIds = setOf(clipId),
+                activeInspectorTab = ActiveInspectorTab.OBJECT_3D,
+                statusToast = "Added 3D ${primitive.displayName}"
+            )
+        }
+    }
+
+    fun import3DModelFromUri(uri: Uri, displayName: String? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val resolvedName = displayName?.takeIf { it.isNotBlank() }
+                    ?: runCatching {
+                        appContext.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                            if (c.moveToFirst()) c.getString(c.getColumnIndexOrThrow(android.provider.OpenableColumns.DISPLAY_NAME)) else null
+                        }
+                    }.getOrNull()
+                    ?: "model.obj"
+                val bytes = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@launch
+                val parsed = com.example.engine.scene3d.Model3DParser.parse(resolvedName, bytes)
+                val ext = resolvedName.substringAfterLast('.', "obj").lowercase()
+                val outFile = File(AppStorageManager.activeDataRoot(appContext), "models/${System.currentTimeMillis()}_${resolvedName.replace(Regex("[^a-zA-Z0-9._-]"), "_")}")
+                outFile.parentFile?.mkdirs()
+                outFile.writeBytes(bytes)
+                val modelUri = outFile.toURI().toString()
+                com.example.engine.scene3d.Scene3DRenderer.cacheModel(modelUri, parsed)
+
+                val playhead = _uiState.value.playheadMs
+                val dur = _uiState.value.appSettings.defaultImageDurationMs.coerceIn(2000L, 12000L)
+
+                if (parsed.splats.isNotEmpty() && parsed.meshesByPartId.isEmpty()) {
+                    val cloudId = "splat_${System.currentTimeMillis()}"
+                    com.example.engine.scene3d.GaussianSplatTracker.cacheSplats(cloudId, parsed.splats)
+                    val cloudSpec = GaussianSplatCloudSpec(
+                        id = cloudId,
+                        name = resolvedName,
+                        sourceUri = modelUri,
+                        sourceFormat = parsed.format,
+                        pointCount = parsed.splats.size,
+                        cameraTracked = false
+                    )
+                    withContext(Dispatchers.Main) {
+                        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+                            proj.copy(
+                                viewportMode = ViewportMode.MODE_3D,
+                                splatClouds = proj.splatClouds + cloudSpec
+                            )
+                        }
+                        _uiState.update { it.copy(statusToast = "Imported ${parsed.splats.size} Gaussian Splats ($ext)") }
+                    }
+                    return@launch
+                }
+
+                val clipId = "obj3d_imp_${System.currentTimeMillis()}"
+                withContext(Dispatchers.Main) {
+                    commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+                        val (tracksWith3D, track) = ensureTrackForCategory(proj.tracks, TrackCategory.OBJECT_3D, preferTop = true)
+                        val newClip = TimelineClip(
+                            id = clipId,
+                            assetId = clipId,
+                            name = resolvedName.substringBeforeLast('.'),
+                            uriString = modelUri,
+                            type = MediaType.OBJECT_3D,
+                            trackId = track.id,
+                            startTimeMs = playhead,
+                            durationMs = dur,
+                            sourceDurationMs = dur,
+                            sourceWidth = proj.width,
+                            sourceHeight = proj.height,
+                            object3D = Object3DSpec(
+                                primitive = Primitive3DType.IMPORTED,
+                                modelUri = modelUri,
+                                format = parsed.format,
+                                colorHex = parsed.parts.firstOrNull()?.colorHex ?: 0xFF60A5FA,
+                                parts = parsed.parts
+                            )
+                        )
+                        proj.copy(
+                            viewportMode = ViewportMode.MODE_3D,
+                            tracks = TimelineEngine.normalizeTrackOrder(tracksWith3D),
+                            clips = proj.clips + newClip
+                        )
+                    }
+                    val partNote = if (parsed.parts.size > 1) " (${parsed.parts.size} parts — long-press > Expand Parts)" else ""
+                    _uiState.update {
+                        it.copy(
+                            selectedClipIds = setOf(clipId),
+                            activeInspectorTab = ActiveInspectorTab.OBJECT_3D,
+                            statusToast = "Imported 3D ${parsed.format}$partNote"
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    _uiState.update { it.copy(statusToast = "3D import failed: ${err.message ?: "invalid file"}") }
+                }
+            }
+        }
+    }
+
+    /**
+     * Expands a single multi-part imported 3D model clip into individual nested/child tracks & clips
+     * while preserving body/parent relationships so animating the body moves its wheels/parts and
+     * animating each wheel spins around its own local hub pivot.
+     */
+    fun expand3DModelParts(clipId: String) {
+        val currentProj = _uiState.value.project
+        val parentClip = currentProj.clips.firstOrNull { it.id == clipId } ?: return
+        val spec = parentClip.object3D ?: return
+        if (spec.parts.size <= 1) {
+            _uiState.update { it.copy(statusToast = "Model has only 1 part") }
+            return
+        }
+        val rootPart = spec.parts.firstOrNull { it.parentPartId == null } ?: spec.parts.first()
+        var createdCount = 0
+
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            val partIdToClipId = mutableMapOf<String, String>()
+            partIdToClipId[rootPart.id] = parentClip.id
+            var nextTracks = proj.tracks
+            val newClips = mutableListOf<TimelineClip>()
+
+            val updatedParent = parentClip.copy(
+                name = "${parentClip.name} · ${rootPart.name}",
+                partNodeId = rootPart.id,
+                object3D = spec.copy(activePartFilterId = rootPart.id)
+            )
+            // First assign clip IDs to every non-root part so cross-part parenting works in any order
+            val childParts = spec.parts.filter { it.id != rootPart.id }
+            childParts.forEachIndexed { idx, part ->
+                partIdToClipId[part.id] = "${parentClip.id}_part_${idx}_${part.id}"
+            }
+            childParts.forEach { part ->
+                val newTrack = TimelineEngine.createTrackForCategory(
+                    nextTracks,
+                    TrackCategory.OBJECT_3D,
+                    keepWhileEmpty = false
+                ).copy(label = "${rootPart.name}/${part.name}".take(16))
+                nextTracks = listOf(newTrack) + nextTracks
+                val resolvedParentClipId = part.parentPartId?.let { partIdToClipId[it] } ?: parentClip.id
+                val childClip = parentClip.copy(
+                    id = partIdToClipId[part.id]!!,
+                    name = part.name,
+                    trackId = newTrack.id,
+                    parentClipId = resolvedParentClipId,
+                    modelParentClipId = parentClip.id,
+                    partNodeId = part.id,
+                    object3D = spec.copy(
+                        colorHex = part.colorHex,
+                        activePartFilterId = part.id
+                    ),
+                    transform = parentClip.transform.copy(
+                        offsetX = 0f,
+                        offsetY = 0f,
+                        depthY = 0f,
+                        posZ = 0f
+                    )
+                )
+                newClips.add(childClip)
+                createdCount++
+            }
+            proj.copy(
+                tracks = TimelineEngine.normalizeTrackOrder(nextTracks),
+                clips = proj.clips.map { if (it.id == parentClip.id) updatedParent else it } + newClips
+            )
+        }
+        _uiState.update { it.copy(statusToast = "Expanded $createdCount child part tracks (parented to ${rootPart.name})") }
+    }
+
+    fun updateObject3DSpec(clipId: String, spec: Object3DSpec) {
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.map { if (it.id == clipId) it.copy(object3D = spec) else it })
+        }
+    }
+
+    fun addCamera3DClip() {
+        val playhead = _uiState.value.playheadMs
+        val dur = 8000L
+        val camCount = _uiState.value.project.clips.count { it.type == MediaType.CAMERA_3D } + 1
+        val clipId = "cam3d_${System.currentTimeMillis()}"
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            val (tracksWithCam, track) = ensureTrackForCategory(proj.tracks, TrackCategory.CAMERA, preferTop = true)
+            val newCam = TimelineClip(
+                id = clipId,
+                assetId = clipId,
+                name = "Camera $camCount",
+                uriString = "",
+                type = MediaType.CAMERA_3D,
+                trackId = track.id,
+                startTimeMs = playhead,
+                durationMs = dur,
+                sourceDurationMs = dur,
+                sourceWidth = proj.width,
+                sourceHeight = proj.height,
+                camera3D = Camera3DSpec(fovDeg = 45f, focalLengthMm = 35f),
+                transform = ClipTransform(offsetX = (camCount - 1) * 0.25f, depthY = 0f, posZ = 0.2f)
+            )
+            proj.copy(
+                viewportMode = ViewportMode.MODE_3D,
+                tracks = TimelineEngine.normalizeTrackOrder(tracksWithCam),
+                clips = proj.clips + newCam
+            )
+        }
+        _uiState.update {
+            it.copy(
+                selectedClipIds = setOf(clipId),
+                activeInspectorTab = ActiveInspectorTab.CAMERA,
+                statusToast = "Added Camera $camCount"
+            )
+        }
+    }
+
+    fun updateCamera3DSpec(clipId: String, spec: Camera3DSpec) {
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.map { if (it.id == clipId) it.copy(camera3D = spec) else it })
+        }
+    }
+
+    fun addMarkerAtPlayhead(label: String? = null, cameraClipId: String? = null) {
+        val playhead = _uiState.value.playheadMs
+        val count = _uiState.value.project.markers.size + 1
+        val marker = TimelineMarker(
+            timeMs = playhead,
+            label = label ?: "M$count",
+            cameraClipId = cameraClipId
+        )
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(markers = (proj.markers + marker).sortedBy { it.timeMs })
+        }
+        _uiState.update { it.copy(editingMarkerId = marker.id, statusToast = "Added marker ${marker.label}") }
+    }
+
+    fun openMarkerEditor(markerId: String?) {
+        _uiState.update { it.copy(editingMarkerId = markerId) }
+    }
+
+    fun updateMarker(marker: TimelineMarker) {
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(markers = proj.markers.map { if (it.id == marker.id) marker else it }.sortedBy { it.timeMs })
+        }
+    }
+
+    fun deleteMarker(markerId: String) {
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(markers = proj.markers.filterNot { it.id == markerId })
+        }
+        _uiState.update { it.copy(editingMarkerId = if (it.editingMarkerId == markerId) null else it.editingMarkerId, statusToast = "Marker deleted") }
+    }
+
+    fun jumpToMarker(markerId: String) {
+        val marker = _uiState.value.project.markers.firstOrNull { it.id == markerId } ?: return
+        seekTo(marker.timeMs, fastMode = false)
+    }
+
+    fun updateMotionPath(clipId: String, spec: MotionPathSpec) {
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.map { if (it.id == clipId) it.copy(motionPath = spec) else it })
+        }
+    }
+
+    fun addMotionPathPoint(clipId: String) {
+        val playhead = _uiState.value.playheadMs
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.map { clip ->
+                if (clip.id != clipId) clip
+                else {
+                    val cur = TransformMath.evaluateAt(clip, playhead)
+                    val existing = clip.motionPath ?: MotionPathSpec(enabled = true)
+                    val nextPt = if (existing.points.isEmpty()) {
+                        MotionPathPoint(x = cur.offsetX, y = cur.offsetY, z = cur.posZ)
+                    } else {
+                        val last = existing.points.last()
+                        MotionPathPoint(x = (last.x + 0.18f).coerceIn(-0.9f, 0.9f), y = last.y, z = last.z)
+                    }
+                    clip.copy(motionPath = existing.copy(enabled = true, points = existing.points + nextPt))
+                }
+            })
+        }
+    }
+
+    fun removeMotionPathPoint(clipId: String, pointId: String) {
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.map { clip ->
+                if (clip.id != clipId) clip
+                else {
+                    val existing = clip.motionPath ?: return@map clip
+                    val remaining = existing.points.filterNot { it.id == pointId }
+                    clip.copy(motionPath = existing.copy(points = remaining, enabled = existing.enabled && remaining.size >= 2))
+                }
+            })
+        }
+    }
+
+    fun clearMotionPath(clipId: String) {
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.map { if (it.id == clipId) it.copy(motionPath = MotionPathSpec(enabled = false)) else it })
+        }
+    }
+
+    fun runGaussianSplatTracking(clipId: String) {
+        val clip = _uiState.value.project.clips.firstOrNull { it.id == clipId } ?: return
+        if (clip.type != MediaType.VIDEO) {
+            _uiState.update { it.copy(statusToast = "Gaussian Splat tracking requires a video clip") }
+            return
+        }
+        _uiState.update { it.copy(isProcessingAiTask = true, aiTaskMessage = "Tracking Gaussian Splats…") }
+        viewModelScope.launch(Dispatchers.Default) {
+            val result = com.example.engine.scene3d.GaussianSplatTracker.trackClipToGaussianSplats(
+                context = appContext,
+                clip = clip,
+                sourceUri = clip.uriString,
+                sampleCount = 12
+            )
+            withContext(Dispatchers.Main) {
+                commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+                    val filtered = proj.splatClouds.filterNot { it.id == result.spec.id }
+                    proj.copy(
+                        viewportMode = ViewportMode.MODE_3D,
+                        splatClouds = filtered + result.spec,
+                        clips = proj.clips.map { if (it.id == clipId) it.copy(splatCloud = result.spec) else it }
+                    )
+                }
+                _uiState.update {
+                    it.copy(
+                        isProcessingAiTask = false,
+                        aiTaskMessage = null,
+                        statusToast = "Tracked ${result.spec.pointCount} Gaussian Splats (${result.spec.keyframes.size} cam poses)"
+                    )
+                }
+            }
         }
     }
 

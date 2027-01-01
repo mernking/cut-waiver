@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -81,6 +82,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -111,8 +114,12 @@ import com.example.model.MaskCombineMode
 import com.example.model.MaskScope
 import com.example.model.MaskType
 import com.example.model.MediaType
+import com.example.model.ShapeFillMode
 import com.example.model.ShapeType
 import com.example.model.TextAlignMode
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import com.example.model.TimelineClip
 import com.example.ui.theme.LocalGradenColors
 import java.util.Locale
@@ -446,7 +453,10 @@ fun ShapeInspectorPane(
                 fillColorHex = eval.fillColorHex,
                 strokeColorHex = eval.strokeColorHex,
                 widthFraction = eval.widthFraction,
-                heightFraction = eval.heightFraction
+                heightFraction = eval.heightFraction,
+                fillMode = eval.fillMode,
+                fillGradientEndHex = eval.fillGradientEndHex,
+                fillGradientAngleDeg = eval.fillGradientAngleDeg
             ).fn()
         )
     }
@@ -513,13 +523,218 @@ fun ShapeInspectorPane(
             updateSpec { copy(fillAlpha = it) }
         }
 
-        // Fill & Stroke Color Swatches
-        val swatches = listOf(0xFFFF9100L, 0xFFFFFFFFL, 0xFF3B82F6L, 0xFF22C55EL, 0xFFEF4444L, 0xFFA855F7L, 0xFF111827L)
-        SwatchRow("Fill Color", swatches, eval.fillColorHex, colors.accent) { hex ->
+        // Fill Mode: Solid / Linear / Radial / Sweep
+        Text("Fill Style", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            ShapeFillMode.entries.forEach { mode ->
+                ChipPill(
+                    label = mode.displayName,
+                    selected = eval.fillMode == mode,
+                    accent = colors.accent,
+                    onClick = { updateSpec { copy(fillMode = mode) } },
+                    testTag = "shape_fill_mode_${mode.name.lowercase()}"
+                )
+            }
+        }
+
+        // Live Fill Preview Bar (with checkerboard underneath so transparency & gradients are clear)
+        ShapeFillPreviewStrip(
+            mode = eval.fillMode,
+            startHex = eval.fillColorHex,
+            endHex = eval.fillGradientEndHex,
+            angleDeg = eval.fillGradientAngleDeg,
+            fillAlpha = spec.fillAlpha,
+            borderColor = colors.border
+        )
+
+        if (eval.fillMode != ShapeFillMode.SOLID) {
+            Text("Gradient Presets", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+            val gradPresets = listOf(
+                Triple("Sunset", 0xFFFF7A18L, 0xFFAF002DL),
+                Triple("Ocean", 0xFF06B6D4L, 0xFF3B82F6L),
+                Triple("Neon", 0xFFA855F7L, 0xFFEC4899L),
+                Triple("Emerald", 0xFF10B981L, 0xFF0EA5E9L),
+                Triple("Fade Out", 0xFF111827L, 0x00111827L),
+                Triple("Glass", 0xCCFFFFFFL, 0x1AFFFFFFL)
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                gradPresets.forEach { (name, sHex, eHex) ->
+                    val isSel = eval.fillColorHex == sHex && eval.fillGradientEndHex == eHex
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clickable {
+                                updateSpec {
+                                    copy(
+                                        fillColorHex = sHex,
+                                        fillGradientEndHex = eHex
+                                    )
+                                }
+                            }
+                            .testTag("shape_grad_preset_${name.lowercase().replace(' ', '_')}")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 44.dp, height = 24.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .border(if (isSel) 2.dp else 0.8.dp, if (isSel) colors.accent else colors.border, RoundedCornerShape(8.dp))
+                        ) {
+                            CheckerboardBackdrop(modifier = Modifier.fillMaxSize())
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Brush.linearGradient(listOf(Color(sHex), Color(eHex))))
+                            )
+                        }
+                        Text(name, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), color = colors.textSecondary)
+                    }
+                }
+            }
+
+            if (eval.fillMode == ShapeFillMode.LINEAR_GRADIENT || eval.fillMode == ShapeFillMode.SWEEP_GRADIENT) {
+                CompactSlider(
+                    label = "Gradient Angle",
+                    valueText = "${eval.fillGradientAngleDeg.roundToInt()}°",
+                    value = eval.fillGradientAngleDeg,
+                    range = 0f..360f,
+                    accent = colors.accent
+                ) {
+                    updateSpec { copy(fillGradientAngleDeg = it) }
+                }
+            }
+        }
+
+        // Fill (or Start), End (when gradient), & Stroke Color Swatches with Transparent + Custom ARGB
+        val swatches = listOf(
+            0x00000000L, // Transparent / None
+            0xFFFF9100L,
+            0xFFFFFFFFL,
+            0xFF3B82F6L,
+            0xFF22C55EL,
+            0xFFEF4444L,
+            0xFFA855F7L,
+            0xFFEC4899L,
+            0xFF06B6D4L,
+            0xFF111827L
+        )
+        SwatchRow(
+            label = if (eval.fillMode == ShapeFillMode.SOLID) "Fill Color" else "Gradient Start",
+            swatches = swatches,
+            selectedHex = eval.fillColorHex,
+            accent = colors.accent,
+            allowCustom = true,
+            testTagPrefix = "shape_fill_swatch"
+        ) { hex ->
             updateSpec { copy(fillColorHex = hex) }
         }
-        SwatchRow("Stroke Color", swatches, eval.strokeColorHex, colors.accent) { hex ->
+        if (eval.fillMode != ShapeFillMode.SOLID) {
+            SwatchRow(
+                label = "Gradient End",
+                swatches = swatches,
+                selectedHex = eval.fillGradientEndHex,
+                accent = colors.accent,
+                allowCustom = true,
+                testTagPrefix = "shape_grad_end_swatch"
+            ) { hex ->
+                updateSpec { copy(fillGradientEndHex = hex) }
+            }
+        }
+        SwatchRow(
+            label = "Stroke Color",
+            swatches = swatches,
+            selectedHex = eval.strokeColorHex,
+            accent = colors.accent,
+            allowCustom = true,
+            testTagPrefix = "shape_stroke_swatch"
+        ) { hex ->
             updateSpec { copy(strokeColorHex = hex) }
+        }
+    }
+}
+
+@Composable
+internal fun CheckerboardBackdrop(
+    modifier: Modifier = Modifier,
+    cellDp: Float = 5f
+) {
+    Canvas(modifier = modifier) {
+        val cellPx = (cellDp * density).coerceAtLeast(3f)
+        val light = Color(0xFFCCCCCC)
+        val dark = Color(0xFF8E8E8E)
+        drawRect(color = light)
+        val cols = (size.width / cellPx).toInt() + 1
+        val rows = (size.height / cellPx).toInt() + 1
+        for (r in 0..rows) {
+            for (c in 0..cols) {
+                if ((r + c) % 2 == 1) {
+                    drawRect(
+                        color = dark,
+                        topLeft = Offset(c * cellPx, r * cellPx),
+                        size = Size(cellPx, cellPx)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShapeFillPreviewStrip(
+    mode: ShapeFillMode,
+    startHex: Long,
+    endHex: Long,
+    angleDeg: Float,
+    fillAlpha: Float,
+    borderColor: Color
+) {
+    val startCol = Color(startHex).let { it.copy(alpha = (it.alpha * fillAlpha).coerceIn(0f, 1f)) }
+    val endCol = Color(endHex).let { it.copy(alpha = (it.alpha * fillAlpha).coerceIn(0f, 1f)) }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(22.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .border(0.8.dp, borderColor, RoundedCornerShape(8.dp))
+    ) {
+        CheckerboardBackdrop(modifier = Modifier.fillMaxSize())
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val brush = when (mode) {
+                ShapeFillMode.SOLID -> Brush.linearGradient(listOf(startCol, startCol))
+                ShapeFillMode.LINEAR_GRADIENT -> {
+                    val rad = angleDeg * PI / 180.0
+                    val cx = size.width * 0.5f
+                    val cy = size.height * 0.5f
+                    val dx = cos(rad).toFloat() * cx
+                    val dy = sin(rad).toFloat() * cy
+                    Brush.linearGradient(
+                        colors = listOf(startCol, endCol),
+                        start = Offset(cx - dx, cy - dy),
+                        end = Offset(cx + dx, cy + dy)
+                    )
+                }
+                ShapeFillMode.RADIAL_GRADIENT -> Brush.radialGradient(
+                    colors = listOf(startCol, endCol),
+                    center = Offset(size.width * 0.5f, size.height * 0.5f),
+                    radius = (size.width * 0.55f).coerceAtLeast(1f)
+                )
+                ShapeFillMode.SWEEP_GRADIENT -> Brush.sweepGradient(
+                    colors = listOf(startCol, endCol, startCol),
+                    center = Offset(size.width * 0.5f, size.height * 0.5f)
+                )
+            }
+            drawRect(brush = brush)
         }
     }
 }
@@ -1229,8 +1444,12 @@ private fun SwatchRow(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(label, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
-            val hexBadge = if (selectedHex == 0x00000000L) "None"
-            else String.format(Locale.US, "#%06X", (selectedHex.toInt() and 0xFFFFFF))
+            val selAlpha = ((selectedHex ushr 24) and 0xFF).toInt()
+            val hexBadge = when {
+                selAlpha == 0 -> "Transparent"
+                selAlpha < 255 -> String.format(Locale.US, "#%08X (%d%%)", selectedHex.toInt(), selAlpha * 100 / 255)
+                else -> String.format(Locale.US, "#%06X", (selectedHex.toInt() and 0xFFFFFF))
+            }
             Text(hexBadge, style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
         }
         Row(
@@ -1241,24 +1460,29 @@ private fun SwatchRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             swatches.forEach { hex ->
-                val isNone = hex == 0x00000000L
+                val swAlpha = ((hex ushr 24) and 0xFF).toInt()
+                val isNone = swAlpha == 0
                 val isSel = selectedHex == hex
                 Box(
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .size(28.dp)
                         .clip(CircleShape)
-                        .background(if (isNone) colors.cardHigh else Color(hex))
                         .border(if (isSel) 2.2.dp else 0.8.dp, if (isSel) accent else colors.border, CircleShape)
                         .clickable { onSelect(hex) }
                         .testTag("${testTagPrefix}_${if (isNone) "none" else String.format(Locale.US, "%06x", hex.toInt() and 0xFFFFFF)}"),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (isNone) {
+                    if (swAlpha < 255) {
+                        CheckerboardBackdrop(modifier = Modifier.fillMaxSize(), cellDp = 4f)
+                    }
+                    if (!isNone) {
+                        Box(modifier = Modifier.fillMaxSize().background(Color(hex)))
+                    } else {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "None (Transparent)",
-                            tint = if (isSel) accent else colors.textSecondary,
+                            tint = if (isSel) accent else Color(0xFFDC2626),
                             modifier = Modifier.size(14.dp)
                         )
                     }
@@ -1298,7 +1522,7 @@ private fun SwatchRow(
 }
 
 @Composable
-private fun CustomColorPickerDialog(
+internal fun CustomColorPickerDialog(
     title: String,
     initialHex: Long,
     onDismiss: () -> Unit,
@@ -1330,9 +1554,11 @@ private fun CustomColorPickerDialog(
                         modifier = Modifier
                             .size(48.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(previewColor)
                             .border(1.dp, colors.border, RoundedCornerShape(10.dp))
-                    )
+                    ) {
+                        CheckerboardBackdrop(modifier = Modifier.fillMaxSize(), cellDp = 6f)
+                        Box(modifier = Modifier.fillMaxSize().background(previewColor))
+                    }
                     OutlinedTextField(
                         value = hexText,
                         onValueChange = { raw ->

@@ -117,6 +117,11 @@ import com.example.engine.ReframeApplyMode
 import com.example.engine.ReframeAspectTarget
 import com.example.engine.ReframeSmoothness
 import com.example.engine.formatDurationShort
+import com.example.model.AgentMentionRef
+import com.example.model.AgentSkillId
+import com.example.model.DeviceLibraryEntry
+import com.example.model.LinkedAssetFolder
+import com.example.model.ProceduralMotionSpec
 import com.example.model.ActiveInspectorTab
 import com.example.model.AudioInspectorSubTab
 import com.example.model.CaptionStylePreset
@@ -136,6 +141,7 @@ import com.example.model.SocialAspectPreset
 import com.example.model.TextAlignMode
 import com.example.model.TimelineClip
 import com.example.model.TrackCategory
+import com.example.ui.components.AgentChatPanel
 import com.example.ui.components.AiAutoReframeDialog
 import com.example.ui.components.AiVoiceIsolationStudioDialog
 import com.example.ui.components.BatchCaptionEditorModal
@@ -159,226 +165,250 @@ fun EditorScreen(
     uiState: EditorUiState,
     previewBitmap: Bitmap?,
     isWideLayout: Boolean,
-    onDisplayFrame: (Long) -> Unit = {},
-    lanePlayer: ((String, Int) -> androidx.media3.exoplayer.ExoPlayer?)? = null,
     laneActiveByTrack: Map<String, Int> = emptyMap(),
     renderProject: RenderProject? = null,
     bypassGradeForClipId: String? = null,
     previewBitmapPlayheadMs: Long? = null,
-    onOpenColorGrade: () -> Unit,
-    onOpenMastering: () -> Unit = {},
-    onOpenExport: () -> Unit,
-    onImportVisualMedia: () -> Unit,
-    onImportAudio: () -> Unit,
-    onTogglePlay: () -> Unit,
-    onExitToHome: () -> Unit,
-    onStepFrames: (Int) -> Unit,
-    onJumpStart: () -> Unit,
-    onJumpEnd: () -> Unit,
-    onSeek: (Long) -> Unit,
-    onUndo: () -> Unit,
-    onRedo: () -> Unit,
-    onToggleProxy: () -> Unit,
-    onToggleHdr: () -> Unit,
-    onToggleSnap: () -> Unit,
-    onToggleFullscreen: () -> Unit,
-    onToggleLayoutFlip: () -> Unit,
-    onSetShowMediaSheet: (Boolean) -> Unit,
-    onSetShowProjectsSheet: (Boolean) -> Unit,
-    onSetShowNewProjectDialog: (Boolean) -> Unit,
-    onSetShowInfoSheet: (Boolean) -> Unit,
-    onOpenTextDialog: (Boolean, String?) -> Unit,
-    onCloseTextDialog: () -> Unit,
-    onSelectClip: (String?, Boolean) -> Unit,
-    onToggleMultiSelectMode: () -> Unit,
-    onToggleClipMultiSelect: (String) -> Unit,
-    onHitTestTap: (Float, Float, Float, Float) -> Unit,
-    onLongPressClip: (String) -> Unit,
-    onDismissContextMenu: () -> Unit,
-    onDragSnapPreview: (String, Long) -> Unit,
-    onClearDragSnapPreview: () -> Unit,
-    onMoveClipWithTrack: (String, Long, Int) -> Unit,
-    onTrimClip: (String, Long, Long) -> Unit,
-    onMoveClipTrack: (String, Int) -> Unit,
-    onZoomChange: (Float) -> Unit,
-    onApplyGroupTransformDelta: (Float, Float, Float, Float) -> Unit,
-    onOpenInspectorTab: (ActiveInspectorTab) -> Unit,
-    onCloseInspectorTab: () -> Unit,
-    onToggleAutoKeyframe: () -> Unit,
-    onSelectAudioSubTab: (AudioInspectorSubTab) -> Unit,
-    onToggleEffectsGridMode: () -> Unit,
-    onHearClip: (String) -> Unit,
-    onSetSoloAudition: (Boolean) -> Unit,
-    onToggleEffectSwitch: (EffectType) -> Unit,
-    onOpenEffectDetail: (EffectType) -> Unit,
-    onBackFromEffectDetail: () -> Unit,
-    onResetEffect: (String) -> Unit,
-    onRemoveEffect: (String) -> Unit,
-    onApplyVisualEffectPreset: (com.example.engine.VisualEffectPreset) -> Unit = {},
-    onUpdateEffectIntensity: (String, Float) -> Unit,
-    onUpdateEffectParams: (String, Float?, Float?, Float?, String?) -> Unit,
-    onUpdateEffectRange: (String, Long, Long) -> Unit,
-    onToggleEffectKeyframe: (String) -> Unit,
-    onPrevEffectKeyframe: (String) -> Unit,
-    onNextEffectKeyframe: (String) -> Unit,
-    onUpdateChromaKeyColor: (Long) -> Unit = {},
-    onToggleChromaPicker: () -> Unit = {},
-    onChromaColorPicked: (Long) -> Unit = {},
-    onSelectMask: (String?) -> Unit = {},
-    onAddMask: (MaskType) -> Unit = {},
-    onUpdateMask: (String, ClipMask) -> Unit = { _, _ -> },
-    onRemoveMask: (String) -> Unit = {},
-    onToggleMaskKeyframe: (String) -> Unit = {},
-    onPrevMaskKeyframe: (String) -> Unit = {},
-    onNextMaskKeyframe: (String) -> Unit = {},
-    onMotionTrackMask: (String) -> Unit = {},
-    onCreateMaskLayer: (String) -> Unit = {},
-    onTranscribeClipToScript: (String) -> Unit = {},
-    onCutTranscriptWords: (String, Set<String>) -> Unit = { _, _ -> },
-    onRestoreTranscriptWords: (String, Set<String>) -> Unit = { _, _ -> },
-    onBatchCutTranscriptFillers: (String) -> Unit = {},
-    onBatchCutTranscriptPauses: (String, Long) -> Unit = { _, _ -> },
-    onExportTranscriptSrt: (String) -> Unit = {},
-    onCreateMulticamGroup: () -> Unit = {},
-    onSyncMulticamByWaveform: (String) -> Unit = {},
-    onPunchMulticamAngleCut: (String, Int) -> Unit = { _, _ -> },
-    onSwapClipMulticamAngle: (String, Int) -> Unit = { _, _ -> },
-    onToggleMulticamAudioFollowsVideo: (String, Boolean) -> Unit = { _, _ -> },
-    onUpdateBlendMode: (String, com.example.model.BlendMode) -> Unit = { _, _ -> },
-    onUpdateMatteMode: (String, com.example.model.MatteMode) -> Unit = { _, _ -> },
-    onUpdateFrameInterp: (String, com.example.model.FrameInterpolationMode) -> Unit = { _, _ -> },
-    onUpdateRoto: (String, com.example.model.RotoRefinement) -> Unit = { _, _ -> },
-    onUpdateTracker: (String, com.example.model.MotionTrackerSpec) -> Unit = { _, _ -> },
-    onRunMotionTrack: (String) -> Unit = {},
-    onAttachClipToTracker: (String, String) -> Unit = { _, _ -> },
-    onUpdateStabilization: (String, com.example.model.StabilizationSpec) -> Unit = { _, _ -> },
-    onRunStabilize: (String) -> Unit = {},
-    onUpdateVirtualCamera3D: (com.example.model.VirtualCamera3D) -> Unit = {},
-    onAddAdjustmentLayerTrack: () -> Unit = {},
-    onAnalyzeReelsReframe: (String, com.example.model.ReframeMode) -> Unit = { _, _ -> },
-    onUpdateCornerPin: (String, com.example.model.CornerPinSpec) -> Unit = { _, _ -> },
-    onUpdateMeshWarp: (String, com.example.model.MeshWarpSpec) -> Unit = { _, _ -> },
-    onAddShape: (ShapeType) -> Unit = {},
-    onUpdateShape: (ClipShapeSpec) -> Unit = {},
-    onToggleShapeKeyframe: () -> Unit = {},
-    onPrevShapeKeyframe: () -> Unit = {},
-    onNextShapeKeyframe: () -> Unit = {},
-    onImportSrtClick: () -> Unit = {},
-    onRunAutoCaptionsClick: () -> Unit = {},
-    onOpenTranscribeDialog: (String?) -> Unit = {},
-    onDismissTranscribeDialog: () -> Unit = {},
-    onConfirmTranscribeClips: (Set<String>, String, Int) -> Unit = { _, _, _ -> },
-    onDownloadTranscriptionModel: (String) -> Unit = {},
-    onDownloadOnnxBundle: (com.example.engine.OnnxModelBundle) -> Unit = {},
-    onOpenAiTools: (String) -> Unit = {},
-    onDismissAiTools: () -> Unit = {},
-    onOpenCutSilence: (String) -> Unit = {},
-    onDismissCutSilence: () -> Unit = {},
-    onUpdateCutSilenceSettings: (CutSilenceSettings) -> Unit = {},
-    onApplyCutSilence: () -> Unit = {},
-    onApplyAiBackgroundBlur: (String) -> Unit = {},
-    onPlaceholderAiTool: (String) -> Unit = {},
-    onCopyEffectsClick: (String) -> Unit = {},
-    onPasteEffectsClick: (String) -> Unit = {},
-    onDeleteMediaAssets: (Set<String>) -> Unit = {},
-    onDeleteMediaSelection: ((Set<String>, Set<String>) -> Unit)? = null,
-    onCreateMediaFolder: (String) -> Unit = {},
-    onCreateMediaSubfolder: ((String, String?) -> Unit)? = null,
-    onDeleteMediaFolder: (String) -> Unit = {},
-    onMoveMediaAssetsToFolder: (Set<String>, String?) -> Unit = { _, _ -> },
-    onUploadCustomFontClick: () -> Unit = {},
-    onUpdateTextStyle: (
-        CaptionStylePreset?, Float?, TextAlignMode?, Boolean?, Boolean?,
-        Long?, Long?, Long?, String?, String?
-    ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
-    onUpdateWordTiming: (wordIndex: Int, newWord: String, startMs: Long?, endMs: Long?) -> Unit = { _, _, _, _ -> },
-    onRegroupCaptionWords: (wordsPerClip: Int) -> Unit = {},
-    onUpdateTransform: (ClipTransform) -> Unit,
-    onUpdateClipTransform: (String, ClipTransform) -> Unit = { _, _ -> },
-    onToggleCropMode: () -> Unit = {},
-    onUpdateVolume: (Float) -> Unit,
-    onUpdatePan: (Float) -> Unit = {},
-    onToggleAudioKeyframe: () -> Unit = {},
-    onPrevAudioKeyframe: () -> Unit = {},
-    onNextAudioKeyframe: () -> Unit = {},
-    onUpdateFade: (Long, Long) -> Unit,
-    onUpdateEq: (Float, Float, Float) -> Unit,
-    onUpdatePitch: (Float) -> Unit,
-    onSetTransition: (ClipTransition?, Boolean) -> Unit,
-    onToggleKeyframeAtPlayhead: () -> Unit,
-    onOpenEasePanel: (String) -> Unit = {},
-    onSetKeyframeEase: (String, com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?) -> Unit = { _, _, _, _ -> },
-    onCloseEasePanel: () -> Unit = {},
-    onPrevKeyframe: () -> Unit,
-    onNextKeyframe: () -> Unit,
-    onResetTransform: () -> Unit,
-    onToggleTrackLock: (String) -> Unit,
-    onToggleTrackVisible: (String) -> Unit,
-    onToggleTrackMute: (String) -> Unit,
-    onAddTrackOfCategory: (TrackCategory) -> Unit,
-    onRenameTrack: (String, String) -> Unit = { _, _ -> },
-    onMoveTrackLayerUp: (String) -> Unit = {},
-    onMoveTrackLayerDown: (String) -> Unit = {},
-    onLinkTrackToMatte: (String, String?) -> Unit = { _, _ -> },
-    onOpenCaptionChooser: () -> Unit = {},
-    onDismissCaptionChooser: () -> Unit = {},
-    onMatchAudioClipClick: (String) -> Unit = {},
-    onConfirmMatchAudio: (String, String) -> Unit = { _, _ -> },
-    onDismissMatchAudio: () -> Unit = {},
-    onSplitClip: () -> Unit,
-    onSplitAllClick: () -> Unit = {},
-    onDeleteBackwardClick: () -> Unit = {},
-    onDeleteForwardClick: () -> Unit = {},
-    onRippleDeleteClip: () -> Unit,
-    onRippleThroughClip: (String) -> Unit = {},
-    onDeleteThroughClip: (String) -> Unit = {},
-    onCycleSpeed: () -> Unit,
-    onUpdateSpeedCurve: (String, Boolean, com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?) -> Unit = { _, _, _, _, _ -> },
-    onToggleClipMute: () -> Unit,
-    onUnlinkClip: (String) -> Unit,
-    onExtractAudioClip: (String) -> Unit = {},
-    onAudioSyncSelectedClips: () -> Unit = {},
-    onDuplicateClip: () -> Unit,
-    onDeleteClip: () -> Unit,
-    onFilterChange: (MediaFilter) -> Unit,
-    onAddAssetToTimeline: (MediaAsset) -> Unit,
-    onDropAssetOnTimeline: (MediaAsset, Int, Long) -> Unit,
-    onAddOrUpdateTextOverlay: (String, Long) -> Unit,
-    onSaveProject: () -> Unit,
-    onCreateProject: (String, SocialAspectPreset, Int) -> Unit,
-    onCreateProjectDetailed: ((String, SocialAspectPreset, Int, Int, Int) -> Unit)? = null,
-    onOpenProject: (String) -> Unit,
-    onDeleteProject: (String) -> Unit,
-    onOpenSettings: () -> Unit = {},
-    onUpdateProxyRatio: (PreviewQualityRatio) -> Unit = {},
-    onUpdatePreviewRatio: (PreviewQualityRatio) -> Unit = {},
-    onClearToast: () -> Unit,
-    onDismissPendingMediaDelete: () -> Unit = {},
-    onConfirmPendingMediaDelete: () -> Unit = {},
-    onOpenTtsDialog: () -> Unit = {},
-    onDismissTtsDialog: () -> Unit = {},
-    onRefreshTtsVoices: () -> Unit = {},
-    onInstallTtsVoices: () -> Unit = {},
-    onPreviewTtsVoice: (String?, String, Float, Float) -> Unit = { _, _, _, _ -> },
-    onStopTtsPreview: () -> Unit = {},
-    onSynthesizeTts: (String, String?, String, Float, Float, Boolean) -> Unit = { _, _, _, _, _, _ -> },
-    onOpenAutoReframe: (String) -> Unit = {},
-    onDismissAutoReframe: () -> Unit = {},
-    onApplyAutoReframe: (String, ReframeAspectTarget, ReframeSmoothness, ReframeApplyMode, Boolean) -> Unit = { _, _, _, _, _ -> },
-    onOpenVoiceIsolate: (String) -> Unit = {},
-    onDismissVoiceIsolate: () -> Unit = {},
-    onApplyVoiceIsolate: (String, Boolean, Float, Float, Float, Boolean, Float, Float, Float, Boolean, Float) -> Unit = { _, _, _, _, _, _, _, _, _, _, _ -> },
-    onSelectInterpTarget: (String) -> Unit = {},
-    onSetEffectKeyframeEase: (String, String, com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?, Long?) -> Unit = { _, _, _, _, _, _ -> },
-    onUpdateOutlineColor: (Long) -> Unit = {},
-    onSyncCaptionStyleToTrack: (String) -> Unit = {},
-    onOpenBatchCaptionEditor: () -> Unit = {},
-    onDismissBatchCaptionEditor: () -> Unit = {},
-    onUpdateCaptionsBatch: (Map<String, String>) -> Unit = {},
-    onSplitCaptionInHalf: (String) -> Unit = {},
-    onAddCaptionLineAfter: (String, String) -> Unit = { _, _ -> },
-    onDeleteCaptionClip: (String) -> Unit = {}
+    mediaActions: EditorMediaAndPlaybackActions,
+    timelineActions: EditorTimelineEditActions,
+    inspectorActions: EditorInspectorAndFxActions,
+    aiActions: EditorAiAndAgentActions = EditorAiAndAgentActions()
 ) {
+    val onDisplayFrame = mediaActions.onDisplayFrame
+    val lanePlayer = mediaActions.lanePlayer
+    val onOpenColorGrade = mediaActions.onOpenColorGrade
+    val onOpenMastering = mediaActions.onOpenMastering
+    val onOpenExport = mediaActions.onOpenExport
+    val onImportVisualMedia = mediaActions.onImportVisualMedia
+    val onImportAudio = mediaActions.onImportAudio
+    val onTogglePlay = mediaActions.onTogglePlay
+    val onExitToHome = mediaActions.onExitToHome
+    val onStepFrames = mediaActions.onStepFrames
+    val onJumpStart = mediaActions.onJumpStart
+    val onJumpEnd = mediaActions.onJumpEnd
+    val onSeek = mediaActions.onSeek
+    val onUndo = mediaActions.onUndo
+    val onRedo = mediaActions.onRedo
+    val onToggleProxy = mediaActions.onToggleProxy
+    val onToggleHdr = mediaActions.onToggleHdr
+    val onToggleSnap = mediaActions.onToggleSnap
+    val onToggleFullscreen = mediaActions.onToggleFullscreen
+    val onToggleLayoutFlip = mediaActions.onToggleLayoutFlip
+    val onSetShowMediaSheet = mediaActions.onSetShowMediaSheet
+    val onSetShowProjectsSheet = mediaActions.onSetShowProjectsSheet
+    val onSetShowNewProjectDialog = mediaActions.onSetShowNewProjectDialog
+    val onSetShowInfoSheet = mediaActions.onSetShowInfoSheet
+    val onOpenTextDialog = mediaActions.onOpenTextDialog
+    val onCloseTextDialog = mediaActions.onCloseTextDialog
+    val onSaveProject = mediaActions.onSaveProject
+    val onCreateProject = mediaActions.onCreateProject
+    val onCreateProjectDetailed = mediaActions.onCreateProjectDetailed
+    val onOpenProject = mediaActions.onOpenProject
+    val onDeleteProject = mediaActions.onDeleteProject
+    val onOpenSettings = mediaActions.onOpenSettings
+    val onUpdateProxyRatio = mediaActions.onUpdateProxyRatio
+    val onUpdatePreviewRatio = mediaActions.onUpdatePreviewRatio
+    val onClearToast = mediaActions.onClearToast
+    val onFilterChange = mediaActions.onFilterChange
+    val onAddAssetToTimeline = mediaActions.onAddAssetToTimeline
+    val onDropAssetOnTimeline = mediaActions.onDropAssetOnTimeline
+    val onDeleteMediaAssets = mediaActions.onDeleteMediaAssets
+    val onDeleteMediaSelection = mediaActions.onDeleteMediaSelection
+    val onCreateMediaFolder = mediaActions.onCreateMediaFolder
+    val onCreateMediaSubfolder = mediaActions.onCreateMediaSubfolder
+    val onDeleteMediaFolder = mediaActions.onDeleteMediaFolder
+    val onMoveMediaAssetsToFolder = mediaActions.onMoveMediaAssetsToFolder
+    val onDismissPendingMediaDelete = mediaActions.onDismissPendingMediaDelete
+    val onConfirmPendingMediaDelete = mediaActions.onConfirmPendingMediaDelete
+    val onBrowseLibraryFolder = mediaActions.onBrowseLibraryFolder
+    val onImportLibraryEntry = mediaActions.onImportLibraryEntry
+    val onAddLinkedAssetFolder = mediaActions.onAddLinkedAssetFolder
+
+    val onSelectClip = timelineActions.onSelectClip
+    val onToggleMultiSelectMode = timelineActions.onToggleMultiSelectMode
+    val onToggleClipMultiSelect = timelineActions.onToggleClipMultiSelect
+    val onHitTestTap = timelineActions.onHitTestTap
+    val onLongPressClip = timelineActions.onLongPressClip
+    val onDismissContextMenu = timelineActions.onDismissContextMenu
+    val onDragSnapPreview = timelineActions.onDragSnapPreview
+    val onClearDragSnapPreview = timelineActions.onClearDragSnapPreview
+    val onMoveClipWithTrack = timelineActions.onMoveClipWithTrack
+    val onTrimClip = timelineActions.onTrimClip
+    val onMoveClipTrack = timelineActions.onMoveClipTrack
+    val onZoomChange = timelineActions.onZoomChange
+    val onApplyGroupTransformDelta = timelineActions.onApplyGroupTransformDelta
+    val onToggleTrackLock = timelineActions.onToggleTrackLock
+    val onToggleTrackVisible = timelineActions.onToggleTrackVisible
+    val onToggleTrackMute = timelineActions.onToggleTrackMute
+    val onAddTrackOfCategory = timelineActions.onAddTrackOfCategory
+    val onRenameTrack = timelineActions.onRenameTrack
+    val onMoveTrackLayerUp = timelineActions.onMoveTrackLayerUp
+    val onMoveTrackLayerDown = timelineActions.onMoveTrackLayerDown
+    val onLinkTrackToMatte = timelineActions.onLinkTrackToMatte
+    val onSplitClip = timelineActions.onSplitClip
+    val onSplitAllClick = timelineActions.onSplitAllClick
+    val onDeleteBackwardClick = timelineActions.onDeleteBackwardClick
+    val onDeleteForwardClick = timelineActions.onDeleteForwardClick
+    val onRippleDeleteClip = timelineActions.onRippleDeleteClip
+    val onRippleThroughClip = timelineActions.onRippleThroughClip
+    val onDeleteThroughClip = timelineActions.onDeleteThroughClip
+    val onDuplicateClip = timelineActions.onDuplicateClip
+    val onDeleteClip = timelineActions.onDeleteClip
+    val onUnlinkClip = timelineActions.onUnlinkClip
+    val onExtractAudioClip = timelineActions.onExtractAudioClip
+    val onAudioSyncSelectedClips = timelineActions.onAudioSyncSelectedClips
+    val onAddShape = timelineActions.onAddShape
+    val onAddOrUpdateTextOverlay = timelineActions.onAddOrUpdateTextOverlay
+    val onOpenCaptionChooser = timelineActions.onOpenCaptionChooser
+    val onDismissCaptionChooser = timelineActions.onDismissCaptionChooser
+    val onMatchAudioClipClick = timelineActions.onMatchAudioClipClick
+    val onConfirmMatchAudio = timelineActions.onConfirmMatchAudio
+    val onDismissMatchAudio = timelineActions.onDismissMatchAudio
+    val onCopyEffectsClick = timelineActions.onCopyEffectsClick
+    val onPasteEffectsClick = timelineActions.onPasteEffectsClick
+    val onImportSrtClick = timelineActions.onImportSrtClick
+    val onUploadCustomFontClick = timelineActions.onUploadCustomFontClick
+
+    val onOpenInspectorTab = inspectorActions.onOpenInspectorTab
+    val onCloseInspectorTab = inspectorActions.onCloseInspectorTab
+    val onToggleAutoKeyframe = inspectorActions.onToggleAutoKeyframe
+    val onSelectAudioSubTab = inspectorActions.onSelectAudioSubTab
+    val onToggleEffectsGridMode = inspectorActions.onToggleEffectsGridMode
+    val onHearClip = inspectorActions.onHearClip
+    val onSetSoloAudition = inspectorActions.onSetSoloAudition
+    val onToggleEffectSwitch = inspectorActions.onToggleEffectSwitch
+    val onOpenEffectDetail = inspectorActions.onOpenEffectDetail
+    val onBackFromEffectDetail = inspectorActions.onBackFromEffectDetail
+    val onResetEffect = inspectorActions.onResetEffect
+    val onRemoveEffect = inspectorActions.onRemoveEffect
+    val onApplyVisualEffectPreset = inspectorActions.onApplyVisualEffectPreset
+    val onUpdateEffectIntensity = inspectorActions.onUpdateEffectIntensity
+    val onUpdateEffectParams = inspectorActions.onUpdateEffectParams
+    val onUpdateEffectStyle = inspectorActions.onUpdateEffectStyle
+    val onUpdateEffectRange = inspectorActions.onUpdateEffectRange
+    val onToggleEffectKeyframe = inspectorActions.onToggleEffectKeyframe
+    val onPrevEffectKeyframe = inspectorActions.onPrevEffectKeyframe
+    val onNextEffectKeyframe = inspectorActions.onNextEffectKeyframe
+    val onUpdateChromaKeyColor = inspectorActions.onUpdateChromaKeyColor
+    val onToggleChromaPicker = inspectorActions.onToggleChromaPicker
+    val onChromaColorPicked = inspectorActions.onChromaColorPicked
+    val onSelectMask = inspectorActions.onSelectMask
+    val onAddMask = inspectorActions.onAddMask
+    val onUpdateMask = inspectorActions.onUpdateMask
+    val onRemoveMask = inspectorActions.onRemoveMask
+    val onToggleMaskKeyframe = inspectorActions.onToggleMaskKeyframe
+    val onPrevMaskKeyframe = inspectorActions.onPrevMaskKeyframe
+    val onNextMaskKeyframe = inspectorActions.onNextMaskKeyframe
+    val onMotionTrackMask = inspectorActions.onMotionTrackMask
+    val onCreateMaskLayer = inspectorActions.onCreateMaskLayer
+    val onTranscribeClipToScript = inspectorActions.onTranscribeClipToScript
+    val onCutTranscriptWords = inspectorActions.onCutTranscriptWords
+    val onRestoreTranscriptWords = inspectorActions.onRestoreTranscriptWords
+    val onBatchCutTranscriptFillers = inspectorActions.onBatchCutTranscriptFillers
+    val onBatchCutTranscriptPauses = inspectorActions.onBatchCutTranscriptPauses
+    val onExportTranscriptSrt = inspectorActions.onExportTranscriptSrt
+    val onCreateMulticamGroup = inspectorActions.onCreateMulticamGroup
+    val onSyncMulticamByWaveform = inspectorActions.onSyncMulticamByWaveform
+    val onPunchMulticamAngleCut = inspectorActions.onPunchMulticamAngleCut
+    val onSwapClipMulticamAngle = inspectorActions.onSwapClipMulticamAngle
+    val onToggleMulticamAudioFollowsVideo = inspectorActions.onToggleMulticamAudioFollowsVideo
+    val onUpdateBlendMode = inspectorActions.onUpdateBlendMode
+    val onUpdateMatteMode = inspectorActions.onUpdateMatteMode
+    val onUpdateFrameInterp = inspectorActions.onUpdateFrameInterp
+    val onUpdateRoto = inspectorActions.onUpdateRoto
+    val onUpdateTracker = inspectorActions.onUpdateTracker
+    val onRunMotionTrack = inspectorActions.onRunMotionTrack
+    val onAttachClipToTracker = inspectorActions.onAttachClipToTracker
+    val onUpdateStabilization = inspectorActions.onUpdateStabilization
+    val onRunStabilize = inspectorActions.onRunStabilize
+    val onUpdateVirtualCamera3D = inspectorActions.onUpdateVirtualCamera3D
+    val onAddAdjustmentLayerTrack = inspectorActions.onAddAdjustmentLayerTrack
+    val onAnalyzeReelsReframe = inspectorActions.onAnalyzeReelsReframe
+    val onUpdateCornerPin = inspectorActions.onUpdateCornerPin
+    val onUpdateMeshWarp = inspectorActions.onUpdateMeshWarp
+    val onUpdateShape = inspectorActions.onUpdateShape
+    val onToggleShapeKeyframe = inspectorActions.onToggleShapeKeyframe
+    val onPrevShapeKeyframe = inspectorActions.onPrevShapeKeyframe
+    val onNextShapeKeyframe = inspectorActions.onNextShapeKeyframe
+    val onUpdateTextStyle = inspectorActions.onUpdateTextStyle
+    val onUpdateWordTiming = inspectorActions.onUpdateWordTiming
+    val onRegroupCaptionWords = inspectorActions.onRegroupCaptionWords
+    val onUpdateTransform = inspectorActions.onUpdateTransform
+    val onUpdateClipTransform = inspectorActions.onUpdateClipTransform
+    val onToggleCropMode = inspectorActions.onToggleCropMode
+    val onUpdateVolume = inspectorActions.onUpdateVolume
+    val onUpdatePan = inspectorActions.onUpdatePan
+    val onToggleAudioKeyframe = inspectorActions.onToggleAudioKeyframe
+    val onPrevAudioKeyframe = inspectorActions.onPrevAudioKeyframe
+    val onNextAudioKeyframe = inspectorActions.onNextAudioKeyframe
+    val onUpdateFade = inspectorActions.onUpdateFade
+    val onUpdateEq = inspectorActions.onUpdateEq
+    val onUpdatePitch = inspectorActions.onUpdatePitch
+    val onSetTransition = inspectorActions.onSetTransition
+    val onToggleKeyframeAtPlayhead = inspectorActions.onToggleKeyframeAtPlayhead
+    val onOpenEasePanel = inspectorActions.onOpenEasePanel
+    val onSetKeyframeEase = inspectorActions.onSetKeyframeEase
+    val onCloseEasePanel = inspectorActions.onCloseEasePanel
+    val onPrevKeyframe = inspectorActions.onPrevKeyframe
+    val onNextKeyframe = inspectorActions.onNextKeyframe
+    val onResetTransform = inspectorActions.onResetTransform
+    val onCycleSpeed = inspectorActions.onCycleSpeed
+    val onUpdateSpeedCurve = inspectorActions.onUpdateSpeedCurve
+    val onToggleClipMute = inspectorActions.onToggleClipMute
+    val onSelectInterpTarget = inspectorActions.onSelectInterpTarget
+    val onSetEffectKeyframeEase = inspectorActions.onSetEffectKeyframeEase
+    val onUpdateOutlineColor = inspectorActions.onUpdateOutlineColor
+    val onSyncCaptionStyleToTrack = inspectorActions.onSyncCaptionStyleToTrack
+    val onOpenBatchCaptionEditor = inspectorActions.onOpenBatchCaptionEditor
+    val onDismissBatchCaptionEditor = inspectorActions.onDismissBatchCaptionEditor
+    val onUpdateCaptionsBatch = inspectorActions.onUpdateCaptionsBatch
+    val onSplitCaptionInHalf = inspectorActions.onSplitCaptionInHalf
+    val onAddCaptionLineAfter = inspectorActions.onAddCaptionLineAfter
+    val onDeleteCaptionClip = inspectorActions.onDeleteCaptionClip
+    val onUpdateParentClipId = inspectorActions.onUpdateParentClipId
+    val onToggleNullController = inspectorActions.onToggleNullController
+    val onUpdateProceduralMotion = inspectorActions.onUpdateProceduralMotion
+    val onUpdateMotionBlur = inspectorActions.onUpdateMotionBlur
+
+    val onRunAutoCaptionsClick = aiActions.onRunAutoCaptionsClick
+    val onOpenTranscribeDialog = aiActions.onOpenTranscribeDialog
+    val onDismissTranscribeDialog = aiActions.onDismissTranscribeDialog
+    val onConfirmTranscribeClips = aiActions.onConfirmTranscribeClips
+    val onConfirmTranscribeClipsWithEngine = aiActions.onConfirmTranscribeClipsWithEngine
+    val onDownloadTranscriptionModel = aiActions.onDownloadTranscriptionModel
+    val onDownloadOnnxBundle = aiActions.onDownloadOnnxBundle
+    val onOpenAiTools = aiActions.onOpenAiTools
+    val onDismissAiTools = aiActions.onDismissAiTools
+    val onOpenCutSilence = aiActions.onOpenCutSilence
+    val onDismissCutSilence = aiActions.onDismissCutSilence
+    val onUpdateCutSilenceSettings = aiActions.onUpdateCutSilenceSettings
+    val onApplyCutSilence = aiActions.onApplyCutSilence
+    val onApplyAiBackgroundBlur = aiActions.onApplyAiBackgroundBlur
+    val onPlaceholderAiTool = aiActions.onPlaceholderAiTool
+    val onOpenTtsDialog = aiActions.onOpenTtsDialog
+    val onDismissTtsDialog = aiActions.onDismissTtsDialog
+    val onRefreshTtsVoices = aiActions.onRefreshTtsVoices
+    val onInstallTtsVoices = aiActions.onInstallTtsVoices
+    val onPreviewTtsVoice = aiActions.onPreviewTtsVoice
+    val onStopTtsPreview = aiActions.onStopTtsPreview
+    val onSynthesizeTts = aiActions.onSynthesizeTts
+    val onOpenAutoReframe = aiActions.onOpenAutoReframe
+    val onDismissAutoReframe = aiActions.onDismissAutoReframe
+    val onApplyAutoReframe = aiActions.onApplyAutoReframe
+    val onOpenVoiceIsolate = aiActions.onOpenVoiceIsolate
+    val onDismissVoiceIsolate = aiActions.onDismissVoiceIsolate
+    val onApplyVoiceIsolate = aiActions.onApplyVoiceIsolate
+    val onToggleAgentMode = aiActions.onToggleAgentMode
+    val onSelectAgentSkill = aiActions.onSelectAgentSkill
+    val onSelectAiProfile = aiActions.onSelectAiProfile
+    val onAttachAgentFrame = aiActions.onAttachAgentFrame
+    val onAttachAgentFile = aiActions.onAttachAgentFile
+    val onRemoveAgentAttachment = aiActions.onRemoveAgentAttachment
+    val onSendAgentPrompt = aiActions.onSendAgentPrompt
+    val onCancelAgentRun = aiActions.onCancelAgentRun
+    val onUndoAgentRun = aiActions.onUndoAgentRun
+    val onClearAgentChat = aiActions.onClearAgentChat
+
     val colors = LocalGradenColors.current
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -437,7 +467,9 @@ fun EditorScreen(
                     onInfoClick = { onSetShowInfoSheet(true) },
                     onSaveClick = onSaveProject,
                     onExportClick = onOpenExport,
-                    onLayoutFlipClick = { showToolsToolbar = !showToolsToolbar }
+                    onLayoutFlipClick = { showToolsToolbar = !showToolsToolbar },
+                    isAgentMode = uiState.isAgentMode,
+                    onAgentClick = { onToggleAgentMode(!uiState.isAgentMode) }
                 )
 
                 AnimatedVisibility(visible = showToolsToolbar) {
@@ -445,6 +477,8 @@ fun EditorScreen(
                         selectedClips = uiState.selectedClips,
                         isMultiSelectMode = uiState.isMultiSelectMode,
                         activeInspectorTab = uiState.activeInspectorTab,
+                        isAgentMode = uiState.isAgentMode,
+                        onToggleAgentClick = { onToggleAgentMode(!uiState.isAgentMode) },
                         onToggleMultiSelect = onToggleMultiSelectMode,
                         onAddMediaClick = { onSetShowMediaSheet(!uiState.showMediaSheet) },
                         onAddTextClick = { onOpenTextDialog(false, null) },
@@ -473,7 +507,14 @@ fun EditorScreen(
                         onOpenAiToolsClick = onOpenAiTools,
                         onOpenTtsClick = onOpenTtsDialog,
                         onAudioSyncClick = onAudioSyncSelectedClips,
-                        onDeselectClick = { onSelectClip(null, false) }
+                        onDeselectClick = { onSelectClip(null, false) },
+                        viewportMode = uiState.project.viewportMode,
+                        onToggleViewportMode = timelineActions.onToggleViewportMode,
+                        onAddPrimitive3D = timelineActions.onAddPrimitive3D,
+                        onImport3DModel = timelineActions.onImport3DModel,
+                        onAddCamera3D = timelineActions.onAddCamera3D,
+                        onAddMarker = timelineActions.onAddMarker,
+                        onExpand3DParts = timelineActions.onExpand3DParts
                     )
                 }
 
@@ -549,6 +590,7 @@ fun EditorScreen(
                                     onApplyVisualEffectPreset = onApplyVisualEffectPreset,
                                     onUpdateEffectIntensity = onUpdateEffectIntensity,
                                     onUpdateEffectParams = onUpdateEffectParams,
+                                    onUpdateEffectStyle = onUpdateEffectStyle,
                                     onUpdateEffectRange = onUpdateEffectRange,
                                     onToggleEffectKeyframe = onToggleEffectKeyframe,
                                     onPrevEffectKeyframe = onPrevEffectKeyframe,
@@ -638,6 +680,48 @@ fun EditorScreen(
                                     onAnalyzeReelsReframe = { m -> onAnalyzeReelsReframe(inspectorClip.id, m) },
                                     onUpdateCornerPin = { p -> onUpdateCornerPin(inspectorClip.id, p) },
                                     onUpdateMeshWarp = { w -> onUpdateMeshWarp(inspectorClip.id, w) },
+                                    onUpdateParentClipId = { pId -> onUpdateParentClipId(inspectorClip.id, pId) },
+                                    onToggleNullController = { isNull -> onToggleNullController(inspectorClip.id, isNull) },
+                                    onUpdateProceduralMotion = { spec -> onUpdateProceduralMotion(inspectorClip.id, spec) },
+                                    onUpdateMotionBlur = { amt -> onUpdateMotionBlur(inspectorClip.id, amt) },
+                                    viewportMode = uiState.project.viewportMode,
+                                    onApplyInterpToAll = { targetId, ease, pts, bez, whole ->
+                                        inspectorActions.onApplyInterpToAll(inspectorClip.id, targetId, ease, pts, bez, whole)
+                                    },
+                                    onUpdateObject3D = { spec -> inspectorActions.onUpdateObject3D(inspectorClip.id, spec) },
+                                    onExpand3DParts = { timelineActions.onExpand3DParts(inspectorClip.id) },
+                                    onImport3DModel = timelineActions.onImport3DModel,
+                                    onUpdateCamera3D = { spec -> inspectorActions.onUpdateCamera3D(inspectorClip.id, spec) },
+                                    onUpdateMotionPath = { spec -> inspectorActions.onUpdateMotionPath(inspectorClip.id, spec) },
+                                    onAddMotionPathPoint = { inspectorActions.onAddMotionPathPoint(inspectorClip.id) },
+                                    onRemoveMotionPathPoint = { ptId -> inspectorActions.onRemoveMotionPathPoint(inspectorClip.id, ptId) },
+                                    onClearMotionPath = { inspectorActions.onClearMotionPath(inspectorClip.id) },
+                                    onRunSplatTrack = { inspectorActions.onRunSplatTrack(inspectorClip.id) },
+                                    modifier = mod
+                                )
+                            } else if (uiState.isAgentMode) {
+                                AgentChatPanel(
+                                    project = uiState.project,
+                                    deviceLibraryEntries = uiState.allIndexedLibraryFiles,
+                                    profiles = uiState.appSettings.aiProviderProfiles,
+                                    activeProfileId = uiState.appSettings.activeAiProfileId,
+                                    messages = uiState.agentMessages,
+                                    isRunning = uiState.isAgentRunning,
+                                    activeStatus = uiState.activeAgentStatus,
+                                    selectedSkill = uiState.selectedAgentSkill,
+                                    pendingAttachments = uiState.pendingAgentAttachments,
+                                    canUndoAgentRun = uiState.lastAgentCheckpointProject != null,
+                                    onSelectProfile = onSelectAiProfile,
+                                    onOpenAiSettings = onOpenSettings,
+                                    onSelectSkill = onSelectAgentSkill,
+                                    onAttachFrame = onAttachAgentFrame,
+                                    onAttachFile = onAttachAgentFile,
+                                    onRemoveAttachment = onRemoveAgentAttachment,
+                                    onSendPrompt = onSendAgentPrompt,
+                                    onCancelRun = onCancelAgentRun,
+                                    onUndoAgentRun = onUndoAgentRun,
+                                    onClearChat = onClearAgentChat,
+                                    onExitAgentMode = { onToggleAgentMode(false) },
                                     modifier = mod
                                 )
                             } else {
@@ -710,6 +794,9 @@ fun EditorScreen(
                                     onOpenAiToolsClick = onOpenAiTools,
                                     onDuplicateClick = onDuplicateClip,
                                     onDeleteClick = onDeleteClip,
+                                    markers = uiState.project.markers,
+                                    onOpenMarker = timelineActions.onOpenMarker,
+                                    onExpand3DParts = timelineActions.onExpand3DParts,
                                     modifier = mod
                                 )
                             }
@@ -749,6 +836,12 @@ fun EditorScreen(
                                 onClosePanel = { onSetShowMediaSheet(false) },
                                 isImportingMedia = uiState.isImportingMedia,
                                 importProgressMessage = uiState.importProgressMessage,
+                                linkedFolders = uiState.appSettings.linkedAssetFolders,
+                                libraryEntries = uiState.linkedLibraryEntries,
+                                isRefreshingLibrary = uiState.isRefreshingLibrary,
+                                onBrowseLibraryFolder = onBrowseLibraryFolder,
+                                onLibraryEntryClick = onImportLibraryEntry,
+                                onLinkAssetFolderClick = onAddLinkedAssetFolder,
                                 modifier = mod
                             )
                         }
@@ -759,36 +852,47 @@ fun EditorScreen(
                                     // Clicking Folder replaces Preview Viewport and fills the full viewport space cleanly
                                     mediaBinDock(Modifier.weight(1f).fillMaxWidth())
                                 } else {
-                                    PreviewViewport(
-                                        bitmap = previewBitmap,
-                                        previewBitmapPlayheadMs = previewBitmapPlayheadMs,
-                                        projectWidth = uiState.project.width,
-                                        projectHeight = uiState.project.height,
-                                        playheadMs = uiState.playheadMs,
-                                        selectedClips = uiState.selectedClips,
-                                        hasAnyClips = uiState.project.clips.isNotEmpty(),
-                                        isFullscreen = false,
-                                        onToggleFullscreen = onToggleFullscreen,
-                                        onHitTestTap = onHitTestTap,
-                                        onApplyGroupTransformDelta = onApplyGroupTransformDelta,
-                                        onImportMediaClick = onImportVisualMedia,
-                                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                                        activeInspectorTab = uiState.activeInspectorTab,
-                                        selectedMaskId = uiState.selectedMaskId,
-                                        onUpdateClipMask = onUpdateMask,
-                                        isCropMode = uiState.isCropMode,
-                                        onUpdateClipTransform = onUpdateClipTransform,
-                                        isPickingChromaColor = uiState.isPickingChromaColor,
-                                        onChromaColorPicked = onChromaColorPicked,
-                                        isPlaying = uiState.isPlaying,
-                                        timelineClips = uiState.project.clips,
-                                        videoTrackOrder = visibleVideoTrackIds,
-                        timelineTracks = uiState.project.tracks,
-                        lanePlayer = lanePlayer,
-                        laneActiveByTrack = laneActiveByTrack,
-                        renderProject = renderProject,
-                        bypassGradeForClipId = bypassGradeForClipId
-                                    )
+                                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                        PreviewViewport(
+                                            bitmap = previewBitmap,
+                                            previewBitmapPlayheadMs = previewBitmapPlayheadMs,
+                                            projectWidth = uiState.project.width,
+                                            projectHeight = uiState.project.height,
+                                            playheadMs = uiState.playheadMs,
+                                            selectedClips = uiState.selectedClips,
+                                            hasAnyClips = uiState.project.clips.isNotEmpty(),
+                                            isFullscreen = false,
+                                            onToggleFullscreen = onToggleFullscreen,
+                                            onHitTestTap = onHitTestTap,
+                                            onApplyGroupTransformDelta = onApplyGroupTransformDelta,
+                                            onImportMediaClick = onImportVisualMedia,
+                                            modifier = Modifier.fillMaxSize(),
+                                            activeInspectorTab = uiState.activeInspectorTab,
+                                            selectedMaskId = uiState.selectedMaskId,
+                                            onUpdateClipMask = onUpdateMask,
+                                            isCropMode = uiState.isCropMode,
+                                            onUpdateClipTransform = onUpdateClipTransform,
+                                            isPickingChromaColor = uiState.isPickingChromaColor,
+                                            onChromaColorPicked = onChromaColorPicked,
+                                            isPlaying = uiState.isPlaying,
+                                            timelineClips = uiState.project.clips,
+                                            videoTrackOrder = visibleVideoTrackIds,
+                                            timelineTracks = uiState.project.tracks,
+                                            lanePlayer = lanePlayer,
+                                            laneActiveByTrack = laneActiveByTrack,
+                                            renderProject = renderProject,
+                                            bypassGradeForClipId = bypassGradeForClipId
+                                        )
+                                        com.example.ui.components.Viewport3DOverlay(
+                                            viewportMode = uiState.project.viewportMode,
+                                            clips = uiState.project.clips,
+                                            selectedClip = uiState.selectedClip,
+                                            markers = uiState.project.markers,
+                                            splatClouds = uiState.project.splatClouds,
+                                            playheadMs = uiState.playheadMs,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
                                 }
                                 TransportBar(
                                     playheadMs = uiState.playheadMs,
@@ -967,6 +1071,22 @@ fun EditorScreen(
                     )
                 }
             }
+        }
+
+        val editingMarker = uiState.editingMarkerId?.let { id ->
+            uiState.project.markers.firstOrNull { it.id == id }
+        }
+        if (editingMarker != null) {
+            com.example.ui.components.MarkerEditorDialog(
+                marker = editingMarker,
+                cameraClips = remember(uiState.project.clips) {
+                    uiState.project.clips.filter { it.type == com.example.model.MediaType.CAMERA_3D }
+                },
+                onUpdate = inspectorActions.onUpdateMarker,
+                onJump = { inspectorActions.onJumpToMarker(editingMarker.id) },
+                onDelete = { inspectorActions.onDeleteMarker(editingMarker.id) },
+                onDismiss = inspectorActions.onDismissMarkerEditor
+            )
         }
 
         // Proxy progress: non-blocking banner while a background proxy job runs. Compose it
@@ -1302,6 +1422,22 @@ fun EditorScreen(
                 (it.type == MediaType.AUDIO || it.type == MediaType.VIDEO) && it.uriString.isNotBlank()
             }
         }
+        var chosenEngineMode by remember(uiState.showTranscribeDialog, uiState.appSettings.transcriptionEngineMode) {
+            mutableStateOf(uiState.appSettings.transcriptionEngineMode)
+        }
+        var chosenApiProfileId by remember(
+            uiState.showTranscribeDialog,
+            uiState.appSettings.activeTranscriptionProfileId,
+            uiState.appSettings.activeAiProfileId,
+            uiState.appSettings.aiProviderProfiles
+        ) {
+            val profiles = uiState.appSettings.aiProviderProfiles
+            val initial = uiState.appSettings.activeTranscriptionProfileId?.takeIf { id -> profiles.any { it.id == id } }
+                ?: uiState.appSettings.activeAiProfileId?.takeIf { id -> profiles.any { it.id == id } }
+                ?: profiles.firstOrNull { it.providerType != com.example.model.AiProviderType.ANTHROPIC || it.transcriptionEndpoint.isNotBlank() }?.id
+                ?: profiles.firstOrNull()?.id
+            mutableStateOf(initial)
+        }
         var chosenModelId by remember(uiState.appSettings.selectedTranscriptionModelId) {
             mutableStateOf(uiState.appSettings.selectedTranscriptionModelId)
         }
@@ -1321,6 +1457,15 @@ fun EditorScreen(
             )
         }
         val selectedModelDownloaded = chosenModelId in uiState.onnxStatus.downloadedModelIds
+        val apiProfiles = uiState.appSettings.aiProviderProfiles
+        val selectedApiProfile = apiProfiles.firstOrNull { it.id == chosenApiProfileId }
+        val apiProfileReady = selectedApiProfile != null &&
+            (selectedApiProfile.providerType != com.example.model.AiProviderType.ANTHROPIC || selectedApiProfile.transcriptionEndpoint.isNotBlank())
+        val isReadyToTranscribe = if (chosenEngineMode == com.example.model.TranscriptionEngineMode.BYOK_API) {
+            apiProfileReady
+        } else {
+            selectedModelDownloaded
+        }
         val isDownloading = uiState.onnxDownloadProgress != null
 
         AlertDialog(
@@ -1336,12 +1481,107 @@ fun EditorScreen(
                 }
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Text(
-                        text = "1. Select Speech Model",
+                        text = "1. Select Transcription Engine & Model",
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.textPrimary
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        com.example.model.TranscriptionEngineMode.entries.forEach { mode ->
+                            val isModeSelected = mode == chosenEngineMode
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isModeSelected) colors.accentContainer else colors.card)
+                                    .border(
+                                        0.9.dp,
+                                        if (isModeSelected) colors.accent else colors.borderSubtle,
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable { chosenEngineMode = mode }
+                                    .padding(horizontal = 8.dp, vertical = 7.dp)
+                                    .testTag("transcribe_engine_${mode.name.lowercase()}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = mode.displayName,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
+                                    color = if (isModeSelected) colors.accent else colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    if (chosenEngineMode == com.example.model.TranscriptionEngineMode.BYOK_API) {
+                        if (apiProfiles.isEmpty()) {
+                            Text(
+                                text = "No BYOK connector configured yet. Add an OpenAI or Custom/Localhost endpoint in Settings -> AI Models, or switch to On-Device Whisper.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.error
+                            )
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                apiProfiles.forEach { profile ->
+                                    val isSelected = profile.id == chosenApiProfileId
+                                    val compatible = profile.providerType != com.example.model.AiProviderType.ANTHROPIC ||
+                                        profile.transcriptionEndpoint.isNotBlank()
+                                    val mdl = profile.transcriptionModelId.ifBlank { uiState.appSettings.apiTranscriptionModelId }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (isSelected) colors.accentContainer else colors.card)
+                                            .border(
+                                                0.8.dp,
+                                                if (isSelected) colors.accent else colors.borderSubtle,
+                                                RoundedCornerShape(10.dp)
+                                            )
+                                            .clickable { chosenApiProfileId = profile.id }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                                            .testTag("transcribe_api_profile_${profile.id}"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = profile.label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (isSelected) colors.accent else colors.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = if (compatible) "${profile.providerType.displayName} · $mdl" else "Needs custom Transcription Endpoint",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (compatible) colors.textSecondary else colors.error,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (compatible && isSelected) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CheckCircle,
+                                                contentDescription = "Selected",
+                                                tint = colors.audioGreen,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         OnnxSpeechAndMaskEngine.WHISPER_MODELS.forEach { spec ->
                             val isSelected = spec.id == chosenModelId
@@ -1416,6 +1656,7 @@ fun EditorScreen(
                                 }
                             }
                         }
+                    }
                     }
 
                     if (isDownloading) {
@@ -1567,9 +1808,13 @@ fun EditorScreen(
                         }
                     }
 
-                    if (!selectedModelDownloaded && !isDownloading) {
+                    if (!isReadyToTranscribe && !isDownloading) {
                         Text(
-                            text = "Download the selected Whisper model above before transcribing.",
+                            text = if (chosenEngineMode == com.example.model.TranscriptionEngineMode.BYOK_API) {
+                                "Select a compatible OpenAI / Custom API connector above or switch to On-Device Whisper."
+                            } else {
+                                "Download the selected Whisper model above before transcribing."
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.error
                         )
@@ -1578,8 +1823,20 @@ fun EditorScreen(
             },
             confirmButton = {
                 Button(
-                    onClick = { onConfirmTranscribeClips(chosenClipIds, chosenModelId, chosenWordsPerClip) },
-                    enabled = chosenClipIds.isNotEmpty() && selectedModelDownloaded && !isDownloading && !uiState.isProcessingAiTask,
+                    onClick = {
+                        if (onConfirmTranscribeClipsWithEngine != null) {
+                            onConfirmTranscribeClipsWithEngine(
+                                chosenClipIds,
+                                chosenModelId,
+                                chosenWordsPerClip,
+                                chosenEngineMode,
+                                chosenApiProfileId
+                            )
+                        } else {
+                            onConfirmTranscribeClips(chosenClipIds, chosenModelId, chosenWordsPerClip)
+                        }
+                    },
+                    enabled = chosenClipIds.isNotEmpty() && isReadyToTranscribe && !isDownloading && !uiState.isProcessingAiTask,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.accent,
                         contentColor = MaterialTheme.colorScheme.onPrimary
@@ -2406,7 +2663,9 @@ internal fun EditorTopBar(
     onInfoClick: () -> Unit,
     onSaveClick: () -> Unit,
     onExportClick: () -> Unit,
-    onLayoutFlipClick: () -> Unit
+    onLayoutFlipClick: () -> Unit,
+    isAgentMode: Boolean = false,
+    onAgentClick: (() -> Unit)? = null
 ) {
     val colors = LocalGradenColors.current
     BoxWithConstraints(
@@ -2565,6 +2824,39 @@ internal fun EditorTopBar(
                         tint = colors.textPrimary,
                         modifier = Modifier.size(17.dp)
                     )
+                }
+
+                if (onAgentClick != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .padding(start = 2.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isAgentMode) colors.accent else colors.card)
+                            .border(
+                                0.8.dp,
+                                if (isAgentMode) colors.accent else colors.border,
+                                RoundedCornerShape(8.dp)
+                            )
+                            .clickable(onClick = onAgentClick)
+                            .padding(horizontal = if (isCompactWidth) 5.dp else 7.dp, vertical = 6.dp)
+                            .testTag("topbar_agent_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = "AI Editing Agent",
+                            tint = if (isAgentMode) MaterialTheme.colorScheme.onPrimary else colors.accent,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        if (!isCompactWidth) {
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = "Agent",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isAgentMode) MaterialTheme.colorScheme.onPrimary else colors.textPrimary
+                            )
+                        }
+                    }
                 }
 
                 // Toolbar visibility toggle (shows/hides the scrollable contextual toolbar below the top bar)

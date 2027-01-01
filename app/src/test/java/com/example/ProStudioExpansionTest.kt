@@ -4,6 +4,7 @@ import com.example.engine.ActiveSpeakerReframeEngine
 import com.example.engine.CompositingMathEngine
 import com.example.engine.EffectPresetsCatalog
 import com.example.engine.MulticamEngine
+import com.example.engine.OnnxSpeechAndMaskEngine
 import com.example.engine.TextBasedEditingEngine
 import com.example.model.BlendMode
 import com.example.model.ClipTransform
@@ -346,11 +347,12 @@ class ProStudioExpansionTest {
         )
         val dir = candidates.firstOrNull { it.exists() && it.isDirectory }
         assertNotNull("Bundled whisper_base_en asset directory must exist", dir)
-        val enc = File(dir, "encoder.onnx")
-        val dec = File(dir, "decoder.onnx")
         val voc = File(dir, "vocab.json")
-        assertTrue("encoder.onnx must exist (>10MB)", enc.exists() && enc.length() > 10_000_000L)
-        assertTrue("decoder.onnx must exist (>50MB)", dec.exists() && dec.length() > 50_000_000L)
         assertTrue("vocab.json must exist (>100KB)", voc.exists() && voc.length() > 100_000L)
+        val spec = OnnxSpeechAndMaskEngine.WHISPER_MODELS.firstOrNull { it.id == "whisper_base_en" }
+        assertNotNull("whisper_base_en model spec must be registered", spec)
+        assertTrue("whisper_base_en must configure encoder download mirrors", spec!!.encoderUrls.isNotEmpty())
+        assertTrue("whisper_base_en must configure decoder download mirrors", spec.decoderUrls.isNotEmpty())
+        assertTrue("whisper_base_en must configure vocab download mirrors", spec.vocabUrls.isNotEmpty())
     }
 }

@@ -90,7 +90,8 @@ object GpuPreviewCompositor {
         val p2: Float,
         val p3: Float,
         val keyColorHex: Long,
-        val localMs: Long
+        val localMs: Long,
+        val angleDeg: Float = 135f
     )
 
     fun isAvailable(): Boolean = !eglFailed
@@ -530,16 +531,20 @@ object GpuPreviewCompositor {
         GLES20.glUniform1i(GLES20.glGetUniformLocation(visualFxProgram, "uTex"), 0)
 
         val fxCode = com.example.render.gl.ShaderLib.fxCode(pass.type)
-        val keyInt = chromaHex.toInt()
+        val isShadow = pass.type == EffectType.DROP_SHADOW
+        val keyLong = if (isShadow) pass.keyColorHex else chromaHex
+        val keyInt = keyLong.toInt()
+        val effP1 = if (isShadow) pass.p1 * (((keyLong ushr 24) and 0xFF) / 255f) else pass.p1
         val kr = ((keyInt ushr 16) and 0xFF) / 255f
         val kg = ((keyInt ushr 8) and 0xFF) / 255f
         val kb = (keyInt and 0xFF) / 255f
 
         GLES20.glUniform1i(GLES20.glGetUniformLocation(visualFxProgram, "uFxType"), fxCode)
-        GLES20.glUniform3f(GLES20.glGetUniformLocation(visualFxProgram, "uParams"), pass.p1, pass.p2, pass.p3)
+        GLES20.glUniform3f(GLES20.glGetUniformLocation(visualFxProgram, "uParams"), effP1, pass.p2, pass.p3)
         GLES20.glUniform3f(GLES20.glGetUniformLocation(visualFxProgram, "uKeyColor"), kr, kg, kb)
         GLES20.glUniform2f(GLES20.glGetUniformLocation(visualFxProgram, "uTexel"), 1f / w, 1f / h)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(visualFxProgram, "uTimeSec"), (pass.localMs % 60_000L) / 1000f)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(visualFxProgram, "uAngleRad"), Math.toRadians(pass.angleDeg.toDouble()).toFloat())
 
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }

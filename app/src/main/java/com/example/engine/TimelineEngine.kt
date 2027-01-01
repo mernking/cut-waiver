@@ -319,7 +319,7 @@ object TimelineEngine {
                         if (firstAudio >= 0) tracks.toMutableList().apply { add(firstAudio, created) }
                         else tracks + created
                     }
-                    TrackCategory.TEXT, TrackCategory.SHAPE -> listOf(created) + tracks
+                    TrackCategory.TEXT, TrackCategory.SHAPE, TrackCategory.OBJECT_3D, TrackCategory.CAMERA -> listOf(created) + tracks
                 }
                 updatedTracks = normalizeTrackOrder(rawList)
             }
@@ -518,7 +518,9 @@ object TimelineEngine {
                 val isStaticExtendable = clip.type == MediaType.IMAGE ||
                     clip.type == MediaType.TEXT ||
                     clip.type == MediaType.CAPTION ||
-                    clip.type == MediaType.SHAPE
+                    clip.type == MediaType.SHAPE ||
+                    clip.type == MediaType.OBJECT_3D ||
+                    clip.type == MediaType.CAMERA_3D
                 val safeSpeed = clip.speed.coerceAtLeast(0.25f)
                 val maxEnd = if (isStaticExtendable) {
                     nextClipStart

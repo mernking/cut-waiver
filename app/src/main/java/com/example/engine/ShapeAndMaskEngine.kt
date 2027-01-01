@@ -4,11 +4,15 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PointF
+import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.SweepGradient
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import com.example.model.ClipMask
@@ -19,6 +23,7 @@ import com.example.model.MaskKeyframe
 import com.example.model.MaskPoint
 import com.example.model.MaskScope
 import com.example.model.MaskType
+import com.example.model.ShapeFillMode
 import com.example.model.ShapeKeyframe
 import com.example.model.ShapeType
 import com.example.model.TimelineClip
@@ -65,7 +70,10 @@ object ShapeAndMaskEngine {
             fillColorHex = lerpArgb(prev.fillColorHex, next.fillColorHex, t),
             strokeColorHex = lerpArgb(prev.strokeColorHex, next.strokeColorHex, t),
             widthFraction = lerp(prev.widthFraction, next.widthFraction, t).coerceIn(0.05f, 1.0f),
-            heightFraction = lerp(prev.heightFraction, next.heightFraction, t).coerceIn(0.05f, 1.0f)
+            heightFraction = lerp(prev.heightFraction, next.heightFraction, t).coerceIn(0.05f, 1.0f),
+            fillMode = if (t < 0.5f) prev.fillMode else next.fillMode,
+            fillGradientEndHex = lerpArgb(prev.fillGradientEndHex, next.fillGradientEndHex, t),
+            fillGradientAngleDeg = lerp(prev.fillGradientAngleDeg, next.fillGradientAngleDeg, t)
         )
     }
 
@@ -78,7 +86,10 @@ object ShapeAndMaskEngine {
             fillColorHex = kf.fillColorHex,
             strokeColorHex = kf.strokeColorHex,
             widthFraction = kf.widthFraction,
-            heightFraction = kf.heightFraction
+            heightFraction = kf.heightFraction,
+            fillMode = kf.fillMode,
+            fillGradientEndHex = kf.fillGradientEndHex,
+            fillGradientAngleDeg = kf.fillGradientAngleDeg
         )
     }
 
@@ -92,7 +103,10 @@ object ShapeAndMaskEngine {
             fillColorHex = spec.fillColorHex,
             strokeColorHex = spec.strokeColorHex,
             widthFraction = spec.widthFraction,
-            heightFraction = spec.heightFraction
+            heightFraction = spec.heightFraction,
+            fillMode = spec.fillMode,
+            fillGradientEndHex = spec.fillGradientEndHex,
+            fillGradientAngleDeg = spec.fillGradientAngleDeg
         )
     }
 
@@ -113,6 +127,50 @@ object ShapeAndMaskEngine {
         }
     }
 
+    private fun modulateAlpha(argb: Long, opacity: Float): Int {
+        val a = (((argb ushr 24) and 0xFF) * opacity.coerceIn(0f, 1f)).roundToInt().coerceIn(0, 255)
+        return (a shl 24) or (argb.toInt() and 0x00FFFFFF)
+    }
+
+    private fun buildFillShader(spec: ClipShapeSpec, rect: RectF): Shader? {
+        if (spec.fillMode == ShapeFillMode.SOLID) return null
+        val startColor = modulateAlpha(spec.fillColorHex, spec.fillAlpha)
+        val endColor = modulateAlpha(spec.fillGradientEndHex, spec.fillAlpha)
+        val cx = rect.centerX()
+        val cy = rect.centerY()
+        val rad = (spec.fillGradientAngleDeg * PI / 180.0)
+        return when (spec.fillMode) {
+            ShapeFillMode.SOLID -> null
+            ShapeFillMode.LINEAR_GRADIENT -> {
+                val dx = cos(rad).toFloat() * (rect.width() * 0.5f).coerceAtLeast(1f)
+                val dy = sin(rad).toFloat() * (rect.height() * 0.5f).coerceAtLeast(1f)
+                LinearGradient(
+                    cx - dx, cy - dy, cx + dx, cy + dy,
+                    startColor, endColor,
+                    Shader.TileMode.CLAMP
+                )
+            }
+            ShapeFillMode.RADIAL_GRADIENT -> {
+                val radius = max(rect.width(), rect.height()).coerceAtLeast(2f) * 0.55f
+                RadialGradient(
+                    cx, cy, radius,
+                    startColor, endColor,
+                    Shader.TileMode.CLAMP
+                )
+            }
+            ShapeFillMode.SWEEP_GRADIENT -> {
+                val sweep = SweepGradient(
+                    cx, cy,
+                    intArrayOf(startColor, endColor, startColor),
+                    floatArrayOf(0f, 0.5f, 1f)
+                )
+                val matrix = Matrix().apply { postRotate(spec.fillGradientAngleDeg, cx, cy) }
+                sweep.setLocalMatrix(matrix)
+                sweep
+            }
+        }
+    }
+
     fun renderShapeBitmap(rawSpec: ClipShapeSpec, localMs: Long, w: Int, h: Int): Bitmap {
         val spec = evaluateShapeAt(rawSpec, localMs)
         val bmp = Bitmap.createBitmap(w.coerceAtLeast(2), h.coerceAtLeast(2), Bitmap.Config.ARGB_8888)
@@ -128,11 +186,17 @@ object ShapeAndMaskEngine {
         val cornerPx = (spec.cornerRadiusDp * refScale).coerceIn(0f, min(boxW, boxH) * 0.5f)
         val strokePx = (spec.strokeWidthDp * refScale).coerceIn(0f, min(boxW, boxH) * 0.25f)
 
-        val fillAlphaInt = (((spec.fillColorHex ushr 24) and 0xFF) * spec.fillAlpha.coerceIn(0f, 1f))
-            .roundToInt().coerceIn(0, 255)
+        val startColorInt = modulateAlpha(spec.fillColorHex, spec.fillAlpha)
+        val endColorInt = modulateAlpha(spec.fillGradientEndHex, spec.fillAlpha)
+        val startAlphaInt = (startColorInt ushr 24) and 0xFF
+        val endAlphaInt = (endColorInt ushr 24) and 0xFF
+        val strokeAlphaInt = ((spec.strokeColorHex ushr 24) and 0xFF).toInt()
+        val fillShader = buildFillShader(spec, rect)
+
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = (fillAlphaInt shl 24) or (spec.fillColorHex.toInt() and 0x00FFFFFF)
+            color = startColorInt
+            shader = fillShader
         }
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -143,14 +207,24 @@ object ShapeAndMaskEngine {
         }
 
         val path = buildShapePath(spec, rect, cornerPx)
-        if (spec.type != ShapeType.LINE && fillAlphaInt > 0) {
+        val hasVisibleFill = startAlphaInt > 0 || (spec.fillMode != ShapeFillMode.SOLID && endAlphaInt > 0)
+        if (spec.type != ShapeType.LINE && hasVisibleFill) {
             canvas.drawPath(path, fillPaint)
         }
-        if (strokePx > 0.5f) {
-            canvas.drawPath(path, strokePaint)
-        } else if (spec.type == ShapeType.LINE) {
-            strokePaint.strokeWidth = max(4f * refScale, 2f)
-            strokePaint.color = spec.fillColorHex.toInt()
+        if (spec.type == ShapeType.LINE) {
+            if (strokePx > 0.5f && (strokeAlphaInt > 0 || fillShader != null)) {
+                if (fillShader != null) {
+                    strokePaint.color = Color.WHITE
+                    strokePaint.shader = fillShader
+                }
+                canvas.drawPath(path, strokePaint)
+            } else if (hasVisibleFill) {
+                strokePaint.strokeWidth = max(4f * refScale, 2f)
+                strokePaint.color = startColorInt
+                strokePaint.shader = fillShader
+                canvas.drawPath(path, strokePaint)
+            }
+        } else if (strokePx > 0.5f && strokeAlphaInt > 0) {
             canvas.drawPath(path, strokePaint)
         }
         return bmp
@@ -714,11 +788,18 @@ object ShapeAndMaskEngine {
             }
 
             val keys = ArrayList<MaskKeyframe>()
-            var curX = seedCenterX.coerceIn(0.08f, 0.92f)
-            var curY = seedCenterY.coerceIn(0.08f, 0.92f)
-            var prevLuma: FloatArray? = null
-            val sampleW = 128
-            val sampleH = 72
+            var curX = seedCenterX.coerceIn(0.06f, 0.94f)
+            var curY = seedCenterY.coerceIn(0.06f, 0.94f)
+            var vx = 0f
+            var vy = 0f
+            val sampleW = 160
+            val sampleH = 90
+            val halfW = (regionW * sampleW * 0.35f).roundToInt().coerceIn(5, 22)
+            val halfH = (regionH * sampleH * 0.35f).roundToInt().coerceIn(5, 22)
+            var anchorPatch: FloatArray? = null
+            var adaptivePatch: FloatArray? = null
+            var patchW = 0
+            var patchH = 0
 
             var localMs = 0L
             while (localMs <= clip.durationMs) {
@@ -730,14 +811,54 @@ object ShapeAndMaskEngine {
                     val luma = extractLumaGrid(small, sampleW, sampleH)
                     small.recycle()
 
-                    if (prevLuma != null) {
-                        val (nx, ny) = findBestTemplateMatch(
-                            prevLuma, luma, sampleW, sampleH, curX, curY, regionW, regionH
+                    if (anchorPatch == null || adaptivePatch == null) {
+                        val cx0 = (curX * sampleW).roundToInt()
+                        val cy0 = (curY * sampleH).roundToInt()
+                        patchW = halfW * 2 + 1
+                        patchH = halfH * 2 + 1
+                        anchorPatch = extractPatch(luma, sampleW, sampleH, cx0, cy0, halfW, halfH)
+                        adaptivePatch = anchorPatch.copyOf()
+                    } else {
+                        val predX = (curX + vx).coerceIn(0.06f, 0.94f)
+                        val predY = (curY + vy).coerceIn(0.06f, 0.94f)
+                        val res = trackTemplateLuma(
+                            currLuma = luma,
+                            w = sampleW,
+                            h = sampleH,
+                            anchorPatch = anchorPatch,
+                            adaptivePatch = adaptivePatch,
+                            patchW = patchW,
+                            patchH = patchH,
+                            predCenterX = predX,
+                            predCenterY = predY
                         )
-                        curX = nx
-                        curY = ny
+                        if (res.confidence >= 0.42f) {
+                            val newVx = res.x - curX
+                            val newVy = res.y - curY
+                            vx = (vx * 0.35f + newVx * 0.65f).coerceIn(-0.18f, 0.18f)
+                            vy = (vy * 0.35f + newVy * 0.65f).coerceIn(-0.18f, 0.18f)
+                            curX = res.x
+                            curY = res.y
+                            // Update adaptive template slowly while anchored to seed to prevent drift
+                            if (res.confidence >= 0.68f) {
+                                val latest = extractPatch(
+                                    luma, sampleW, sampleH,
+                                    (curX * sampleW).roundToInt(),
+                                    (curY * sampleH).roundToInt(),
+                                    halfW, halfH
+                                )
+                                for (i in adaptivePatch.indices) {
+                                    adaptivePatch[i] = adaptivePatch[i] * 0.72f + latest[i] * 0.18f + anchorPatch[i] * 0.10f
+                                }
+                            }
+                        } else {
+                            // Low confidence (occlusion/motion blur): coast with damped velocity
+                            curX = (curX + vx * 0.5f).coerceIn(0.06f, 0.94f)
+                            curY = (curY + vy * 0.5f).coerceIn(0.06f, 0.94f)
+                            vx *= 0.6f
+                            vy *= 0.6f
+                        }
                     }
-                    prevLuma = luma
                 }
                 keys.add(
                     MaskKeyframe(
@@ -759,6 +880,106 @@ object ShapeAndMaskEngine {
         }
     }
 
+    internal data class TrackMatchResult(val x: Float, val y: Float, val confidence: Float)
+
+    internal fun extractPatch(
+        luma: FloatArray,
+        w: Int,
+        h: Int,
+        cx: Int,
+        cy: Int,
+        halfW: Int,
+        halfH: Int
+    ): FloatArray {
+        val pw = halfW * 2 + 1
+        val ph = halfH * 2 + 1
+        val out = FloatArray(pw * ph)
+        for (py in -halfH..halfH) {
+            val sy = (cy + py).coerceIn(0, h - 1)
+            val rowOff = (py + halfH) * pw
+            for (px in -halfW..halfW) {
+                val sx = (cx + px).coerceIn(0, w - 1)
+                out[rowOff + (px + halfW)] = luma[sy * w + sx]
+            }
+        }
+        return out
+    }
+
+    /**
+     * Pure-JVM coarse-to-fine, anchor-regularized template matcher (SSD + SAD hybrid)
+     * with sub-window 1px refinement and illumination-normalized confidence score.
+     */
+    internal fun trackTemplateLuma(
+        currLuma: FloatArray,
+        w: Int,
+        h: Int,
+        anchorPatch: FloatArray,
+        adaptivePatch: FloatArray,
+        patchW: Int,
+        patchH: Int,
+        predCenterX: Float,
+        predCenterY: Float,
+        coarseSearchR: Int = 20
+    ): TrackMatchResult {
+        val halfW = patchW / 2
+        val halfH = patchH / 2
+        val baseX = (predCenterX * w).roundToInt()
+        val baseY = (predCenterY * h).roundToInt()
+
+        fun patchCost(candX: Int, candY: Int, sampleStep: Int): Float {
+            var sad = 0f
+            var count = 0
+            for (py in -halfH..halfH step sampleStep) {
+                val ty = (candY + py).coerceIn(0, h - 1)
+                val pRow = (py + halfH) * patchW
+                for (px in -halfW..halfW step sampleStep) {
+                    val tx = (candX + px).coerceIn(0, w - 1)
+                    val curVal = currLuma[ty * w + tx]
+                    val idx = pRow + (px + halfW)
+                    val dAdapt = abs(adaptivePatch[idx] - curVal)
+                    val dAnchor = abs(anchorPatch[idx] - curVal)
+                    sad += dAdapt * 0.65f + dAnchor * 0.35f
+                    count++
+                }
+            }
+            return if (count > 0) sad / count else Float.MAX_VALUE
+        }
+
+        // Pass 1: coarse wide search
+        var bestDx = 0
+        var bestDy = 0
+        var bestCost = Float.MAX_VALUE
+        for (dy in -coarseSearchR..coarseSearchR step 3) {
+            for (dx in -coarseSearchR..coarseSearchR step 3) {
+                val cost = patchCost(baseX + dx, baseY + dy, sampleStep = 2)
+                if (cost < bestCost) {
+                    bestCost = cost
+                    bestDx = dx
+                    bestDy = dy
+                }
+            }
+        }
+
+        // Pass 2: fine 1px refinement around coarse winner
+        val cDx = bestDx
+        val cDy = bestDy
+        for (dy in (cDy - 3)..(cDy + 3)) {
+            for (dx in (cDx - 3)..(cDx + 3)) {
+                val cost = patchCost(baseX + dx, baseY + dy, sampleStep = 1)
+                if (cost < bestCost) {
+                    bestCost = cost
+                    bestDx = dx
+                    bestDy = dy
+                }
+            }
+        }
+
+        val confidence = (1f - bestCost * 2.8f).coerceIn(0f, 1f)
+        val nextX = ((baseX + bestDx).toFloat() / w).coerceIn(0.05f, 0.95f)
+        val nextY = ((baseY + bestDy).toFloat() / h).coerceIn(0.05f, 0.95f)
+        return TrackMatchResult(nextX, nextY, confidence)
+    }
+
     private fun extractLumaGrid(bmp: Bitmap, w: Int, h: Int): FloatArray {
         val px = IntArray(w * h)
         bmp.getPixels(px, 0, w, 0, 0, w, h)
@@ -768,53 +989,6 @@ object ShapeAndMaskEngine {
                 0.587f * ((c ushr 8) and 0xFF) +
                 0.114f * (c and 0xFF)) / 255f
         }
-    }
-
-    private fun findBestTemplateMatch(
-        prev: FloatArray,
-        curr: FloatArray,
-        w: Int,
-        h: Int,
-        cxNorm: Float,
-        cyNorm: Float,
-        rwNorm: Float,
-        rhNorm: Float
-    ): Pair<Float, Float> {
-        val cx = (cxNorm * w).roundToInt()
-        val cy = (cyNorm * h).roundToInt()
-        val halfW = (rwNorm * w * 0.25f).roundToInt().coerceIn(4, 14)
-        val halfH = (rhNorm * h * 0.25f).roundToInt().coerceIn(4, 14)
-        val searchR = 9
-
-        var bestDx = 0
-        var bestDy = 0
-        var bestSad = Float.MAX_VALUE
-
-        for (dy in -searchR..searchR step 2) {
-            for (dx in -searchR..searchR step 2) {
-                var sad = 0f
-                var count = 0
-                for (py in -halfH..halfH step 2) {
-                    val sy = (cy + py).coerceIn(0, h - 1)
-                    val ty = (cy + py + dy).coerceIn(0, h - 1)
-                    for (px in -halfW..halfW step 2) {
-                        val sx = (cx + px).coerceIn(0, w - 1)
-                        val tx = (cx + px + dx).coerceIn(0, w - 1)
-                        sad += abs(prev[sy * w + sx] - curr[ty * w + tx])
-                        count++
-                    }
-                }
-                val avg = if (count > 0) sad / count else Float.MAX_VALUE
-                if (avg < bestSad) {
-                    bestSad = avg
-                    bestDx = dx
-                    bestDy = dy
-                }
-            }
-        }
-        val nextX = ((cx + bestDx).toFloat() / w).coerceIn(0.06f, 0.94f)
-        val nextY = ((cy + bestDy).toFloat() / h).coerceIn(0.06f, 0.94f)
-        return nextX to nextY
     }
 
     // ─────────────────────────────────────────────────────────────────────────────
@@ -918,10 +1092,19 @@ object ShapeAndMaskEngine {
         p2: Float,
         p3: Float,
         keyColorHex: Long,
-        localMs: Long
+        localMs: Long,
+        shadowAngleDeg: Float = 135f
     ): Bitmap {
         return when (type) {
             EffectType.CHROMA_KEY -> applyChromaKey(src, keyColorHex, p1, p2, p3)
+            EffectType.DROP_SHADOW -> applyDropShadowBitmap(
+                src = src,
+                opacity = p1,
+                softness = p2,
+                distance = p3,
+                shadowColorHex = keyColorHex,
+                angleDeg = shadowAngleDeg
+            )
             EffectType.DRIFT_BLUR -> {
                 val radius = (2 + (p1 * 18f).roundToInt()).coerceIn(1, 20)
                 val blurred = fastBoxBlurBitmap(src, radius)
@@ -951,6 +1134,51 @@ object ShapeAndMaskEngine {
             EffectType.POSTERIZE -> applyPosterizeBitmap(src, levelsParam = p1, edgeParam = p2, vibranceParam = p3)
             else -> src
         }
+    }
+
+    internal fun applyDropShadowBitmap(
+        src: Bitmap,
+        opacity: Float,
+        softness: Float,
+        distance: Float,
+        shadowColorHex: Long,
+        angleDeg: Float
+    ): Bitmap {
+        val colorAlpha = ((shadowColorHex ushr 24) and 0xFF) / 255f
+        val effOpacity = (opacity.coerceIn(0f, 1f) * colorAlpha).coerceIn(0f, 1f)
+        if (effOpacity <= 0.005f) return src
+
+        val w = src.width
+        val h = src.height
+        val sRgb = shadowColorHex.toInt() and 0x00FFFFFF
+        val srcPx = IntArray(w * h)
+        src.getPixels(srcPx, 0, w, 0, 0, w, h)
+
+        val maskPx = IntArray(w * h)
+        for (i in srcPx.indices) {
+            val a = (srcPx[i] ushr 24) and 0xFF
+            if (a > 0) {
+                val sa = (a * effOpacity).roundToInt().coerceIn(0, 255)
+                maskPx[i] = (sa shl 24) or sRgb
+            }
+        }
+        val rawShadow = Bitmap.createBitmap(maskPx, w, h, Bitmap.Config.ARGB_8888)
+        val blurRadius = (softness.coerceIn(0f, 1f) * (min(w, h) * 0.045f)).roundToInt().coerceIn(0, 24)
+        val blurredShadow = if (blurRadius > 0) fastBoxBlurBitmap(rawShadow, blurRadius) else rawShadow
+        if (blurredShadow !== rawShadow) rawShadow.recycle()
+
+        val rad = angleDeg * PI / 180.0
+        val offsetMag = distance.coerceIn(0f, 1f) * (min(w, h) * 0.065f)
+        val dx = (cos(rad) * offsetMag).toFloat()
+        val dy = (sin(rad) * offsetMag).toFloat()
+
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        canvas.drawBitmap(blurredShadow, dx, dy, paint)
+        blurredShadow.recycle()
+        canvas.drawBitmap(src, 0f, 0f, paint)
+        return out
     }
 
     private fun applyGlowBitmap(src: Bitmap, bloom: Bitmap, amount: Float, threshold: Float, warmth: Float): Bitmap {

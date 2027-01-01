@@ -48,6 +48,8 @@ import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Title
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -94,8 +96,23 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.VideoFile
+import com.example.model.DeviceLibraryEntry
+import com.example.model.LinkedAssetFolder
+import com.example.engine.DeviceAssetLibraryEngine
+import com.example.engine.formatBytesHuman
+
 private const val FOLDER_ALL = "__ALL__"
 private const val FOLDER_ROOT = "__ROOT__"
+
+data class LibraryBreadcrumbNode(
+    val rootFolder: LinkedAssetFolder,
+    val docId: String?,
+    val label: String,
+    val folderPath: String
+)
 
 private sealed interface MediaTreeRow {
     data class FolderNode(val folder: MediaFolder, val depth: Int, val isExpanded: Boolean, val itemCount: Int) : MediaTreeRow
@@ -125,9 +142,18 @@ fun MediaBinPanel(
     onClosePanel: (() -> Unit)? = null,
     isImportingMedia: Boolean = false,
     importProgressMessage: String? = null,
+    linkedFolders: List<LinkedAssetFolder> = emptyList(),
+    libraryEntries: List<DeviceLibraryEntry> = emptyList(),
+    isRefreshingLibrary: Boolean = false,
+    onBrowseLibraryFolder: (rootFolder: LinkedAssetFolder, docId: String?, folderPath: String) -> Unit = { _, _, _ -> },
+    onLibraryEntryClick: (DeviceLibraryEntry) -> Unit = {},
+    onLinkAssetFolderClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalGradenColors.current
+    var showDeviceLibrary by rememberSaveable { mutableStateOf(false) }
+    var libraryNavStack by remember { mutableStateOf<List<LibraryBreadcrumbNode>>(emptyList()) }
+    var librarySearchQuery by remember { mutableStateOf("") }
     var isGridView by rememberSaveable { mutableStateOf(false) }
     var activeFolderKey by rememberSaveable { mutableStateOf(FOLDER_ALL) }
     var expandedFolderIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -138,6 +164,20 @@ fun MediaBinPanel(
     var createFolderParentId by remember { mutableStateOf<String?>(null) }
     var newFolderName by remember { mutableStateOf("") }
     var showMoveToFolderDialog by remember { mutableStateOf(false) }
+
+    // Auto-refresh linked device folder contents whenever the Device Library pane opens or stack updates.
+    LaunchedEffect(showDeviceLibrary, libraryNavStack, linkedFolders) {
+        if (showDeviceLibrary) {
+            val head = libraryNavStack.lastOrNull()
+            if (head != null) {
+                onBrowseLibraryFolder(head.rootFolder, head.docId, head.folderPath)
+            } else {
+                linkedFolders.firstOrNull()?.takeIf { it.autoRefreshOnOpen }?.let { root ->
+                    onBrowseLibraryFolder(root, null, "")
+                }
+            }
+        }
+    }
 
     // Ensure activeFolderKey & checkedFolderIds stay valid if a folder is deleted
     LaunchedEffect(folders) {
@@ -378,6 +418,99 @@ fun MediaBinPanel(
         }
 
         Spacer(modifier = Modifier.height(4.dp))
+
+        // Source Mode Toggle: Project Bin vs Linked Device Library
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(colors.card)
+                .border(0.6.dp, colors.borderSubtle, RoundedCornerShape(8.dp))
+                .padding(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (!showDeviceLibrary) colors.accentContainer else Color.Transparent)
+                    .clickable { showDeviceLibrary = false }
+                    .padding(vertical = 5.dp)
+                    .testTag("media_source_tab_project"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Project Bin (${assets.count { !it.fromOtherProject }})",
+                    fontSize = 10.sp,
+                    fontWeight = if (!showDeviceLibrary) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (!showDeviceLibrary) colors.accent else colors.textSecondary,
+                    maxLines = 1
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (showDeviceLibrary) colors.accentContainer else Color.Transparent)
+                    .clickable { showDeviceLibrary = true }
+                    .padding(vertical = 5.dp)
+                    .testTag("media_source_tab_library"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Device Library (${linkedFolders.size})",
+                    fontSize = 10.sp,
+                    fontWeight = if (showDeviceLibrary) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (showDeviceLibrary) colors.accent else colors.textSecondary,
+                    maxLines = 1
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        if (showDeviceLibrary) {
+            DeviceLibrarySubPane(
+                linkedFolders = linkedFolders,
+                libraryEntries = libraryEntries,
+                navStack = libraryNavStack,
+                filter = filter,
+                searchQuery = librarySearchQuery,
+                isRefreshing = isRefreshingLibrary,
+                onSearchChange = { librarySearchQuery = it },
+                onSelectRootFolder = { root ->
+                    val node = LibraryBreadcrumbNode(root, null, root.displayName, root.displayName)
+                    libraryNavStack = listOf(node)
+                    onBrowseLibraryFolder(root, null, root.displayName)
+                },
+                onOpenSubfolder = { entry ->
+                    val current = libraryNavStack.lastOrNull() ?: return@DeviceLibrarySubPane
+                    val nextNode = LibraryBreadcrumbNode(current.rootFolder, entry.childDocId, entry.displayName, entry.folderPath)
+                    libraryNavStack = libraryNavStack + nextNode
+                    onBrowseLibraryFolder(current.rootFolder, entry.childDocId, entry.folderPath)
+                },
+                onBreadcrumbTap = { index ->
+                    if (index < 0) {
+                        libraryNavStack = emptyList()
+                    } else {
+                        val trimmed = libraryNavStack.take(index + 1)
+                        libraryNavStack = trimmed
+                        val tail = trimmed.last()
+                        onBrowseLibraryFolder(tail.rootFolder, tail.docId, tail.folderPath)
+                    }
+                },
+                onRefresh = {
+                    val tail = libraryNavStack.lastOrNull()
+                    if (tail != null) {
+                        onBrowseLibraryFolder(tail.rootFolder, tail.docId, tail.folderPath)
+                    }
+                },
+                onLinkFolderClick = onLinkAssetFolderClick,
+                onEntryClick = onLibraryEntryClick,
+                modifier = Modifier.weight(1f)
+            )
+            return@Column
+        }
 
         // Folder Bar: All | Root | Custom Folders... | + Folder
         Row(
@@ -1004,12 +1137,253 @@ fun MediaBinPanel(
                     }
                 }
             },
-            confirmButton = {
+                confirmButton = {
                 TextButton(onClick = { showMoveToFolderDialog = false }) {
                     Text("Cancel", color = colors.textSecondary)
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun DeviceLibrarySubPane(
+    linkedFolders: List<LinkedAssetFolder>,
+    libraryEntries: List<DeviceLibraryEntry>,
+    navStack: List<LibraryBreadcrumbNode>,
+    filter: MediaFilter,
+    searchQuery: String,
+    isRefreshing: Boolean,
+    onSearchChange: (String) -> Unit,
+    onSelectRootFolder: (LinkedAssetFolder) -> Unit,
+    onOpenSubfolder: (DeviceLibraryEntry) -> Unit,
+    onBreadcrumbTap: (Int) -> Unit,
+    onRefresh: () -> Unit,
+    onLinkFolderClick: (() -> Unit)?,
+    onEntryClick: (DeviceLibraryEntry) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalGradenColors.current
+    val currentNode = navStack.lastOrNull()
+    val filtered = remember(libraryEntries, filter, searchQuery) {
+        DeviceAssetLibraryEngine.filterEntries(libraryEntries, filter, searchQuery)
+    }
+
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        // Breadcrumbs + Refresh / Link action
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            FolderChip(
+                label = "Linked Folders",
+                selected = currentNode == null,
+                onClick = { onBreadcrumbTap(-1) },
+                testTag = "library_breadcrumb_roots"
+            )
+            navStack.forEachIndexed { idx, node ->
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(13.dp)
+                )
+                FolderChip(
+                    label = node.label,
+                    selected = idx == navStack.lastIndex,
+                    onClick = { onBreadcrumbTap(idx) },
+                    testTag = "library_breadcrumb_$idx"
+                )
+            }
+            if (currentNode != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.card)
+                        .border(0.6.dp, colors.borderSubtle, RoundedCornerShape(8.dp))
+                        .clickable(onClick = onRefresh)
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                        .testTag("library_refresh_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Refresh Folder",
+                        tint = colors.accent,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+            }
+            if (onLinkFolderClick != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.accentContainer)
+                        .border(0.6.dp, colors.accent, RoundedCornerShape(8.dp))
+                        .clickable(onClick = onLinkFolderClick)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .testTag("library_link_folder_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("+ Link", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = colors.accent)
+                }
+            }
+        }
+
+        if (currentNode != null) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = onSearchChange,
+                placeholder = { Text("Search in ${currentNode.label}…", fontSize = 11.sp, color = colors.textMuted) },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(15.dp)) },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.labelSmall.copy(color = colors.textPrimary),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = colors.accent,
+                    unfocusedBorderColor = colors.borderSubtle
+                ),
+                modifier = Modifier.fillMaxWidth().testTag("library_search_input")
+            )
+        }
+
+        if (isRefreshing) {
+            LinearProgressIndicator(
+                color = colors.accent,
+                trackColor = colors.card,
+                modifier = Modifier.fillMaxWidth().height(2.dp)
+            )
+        }
+
+        if (linkedFolders.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.card)
+                    .border(0.6.dp, colors.borderSubtle, RoundedCornerShape(10.dp))
+                    .padding(14.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = colors.accent, modifier = Modifier.size(28.dp))
+                    Text(
+                        text = "No device folders linked yet",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = "Link a folder of SFX, overlays, B-roll, or talking heads to browse subfolders right inside the bin.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                    if (onLinkFolderClick != null) {
+                        Button(
+                            onClick = onLinkFolderClick,
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = MaterialTheme.colorScheme.onPrimary),
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("library_empty_link_button")
+                        ) {
+                            Text("Link Device Folder")
+                        }
+                    }
+                }
+            }
+        } else if (currentNode == null) {
+            LazyColumn(
+                modifier = Modifier.weight(1f).testTag("library_roots_list"),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                items(linkedFolders, key = { it.id }) { root ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.card)
+                            .border(0.6.dp, colors.borderSubtle, RoundedCornerShape(8.dp))
+                            .clickable { onSelectRootFolder(root) }
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                            .testTag("library_root_item_${root.id}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = root.displayName, tint = colors.accent, modifier = Modifier.size(18.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(root.displayName, style = MaterialTheme.typography.labelMedium, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Tap to browse subfolders & media", style = MaterialTheme.typography.labelSmall, color = colors.textMuted, maxLines = 1)
+                        }
+                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+        } else if (filtered.isEmpty() && !isRefreshing) {
+            Box(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("No matching files or subfolders", style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f).testTag("library_entries_list"),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                items(filtered, key = { it.id }) { entry ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (entry.isDirectory) colors.cardHigh else colors.card)
+                            .border(0.6.dp, colors.borderSubtle, RoundedCornerShape(8.dp))
+                            .clickable {
+                                if (entry.isDirectory) onOpenSubfolder(entry) else onEntryClick(entry)
+                            }
+                            .padding(horizontal = 9.dp, vertical = 7.dp)
+                            .testTag("library_entry_${entry.id}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val icon = when {
+                            entry.isDirectory -> Icons.Rounded.Folder
+                            entry.mediaType == MediaType.AUDIO -> Icons.Rounded.AudioFile
+                            entry.mediaType == MediaType.IMAGE -> Icons.Rounded.Image
+                            else -> Icons.Rounded.VideoFile
+                        }
+                        val tint = when {
+                            entry.isDirectory -> colors.accent
+                            entry.mediaType == MediaType.AUDIO -> colors.audioGreen
+                            else -> colors.clipBlue
+                        }
+                        Icon(icon, contentDescription = entry.displayName, tint = tint, modifier = Modifier.size(17.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = entry.displayName,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (entry.isDirectory) "Folder · Tap to open" else "${entry.mediaType.name} · ${formatBytesHuman(entry.sizeBytes)} · Tap to import",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textMuted,
+                                maxLines = 1
+                            )
+                        }
+                        Icon(
+                            imageVector = if (entry.isDirectory) Icons.Rounded.ChevronRight else Icons.Rounded.Add,
+                            contentDescription = if (entry.isDirectory) "Open folder" else "Add to timeline",
+                            tint = colors.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1458,6 +1832,8 @@ private fun AssetThumbnailContent(
                 MediaType.AUDIO -> Icons.Rounded.MusicNote
                 MediaType.TEXT, MediaType.CAPTION -> Icons.Rounded.Title
                 MediaType.IMAGE, MediaType.SHAPE -> Icons.Rounded.Image
+                MediaType.OBJECT_3D -> Icons.Rounded.ViewInAr
+                MediaType.CAMERA_3D -> Icons.Rounded.Videocam
                 else -> Icons.Rounded.Add
             },
             contentDescription = asset.name,

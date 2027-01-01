@@ -416,6 +416,7 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
         val uKeyColor = GLES20.glGetUniformLocation(id, "uKeyColor")
         val uTexel = GLES20.glGetUniformLocation(id, "uTexel")
         val uTimeSec = GLES20.glGetUniformLocation(id, "uTimeSec")
+        val uAngleRad = GLES20.glGetUniformLocation(id, "uAngleRad")
     }
 
     private class CutoutProg(val id: Int) {
@@ -825,9 +826,12 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
         private fun runFx(pass: FxPass, chromaHex: Long, input: Int) {
             GLES20.glUseProgram(fxProg.id)
             bindTex2D(input, 0, fxProg.uTex)
+            val isShadow = pass.type == EffectType.DROP_SHADOW
+            val keyLong = if (isShadow) pass.colorHex else chromaHex
+            val key = keyLong.toInt()
+            val effP1 = if (isShadow) pass.p1 * (((keyLong ushr 24) and 0xFF) / 255f) else pass.p1
             GLES20.glUniform1i(fxProg.uFxType, ShaderLib.fxCode(pass.type))
-            GLES20.glUniform3f(fxProg.uParams, pass.p1, pass.p2, pass.p3)
-            val key = chromaHex.toInt()
+            GLES20.glUniform3f(fxProg.uParams, effP1, pass.p2, pass.p3)
             GLES20.glUniform3f(
                 fxProg.uKeyColor,
                 ((key ushr 16) and 0xFF) / 255f,
@@ -838,6 +842,7 @@ class GradedVideoView(context: Context) : TextureView(context), TextureView.Surf
             val th = if (fboHeight > 0) fboHeight else height
             GLES20.glUniform2f(fxProg.uTexel, 1f / tw, 1f / th)
             GLES20.glUniform1f(fxProg.uTimeSec, (pass.localMs % 60_000L) / 1000f)
+            GLES20.glUniform1f(fxProg.uAngleRad, Math.toRadians(pass.angleDeg.toDouble()).toFloat())
             drawQuadCached(fxProg.aPos, fxProg.aUv)
         }
 

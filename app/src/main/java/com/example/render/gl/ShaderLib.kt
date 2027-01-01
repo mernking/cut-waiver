@@ -348,6 +348,7 @@ object ShaderLib {
         uniform vec3 uKeyColor;
         uniform vec2 uTexel;
         uniform float uTimeSec;
+        uniform float uAngleRad;
 
         float rand2(vec2 co) {
             return fract(sin(dot(co.xy, vec2(12.9898, 78.233)) + uTimeSec * 19.3) * 43758.5453);
@@ -709,6 +710,41 @@ object ShaderLib {
                 return;
             }
 
+            if (uFxType == 23) {
+                // DROP_SHADOW: alpha-aware silhouette drop shadow (foreground over shadow)
+                vec2 dir = vec2(cos(uAngleRad), sin(uAngleRad));
+                vec2 off = dir * (p3 * 0.065);
+                vec2 sc = vUv - off;
+                float rad = mix(0.002, 0.032, p2);
+                float shA = 0.0;
+                float totalW = 0.0;
+                float a0 = (sc.x >= 0.0 && sc.x <= 1.0 && sc.y >= 0.0 && sc.y <= 1.0)
+                    ? texture2D(uTex, sc).a : 0.0;
+                shA += a0 * 0.22;
+                totalW += 0.22;
+                for (int i = 0; i < 8; i++) {
+                    float ang = float(i) * 0.78539816;
+                    vec2 d1 = vec2(cos(ang), sin(ang)) * rad;
+                    vec2 s1 = sc + d1;
+                    float v1 = (s1.x >= 0.0 && s1.x <= 1.0 && s1.y >= 0.0 && s1.y <= 1.0)
+                        ? texture2D(uTex, s1).a : 0.0;
+                    shA += v1 * 0.065;
+                    totalW += 0.065;
+                    vec2 s2 = sc + d1 * 0.52;
+                    float v2 = (s2.x >= 0.0 && s2.x <= 1.0 && s2.y >= 0.0 && s2.y <= 1.0)
+                        ? texture2D(uTex, s2).a : 0.0;
+                    shA += v2 * 0.0325;
+                    totalW += 0.0325;
+                }
+                float shadowAlpha = clamp((shA / max(totalW, 0.001)) * p1 * 1.15, 0.0, 1.0);
+                float outA = base.a + shadowAlpha * (1.0 - base.a);
+                vec3 outRgb = outA > 0.001
+                    ? (base.rgb * base.a + uKeyColor * shadowAlpha * (1.0 - base.a)) / outA
+                    : vec3(0.0);
+                gl_FragColor = vec4(clamp(outRgb, 0.0, 1.0), outA);
+                return;
+            }
+
             gl_FragColor = base;
         }
     """
@@ -737,6 +773,7 @@ object ShaderLib {
         EffectType.CAMERA_SHAKE -> 20
         EffectType.LIGHT_WRAP -> 21
         EffectType.EDGE_COLOR_MATCH -> 22
+        EffectType.DROP_SHADOW -> 23
         EffectType.ZOOM_DRIFT -> 0 // Handled geometrically in RenderMath.transformAt
         else -> 0 // Audio DSP effects handled in DspAudioEngine
     }

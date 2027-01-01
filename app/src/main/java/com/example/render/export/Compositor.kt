@@ -7,6 +7,7 @@ import android.net.Uri
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import com.example.engine.GifCodec
+import com.example.engine.OnnxSpeechAndMaskEngine
 import com.example.engine.ShapeAndMaskEngine
 import com.example.engine.SrtParserAndFontEngine
 import com.example.model.ClipMask
@@ -419,7 +420,15 @@ class Compositor(
             val matte = ShapeAndMaskEngine.buildCombinedAlphaMaskAtSize(
                 w = procW, h = procH, masks = layer.masks, localMs = layer.localMs,
                 desiredScope = MaskScope.ISOLATE_EFFECTS,
-                srcPixels = basePixels, srcForAi = aiBitmap
+                srcPixels = basePixels, srcForAi = aiBitmap,
+                aiSubjectMatteProvider = { bmp ->
+                    OnnxSpeechAndMaskEngine.computeVideoMagicSubjectMatte(
+                        context = context,
+                        clipId = layer.clipId,
+                        localTimeMs = layer.localMs,
+                        bmp = bmp
+                    )
+                }
             )
             if (matte != null) {
                 withMatteTexture(matte, procW, procH) { matteTex ->
@@ -436,7 +445,15 @@ class Compositor(
                 ShapeAndMaskEngine.buildCombinedAlphaMaskAtSize(
                     w = procW, h = procH, masks = layer.masks, localMs = layer.localMs,
                     desiredScope = MaskScope.ALPHA_CUTOUT,
-                    srcPixels = basePixels, srcForAi = aiBitmap
+                    srcPixels = basePixels, srcForAi = aiBitmap,
+                    aiSubjectMatteProvider = { bmp ->
+                        OnnxSpeechAndMaskEngine.computeVideoMagicSubjectMatte(
+                            context = context,
+                            clipId = layer.clipId,
+                            localTimeMs = layer.localMs,
+                            bmp = bmp
+                        )
+                    }
                 )
             } else null
             val matte = layer.roto?.takeIf { it.enabled }?.let { roto ->
@@ -613,6 +630,15 @@ class Compositor(
             MediaType.SHAPE -> clip.shapeSpec?.let {
                 ShapeAndMaskEngine.renderShapeBitmap(it, layer.localMs, canvasW, canvasH)
             }
+            MediaType.OBJECT_3D -> clip.object3D?.let { spec ->
+                val tf = com.example.engine.TransformMath.evaluateAt(clip, clip.startTimeMs + layer.localMs)
+                com.example.engine.scene3d.Scene3DRenderer.renderObject3DBitmap(
+                    spec = spec,
+                    transform = tf,
+                    width = (canvasW / 2).coerceIn(256, 720),
+                    height = (canvasH / 2).coerceIn(256, 720)
+                )
+            }
             else -> null
         } ?: return null
         cached?.second?.takeIf { it !== bitmap }?.let { runCatching { it.recycle() } }
@@ -681,9 +707,12 @@ class Compositor(
         useProgram(fxProgram)
         bind(inputTex, 0, "uTex")
         val code = ShaderLib.fxCode(pass.type)
-        val key = chromaHex.toInt()
+        val isShadow = pass.type == EffectType.DROP_SHADOW
+        val keyLong = if (isShadow) pass.colorHex else chromaHex
+        val key = keyLong.toInt()
+        val effP1 = if (isShadow) pass.p1 * (((keyLong ushr 24) and 0xFF) / 255f) else pass.p1
         uniform1i("uFxType", code)
-        uniform3("uParams", pass.p1, pass.p2, pass.p3)
+        uniform3("uParams", effP1, pass.p2, pass.p3)
         uniform3(
             "uKeyColor",
             ((key ushr 16) and 0xFF) / 255f,
@@ -692,6 +721,7 @@ class Compositor(
         )
         GLES20.glUniform2f(GLES20.glGetUniformLocation(fxProgram, "uTexel"), 1f / w, 1f / h)
         uniform1("uTimeSec", (pass.localMs % 60_000L) / 1000f)
+        uniform1("uAngleRad", Math.toRadians(pass.angleDeg.toDouble()).toFloat())
         GlUtil.drawQuad(fxProgram, GlUtil.FULL_QUAD)
     }
 

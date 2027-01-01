@@ -133,6 +133,7 @@ fun MasteringScreen(
     val activeVideoTracks = uiState.project.tracks.count { !it.isAudio && it.isVisible }
     val totalVideoTracks = uiState.project.tracks.count { !it.isAudio }
     var targetMenuExpanded by remember { mutableStateOf(false) }
+    var showSoundTools by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = colors.canvas,
@@ -148,7 +149,7 @@ fun MasteringScreen(
                 .windowInsetsPadding(WindowInsets.navigationBars)
                 .testTag("sound_screen_root")
         ) {
-            // Maintain the original EditorTopBar (no redundant Sound header or Done button)
+            // Maintain the original EditorTopBar; Tools button reveals Sound tools instead of flipping UI
             EditorTopBar(
                 projectName = uiState.project.name,
                 aspectLabel = uiState.project.aspectLabel,
@@ -156,7 +157,7 @@ fun MasteringScreen(
                 hasUnsavedChanges = uiState.hasUnsavedChanges,
                 isSnapEnabled = uiState.isSnapEnabled,
                 isMediaOpen = uiState.showMediaSheet,
-                isLayoutFlipped = uiState.isLayoutFlipped,
+                isLayoutFlipped = showSoundTools,
                 onExitClick = onDone,
                 onProjectsClick = onDone,
                 onSnapClick = onToggleSnap,
@@ -164,8 +165,78 @@ fun MasteringScreen(
                 onInfoClick = onOpenInfo,
                 onSaveClick = onSaveProject,
                 onExportClick = onOpenExport,
-                onLayoutFlipClick = onToggleLayoutFlip
+                onLayoutFlipClick = { showSoundTools = !showSoundTools }
             )
+
+            if (showSoundTools) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.panel)
+                        .border(0.5.dp, colors.borderSubtle)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .testTag("sound_tools_toolbar"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Sound Tools",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.audioGreen,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Button(
+                        onClick = {
+                            onUpdateMasterVolume(1.0f)
+                            audioCapableTracks.forEach { t ->
+                                onUpdateTrackVolume(t.id, 1.0f)
+                                onUpdateTrackPan(t.id, 0f)
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.card, contentColor = colors.textPrimary),
+                        modifier = Modifier.testTag("sound_tool_reset_mix")
+                    ) { Text("Reset Mix", style = MaterialTheme.typography.labelSmall) }
+                    Button(
+                        onClick = {
+                            audioCapableTracks.forEach { t -> if (!t.isMuted) onToggleTrackMute(t.id) }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.card, contentColor = colors.textPrimary),
+                        modifier = Modifier.testTag("sound_tool_mute_all")
+                    ) { Text("Mute All", style = MaterialTheme.typography.labelSmall) }
+                    Button(
+                        onClick = {
+                            audioCapableTracks.forEach { t -> if (t.isMuted) onToggleTrackMute(t.id) }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.card, contentColor = colors.textPrimary),
+                        modifier = Modifier.testTag("sound_tool_unmute_all")
+                    ) { Text("Unmute All", style = MaterialTheme.typography.labelSmall) }
+                    if (hasAnySolo) {
+                        Button(
+                            onClick = {
+                                audioCapableTracks.forEach { t -> if (t.isSolo) onToggleTrackSolo(t.id) }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.accentContainer, contentColor = colors.accent),
+                            modifier = Modifier.testTag("sound_tool_clear_solos")
+                        ) { Text("Clear Solos", style = MaterialTheme.typography.labelSmall) }
+                    }
+                    Button(
+                        onClick = { targetMenuExpanded = true },
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.card, contentColor = colors.textPrimary),
+                        modifier = Modifier.testTag("sound_tool_target_lufs")
+                    ) { Text("Target: ${uiState.project.masterPlatformTarget.displayName}", style = MaterialTheme.typography.labelSmall) }
+                    Button(
+                        onClick = onOpenMedia,
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.card, contentColor = colors.textPrimary),
+                        modifier = Modifier.testTag("sound_tool_add_audio")
+                    ) { Text("Add Audio", style = MaterialTheme.typography.labelSmall) }
+                    Button(
+                        onClick = onOpenExport,
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.card, contentColor = colors.textPrimary),
+                        modifier = Modifier.testTag("sound_tool_export")
+                    ) { Text("Export", style = MaterialTheme.typography.labelSmall) }
+                }
+            }
 
             // Resizable Split-Screen Studio: Exact Editor Playback Viewport + Mastering Faders Console
             val previewPane: @Composable (Modifier) -> Unit = { mod ->

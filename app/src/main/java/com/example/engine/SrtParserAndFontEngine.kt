@@ -419,6 +419,7 @@ object SrtParserAndFontEngine {
             CaptionStylePreset.MRBEAST_POP,
             CaptionStylePreset.SUBMAGIC_GREEN,
             CaptionStylePreset.BOUNCE_CAPTIONS,
+            CaptionStylePreset.BEAST_BURST,
             CaptionStylePreset.COMIC_STROKE -> rawText.uppercase()
             else -> rawText
         }
@@ -443,6 +444,7 @@ object SrtParserAndFontEngine {
             CaptionStylePreset.HORMOZI_BOLD,
             CaptionStylePreset.HORMOZI_BOX,
             CaptionStylePreset.MRBEAST_POP,
+            CaptionStylePreset.BEAST_BURST,
             CaptionStylePreset.COMIC_STROKE,
             CaptionStylePreset.SUBMAGIC_GREEN,
             CaptionStylePreset.BOUNCE_CAPTIONS -> Typeface.create(resolveTypeface(clip), Typeface.BOLD)
@@ -497,7 +499,10 @@ object SrtParserAndFontEngine {
             CaptionStylePreset.SUBMAGIC_GREEN,
             CaptionStylePreset.HIGHLIGHT_MARKER,
             CaptionStylePreset.SPLIT_COLOR,
-            CaptionStylePreset.BOUNCE_CAPTIONS -> activeWordIndex(clip, localMs)
+            CaptionStylePreset.BOUNCE_CAPTIONS,
+            CaptionStylePreset.IMAN_CARD,
+            CaptionStylePreset.BEAST_BURST,
+            CaptionStylePreset.OPENMOTION_CALLOUT -> activeWordIndex(clip, localMs)
             else -> -1
         }
 
@@ -832,6 +837,57 @@ object SrtParserAndFontEngine {
                             color = if (clip.textColorHex == 0xFFFFFFFFL) Color.rgb(250, 245, 236) else clip.textColorHex.toInt()
                         }
                         canvas.drawText(line, lineStartX, baselineY, editorialText)
+                    }
+                }
+                CaptionStylePreset.IMAN_CARD -> {
+                    val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = if (clip.textBgColorHex == 0xB40C0C10L) Color.argb(226, 16, 18, 24) else clip.textBgColorHex.toInt()
+                        setShadowLayer(12f * refScale, 0f, 4f * refScale, Color.argb(140, 0, 0, 0))
+                    }
+                    val cardBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        style = Paint.Style.STROKE
+                        strokeWidth = 1.6f * refScale
+                        color = Color.argb(90, 255, 255, 255)
+                    }
+                    canvas.drawRoundRect(boxRect, 14f * refScale, 14f * refScale, cardPaint)
+                    canvas.drawRoundRect(boxRect, 14f * refScale, 14f * refScale, cardBorder)
+                    drawWordsStyled(
+                        canvas, line, lineStartX, baselineY, fm, textPaint, null,
+                        activeWord, globalWordIdx, refScale
+                    ) { _, isActive, p, _ ->
+                        p.color = if (isActive && hasHighlight) clip.textHighlightColorHex.toInt() else clip.textColorHex.toInt()
+                    }
+                }
+                CaptionStylePreset.BEAST_BURST -> {
+                    val thickOutline = if (hasOutline) Paint(outlinePaint).apply {
+                        strokeWidth = max(10.5f * refScale * clip.textScale, 5.5f)
+                        color = Color.BLACK
+                    } else null
+                    val popCol = if (clip.textHighlightColorHex == 0xFFFF9100L) Color.rgb(255, 230, 0) else clip.textHighlightColorHex.toInt()
+                    drawWordsBounce(
+                        canvas, line, lineStartX, baselineY, fm, textPaint, thickOutline,
+                        activeWord, globalWordIdx, refScale,
+                        activeColor = popCol, scaleActive = 1.24f
+                    )
+                }
+                CaptionStylePreset.OPENMOTION_CALLOUT -> {
+                    val glass = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.argb(210, 12, 14, 19)
+                    }
+                    val accentRule = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = if (hasHighlight) clip.textHighlightColorHex.toInt() else Color.rgb(255, 145, 0)
+                        setShadowLayer(10f * refScale, 0f, 0f, Color.argb(180, 255, 145, 0))
+                    }
+                    canvas.drawRoundRect(boxRect, 8f * refScale, 8f * refScale, glass)
+                    canvas.drawRoundRect(
+                        RectF(boxRect.left, boxRect.top + 4f * refScale, boxRect.left + 4.5f * refScale, boxRect.bottom - 4f * refScale),
+                        2f * refScale, 2f * refScale, accentRule
+                    )
+                    drawWordsStyled(
+                        canvas, line, lineStartX, baselineY, fm, textPaint, null,
+                        activeWord, globalWordIdx, refScale
+                    ) { _, isActive, p, _ ->
+                        p.color = if (isActive && hasHighlight) clip.textHighlightColorHex.toInt() else clip.textColorHex.toInt()
                     }
                 }
             }

@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.Colorize
 import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.Compress
@@ -61,6 +62,7 @@ import androidx.compose.material.icons.rounded.Grain
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.NoiseControlOff
 import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.Pause
@@ -167,6 +169,7 @@ fun InspectorWorkspacePanel(
     onApplyVisualEffectPreset: (com.example.engine.VisualEffectPreset) -> Unit = {},
     onUpdateEffectIntensity: (String, Float) -> Unit,
     onUpdateEffectParams: (String, Float?, Float?, Float?, String?) -> Unit,
+    onUpdateEffectStyle: (String, Long?, Float?) -> Unit = { _, _, _ -> },
     onUpdateEffectRange: (String, Long, Long) -> Unit,
     onToggleEffectKeyframe: (String) -> Unit,
     onPrevEffectKeyframe: (String) -> Unit,
@@ -259,6 +262,21 @@ fun InspectorWorkspacePanel(
     onAnalyzeReelsReframe: (com.example.model.ReframeMode) -> Unit = {},
     onUpdateCornerPin: (com.example.model.CornerPinSpec) -> Unit = {},
     onUpdateMeshWarp: (com.example.model.MeshWarpSpec) -> Unit = {},
+    onUpdateParentClipId: (String?) -> Unit = {},
+    onToggleNullController: (Boolean) -> Unit = {},
+    onUpdateProceduralMotion: (com.example.model.ProceduralMotionSpec) -> Unit = {},
+    onUpdateMotionBlur: (Float) -> Unit = {},
+    viewportMode: com.example.model.ViewportMode = com.example.model.ViewportMode.MODE_2D,
+    onApplyInterpToAll: (String, com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onUpdateObject3D: (com.example.model.Object3DSpec) -> Unit = {},
+    onExpand3DParts: () -> Unit = {},
+    onImport3DModel: () -> Unit = {},
+    onUpdateCamera3D: (com.example.model.Camera3DSpec) -> Unit = {},
+    onUpdateMotionPath: (com.example.model.MotionPathSpec) -> Unit = {},
+    onAddMotionPathPoint: () -> Unit = {},
+    onRemoveMotionPathPoint: (String) -> Unit = {},
+    onClearMotionPath: () -> Unit = {},
+    onRunSplatTrack: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalGradenColors.current
@@ -447,16 +465,18 @@ fun InspectorWorkspacePanel(
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 val visualTabs = buildList {
+                    if (clip.type == MediaType.OBJECT_3D) add(ActiveInspectorTab.OBJECT_3D to "3D")
+                    if (clip.type == MediaType.CAMERA_3D) add(ActiveInspectorTab.CAMERA to "Camera")
                     if (clip.shapeSpec != null) add(ActiveInspectorTab.SHAPE to "Shape")
                     if (clip.type == MediaType.TEXT || clip.type == MediaType.CAPTION) add(ActiveInspectorTab.TEXT_STYLE to "Style")
                     add(ActiveInspectorTab.EFFECTS to "FX")
                     add(ActiveInspectorTab.MASKS to "Masks")
                     add(ActiveInspectorTab.TRACKING to "Track")
                     add(ActiveInspectorTab.WARP to "Warp")
+                    add(ActiveInspectorTab.PATH to "Path")
                     add(ActiveInspectorTab.SCRIPT to "Script")
                     add(ActiveInspectorTab.MULTICAM to "Multi")
                     add(ActiveInspectorTab.TRANSFORM to "Xform")
-                    add(ActiveInspectorTab.KEYFRAMES to "Key")
                     add(ActiveInspectorTab.INTERPOLATION to "Interp")
                     add(ActiveInspectorTab.TRANSITION to "Trans")
                 }
@@ -504,7 +524,8 @@ fun InspectorWorkspacePanel(
                         onSelectTarget = onSelectInterpTarget,
                         onSeek = onSeek,
                         onSetGeneralEase = onSetKeyframeEase,
-                        onSetEffectEase = onSetEffectKeyframeEase
+                        onSetEffectEase = onSetEffectKeyframeEase,
+                        onApplyToAll = onApplyInterpToAll
                     )
                 } else if (activeTab == ActiveInspectorTab.TRANSITION) {
                     GLTransitionInspectorPane(
@@ -627,7 +648,8 @@ fun InspectorWorkspacePanel(
                         onNextKeyframe = onNextKeyframe,
                         onResetTransform = onResetTransform,
                         onCycleSpeed = onCycleSpeed,
-                        onUpdateSpeedCurve = onUpdateSpeedCurve
+                        onUpdateSpeedCurve = onUpdateSpeedCurve,
+                        viewportMode = viewportMode
                     )
                     ActiveInspectorTab.KEYFRAMES -> KeyframeInspectorPane(
                         clip = clip,
@@ -643,6 +665,24 @@ fun InspectorWorkspacePanel(
                         onCycleSpeed = onCycleSpeed,
                         onUpdateSpeedCurve = onUpdateSpeedCurve
                     )
+                    ActiveInspectorTab.OBJECT_3D -> Object3DInspectorPane(
+                        clip = clip,
+                        onUpdateSpec = onUpdateObject3D,
+                        onExpandParts = onExpand3DParts,
+                        onImportModel = onImport3DModel
+                    )
+                    ActiveInspectorTab.CAMERA -> Camera3DInspectorPane(
+                        clip = clip,
+                        onUpdateCamera = onUpdateCamera3D
+                    )
+                    ActiveInspectorTab.PATH -> MotionPathInspectorPane(
+                        clip = clip,
+                        viewportMode = viewportMode,
+                        onUpdatePath = onUpdateMotionPath,
+                        onAddPoint = onAddMotionPathPoint,
+                        onRemovePoint = onRemoveMotionPathPoint,
+                        onClearPath = onClearMotionPath
+                    )
                     ActiveInspectorTab.INTERPOLATION -> InterpolationInspectorPane(
                         clip = clip,
                         playheadMs = playheadMs,
@@ -652,7 +692,8 @@ fun InspectorWorkspacePanel(
                         onSelectTarget = onSelectInterpTarget,
                         onSeek = onSeek,
                         onSetGeneralEase = onSetKeyframeEase,
-                        onSetEffectEase = onSetEffectKeyframeEase
+                        onSetEffectEase = onSetEffectKeyframeEase,
+                        onApplyToAll = onApplyInterpToAll
                     )
                     ActiveInspectorTab.TRANSITION -> GLTransitionInspectorPane(
                         clip = clip,
@@ -701,7 +742,13 @@ fun InspectorWorkspacePanel(
                         onUpdateTransform3D = onUpdateTransform,
                         onUpdateVirtualCamera3D = onUpdateVirtualCamera3D,
                         onAddAdjustmentLayerTrack = onAddAdjustmentLayerTrack,
-                        onAnalyzeReelsReframe = onAnalyzeReelsReframe
+                        onAnalyzeReelsReframe = onAnalyzeReelsReframe,
+                        onUpdateParentClipId = onUpdateParentClipId,
+                        onToggleNullController = onToggleNullController,
+                        onUpdateProceduralMotion = onUpdateProceduralMotion,
+                        onUpdateMotionBlur = onUpdateMotionBlur,
+                        viewportMode = viewportMode,
+                        onRunSplatTrack = onRunSplatTrack
                     )
                     ActiveInspectorTab.WARP -> WarpAndCornerPinPanel(
                         clip = clip,
@@ -724,6 +771,9 @@ fun InspectorWorkspacePanel(
                                 onUpdateIntensity = { onUpdateEffectIntensity(selectedEffect.id, it) },
                                 onUpdateParams = { p1, p2, p3, preset ->
                                     onUpdateEffectParams(selectedEffect.id, p1, p2, p3, preset)
+                                },
+                                onUpdateStyle = { colorHex, angleDeg ->
+                                    onUpdateEffectStyle(selectedEffect.id, colorHex, angleDeg)
                                 },
                                 onUpdateRange = { s, e -> onUpdateEffectRange(selectedEffect.id, s, e) },
                                 onToggleKeyframe = { onToggleEffectKeyframe(selectedEffect.id) },
@@ -772,7 +822,14 @@ private fun InterpolationInspectorPane(
         curvePoints: List<com.example.model.KeyCurvePoint>?,
         bezier: com.example.model.CubicBezier?,
         explicitStartOffsetMs: Long?
-    ) -> Unit
+    ) -> Unit,
+    onApplyToAll: (
+        targetId: String,
+        ease: com.example.model.KeyframeEase,
+        curvePoints: List<com.example.model.KeyCurvePoint>?,
+        bezier: com.example.model.CubicBezier?,
+        applyWholeClip: Boolean
+    ) -> Unit = { _, _, _, _, _ -> }
 ) {
     val colors = LocalGradenColors.current
     val keyframedEffects = remember(clip.effects) {
@@ -973,6 +1030,9 @@ private fun InterpolationInspectorPane(
                         onApply = { ease, pts, bez ->
                             onSetEffectEase(activeEffect.id, ease, pts, bez, segStart.timeOffsetMs)
                         },
+                        onApplyToAllKeyframes = { ease, pts, bez, wholeClip ->
+                            onApplyToAll(activeEffect.id, ease, pts, bez, wholeClip)
+                        },
                         testTagPrefix = "interp_effect_curve"
                     )
                 }
@@ -997,7 +1057,7 @@ private fun InterpolationInspectorPane(
                         color = colors.textPrimary
                     )
                     Text(
-                        text = "Add two or more transform keyframes on this clip (in Xform or Key), or pick a keyframed effect above.",
+                        text = "Add two or more transform keyframes on this clip (in Xform), or pick a keyframed effect above.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary
                     )
@@ -1088,6 +1148,9 @@ private fun InterpolationInspectorPane(
                                 onSeek(clip.startTimeMs + seg.first.timeOffsetMs)
                             }
                             onSetGeneralEase(ease, pts, bez)
+                        },
+                        onApplyToAllKeyframes = { ease, pts, bez, wholeClip ->
+                            onApplyToAll("__GENERAL__", ease, pts, bez, wholeClip)
                         },
                         testTagPrefix = "interp_general_curve"
                     )
@@ -1497,6 +1560,7 @@ private fun EffectDetailPane(
     onRemove: () -> Unit,
     onUpdateIntensity: (Float) -> Unit,
     onUpdateParams: (Float?, Float?, Float?, String?) -> Unit,
+    onUpdateStyle: (Long?, Float?) -> Unit = { _, _ -> },
     onUpdateRange: (Long, Long) -> Unit,
     onToggleKeyframe: () -> Unit,
     onPrevKeyframe: () -> Unit,
@@ -1736,6 +1800,102 @@ private fun EffectDetailPane(
                         )
                     }
                 }
+            }
+        }
+
+        if (effect.type == EffectType.DROP_SHADOW) {
+            var showShadowColorDialog by remember { mutableStateOf(false) }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Shadow Color", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                    val sAlpha = ((effect.colorHex ushr 24) and 0xFF).toInt()
+                    val badge = if (sAlpha == 0) "Transparent"
+                    else String.format(java.util.Locale.US, "#%06X", (effect.colorHex.toInt() and 0xFFFFFF))
+                    Text(badge, style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    listOf(
+                        0xFF000000L, // Pure Black
+                        0xFF1E293BL, // Slate
+                        0xFFFFFFFFL, // White Glow
+                        0xFF3B82F6L, // Blue Glow
+                        0xFFEC4899L, // Neon Pink Glow
+                        0xFFF59E0BL  // Warm Amber Glow
+                    ).forEach { hex ->
+                        val isSel = effect.colorHex == hex
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(Color(hex))
+                                .border(if (isSel) 2.2.dp else 0.8.dp, if (isSel) accentColor else colors.border, CircleShape)
+                                .clickable { onUpdateStyle(hex, null) }
+                                .testTag("shadow_color_${hex.toString(16)}")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.cardHigh)
+                            .border(0.8.dp, accentColor.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                            .clickable { showShadowColorDialog = true }
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                            .testTag("shadow_color_custom"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(Icons.Rounded.ColorLens, contentDescription = "Custom shadow color", tint = accentColor, modifier = Modifier.size(14.dp))
+                        Text("Custom", style = MaterialTheme.typography.labelSmall, color = accentColor)
+                    }
+                }
+
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Shadow Angle", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                        Text("${effect.angleDeg.toInt()}°", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                    }
+                    Slider(
+                        value = effect.angleDeg.coerceIn(0f, 360f),
+                        onValueChange = { onUpdateStyle(null, it) },
+                        valueRange = 0f..360f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = accentColor,
+                            activeTrackColor = accentColor,
+                            inactiveTrackColor = colors.border
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("shadow_angle_slider")
+                    )
+                }
+            }
+
+            if (showShadowColorDialog) {
+                CustomColorPickerDialog(
+                    title = "Custom Shadow Color",
+                    initialHex = effect.colorHex,
+                    onDismiss = { showShadowColorDialog = false },
+                    onSelect = { chosen ->
+                        onUpdateStyle(chosen, null)
+                        showShadowColorDialog = false
+                    }
+                )
             }
         }
 
@@ -2288,7 +2448,8 @@ private fun TransformInspectorPane(
     onNextKeyframe: () -> Unit,
     onResetTransform: () -> Unit,
     onCycleSpeed: () -> Unit = {},
-    onUpdateSpeedCurve: (Boolean, com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?) -> Unit = { _, _, _, _ -> }
+    onUpdateSpeedCurve: (Boolean, com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?) -> Unit = { _, _, _, _ -> },
+    viewportMode: com.example.model.ViewportMode = com.example.model.ViewportMode.MODE_2D
 ) {
     val colors = LocalGradenColors.current
     val eval = TransformMath.evaluateAt(clip, playheadMs).clampedCrop()
@@ -2353,6 +2514,68 @@ private fun TransformInspectorPane(
             onResetValue = { onUpdateTransform(eval.copy(offsetY = 0f)) },
             testTagPrefix = "transform_pos_y"
         )
+        if (viewportMode == com.example.model.ViewportMode.MODE_3D) {
+            KeyframeableSliderRow(
+                label = "Depth Y (Front/Back)",
+                valueText = String.format(Locale.US, "%+.2f", eval.depthY),
+                value = eval.depthY,
+                valueRange = -2.0f..2.0f,
+                hasKeyframeHere = hasKfHere,
+                keyframeCount = clip.keyframes.size,
+                accentColor = Color(0xFF22C55E),
+                onValueChange = { onUpdateTransform(eval.copy(depthY = it, zDepth = it)) },
+                onToggleKeyframe = onToggleKeyframe,
+                onPrevKeyframe = onPrevKeyframe,
+                onNextKeyframe = onNextKeyframe,
+                onResetValue = { onUpdateTransform(eval.copy(depthY = 0f, zDepth = 0f)) },
+                testTagPrefix = "transform_depth_y"
+            )
+            KeyframeableSliderRow(
+                label = "Position Z (Up/Down)",
+                valueText = String.format(Locale.US, "%+.2f", eval.posZ),
+                value = eval.posZ,
+                valueRange = -2.0f..2.0f,
+                hasKeyframeHere = hasKfHere,
+                keyframeCount = clip.keyframes.size,
+                accentColor = Color(0xFF3B82F6),
+                onValueChange = { onUpdateTransform(eval.copy(posZ = it)) },
+                onToggleKeyframe = onToggleKeyframe,
+                onPrevKeyframe = onPrevKeyframe,
+                onNextKeyframe = onNextKeyframe,
+                onResetValue = { onUpdateTransform(eval.copy(posZ = 0f)) },
+                testTagPrefix = "transform_pos_z"
+            )
+            KeyframeableSliderRow(
+                label = "Pitch X (Tilt)",
+                valueText = String.format(Locale.US, "%.1f°", eval.rotXDeg),
+                value = eval.rotXDeg,
+                valueRange = -180f..180f,
+                hasKeyframeHere = hasKfHere,
+                keyframeCount = clip.keyframes.size,
+                accentColor = Color(0xFFEF4444),
+                onValueChange = { onUpdateTransform(eval.copy(rotXDeg = it)) },
+                onToggleKeyframe = onToggleKeyframe,
+                onPrevKeyframe = onPrevKeyframe,
+                onNextKeyframe = onNextKeyframe,
+                onResetValue = { onUpdateTransform(eval.copy(rotXDeg = 0f)) },
+                testTagPrefix = "transform_rot_x"
+            )
+            KeyframeableSliderRow(
+                label = "Roll Y (Bank)",
+                valueText = String.format(Locale.US, "%.1f°", eval.rotYDeg),
+                value = eval.rotYDeg,
+                valueRange = -180f..180f,
+                hasKeyframeHere = hasKfHere,
+                keyframeCount = clip.keyframes.size,
+                accentColor = Color(0xFF22C55E),
+                onValueChange = { onUpdateTransform(eval.copy(rotYDeg = it)) },
+                onToggleKeyframe = onToggleKeyframe,
+                onPrevKeyframe = onPrevKeyframe,
+                onNextKeyframe = onNextKeyframe,
+                onResetValue = { onUpdateTransform(eval.copy(rotYDeg = 0f)) },
+                testTagPrefix = "transform_rot_y"
+            )
+        }
         KeyframeableSliderRow(
             label = "Scale",
             valueText = "${(eval.scale * 100).toInt()}%",
@@ -3681,6 +3904,7 @@ private fun effectIcon(type: EffectType): ImageVector = when (type) {
     EffectType.CAMERA_SHAKE -> Icons.Rounded.Tv
     EffectType.LIGHT_WRAP -> Icons.Rounded.AutoFixHigh
     EffectType.EDGE_COLOR_MATCH -> Icons.Rounded.Colorize
+    EffectType.DROP_SHADOW -> Icons.Rounded.Layers
     EffectType.EQ_PARAMETRIC -> Icons.Rounded.Equalizer
     EffectType.NOISE_REDUCTION -> Icons.Rounded.NoiseControlOff
     EffectType.NOISE_GATE -> Icons.Rounded.NoiseControlOff
@@ -3721,6 +3945,7 @@ private fun effectBadgeColor(type: EffectType): Color = when (type) {
     EffectType.LIGHT_RAYS, EffectType.LENS_FLARE, EffectType.HALATION -> Color(0xFFFBBF24)
     EffectType.DISPLACEMENT, EffectType.CAMERA_SHAKE -> Color(0xFFF472B6)
     EffectType.LIGHT_WRAP, EffectType.EDGE_COLOR_MATCH -> Color(0xFF34D399)
+    EffectType.DROP_SHADOW -> Color(0xFF64748B)
 }
 
 private fun presetsForEffect(type: EffectType): List<EffectPreset> {
@@ -3733,6 +3958,13 @@ private fun presetsForEffect(type: EffectType): List<EffectPreset> {
             EffectPreset("Crisp", 0.60f, 0.42f, 0.18f),
             EffectPreset("Detail Pop", 0.78f, 0.55f, 0.10f),
             EffectPreset("Ultra Sharp", 0.95f, 0.72f, 0.05f)
+        )
+        type == EffectType.DROP_SHADOW -> listOf(
+            EffectPreset("Subtle", 0.35f, 0.28f, 0.14f),
+            EffectPreset("Studio", 0.58f, 0.46f, 0.28f),
+            EffectPreset("Floating", 0.68f, 0.72f, 0.48f),
+            EffectPreset("Deep Drop", 0.88f, 0.58f, 0.66f),
+            EffectPreset("Crisp Offset", 0.92f, 0.05f, 0.35f)
         )
         else -> listOf(
             EffectPreset("Subtle", 0.30f, 0.40f, 0.30f),

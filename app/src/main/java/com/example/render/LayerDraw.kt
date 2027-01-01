@@ -55,7 +55,7 @@ data class SourceRef(
     val speed: Float
 ) {
     val isPicture: Boolean get() = mediaType == MediaType.VIDEO || mediaType == MediaType.IMAGE
-    val isOverlay: Boolean get() = mediaType == MediaType.TEXT || mediaType == MediaType.CAPTION || mediaType == MediaType.SHAPE
+    val isOverlay: Boolean get() = mediaType == MediaType.TEXT || mediaType == MediaType.CAPTION || mediaType == MediaType.SHAPE || mediaType == MediaType.OBJECT_3D
 }
 
 /** A visual effect with its evaluated parameters at [localMs]. */
@@ -64,7 +64,9 @@ data class FxPass(
     val p1: Float,
     val p2: Float,
     val p3: Float,
-    val localMs: Long
+    val localMs: Long,
+    val colorHex: Long = 0xFF000000L,
+    val angleDeg: Float = 135f
 )
 
 enum class TransitionRole { FROM, TO }

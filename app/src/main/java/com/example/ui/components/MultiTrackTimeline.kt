@@ -41,8 +41,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -238,6 +240,9 @@ fun MultiTrackTimeline(
     easePanelClipId: String? = null,
     onSetKeyframeEase: (String, com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?) -> Unit = { _, _, _, _ -> },
     onCloseEasePanel: () -> Unit = {},
+    markers: List<com.example.model.TimelineMarker> = emptyList(),
+    onOpenMarker: (String) -> Unit = {},
+    onExpand3DParts: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalGradenColors.current
@@ -331,6 +336,8 @@ fun MultiTrackTimeline(
             MediaType.AUDIO -> TrackCategory.AUDIO
             MediaType.TEXT, MediaType.CAPTION -> TrackCategory.TEXT
             MediaType.SHAPE -> TrackCategory.SHAPE
+            MediaType.OBJECT_3D -> TrackCategory.OBJECT_3D
+            MediaType.CAMERA_3D -> TrackCategory.CAMERA
             MediaType.IMAGE, MediaType.VIDEO -> TrackCategory.VIDEO
         }
         internalDragHoverSlot != null -> internalDragHoverSlot?.second
@@ -486,6 +493,26 @@ fun MultiTrackTimeline(
                                         color = colors.textMuted,
                                         modifier = Modifier.offset(x = xDp + 2.dp, y = 2.dp)
                                     )
+                                }
+                                // Clickable Timeline Marker Pins (for notes & camera programming)
+                                markers.forEach { marker ->
+                                    val mxDp = with(density) { ((marker.timeMs / 1000f) * zoomPxPerSec).toDp() }
+                                    Box(
+                                        modifier = Modifier
+                                            .offset(x = mxDp - 10.dp, y = 0.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(Color(marker.colorHex))
+                                            .clickable { onOpenMarker(marker.id) }
+                                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                                            .testTag("timeline_marker_${marker.id}")
+                                    ) {
+                                        Text(
+                                            text = marker.label.take(6),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.Black,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
                             Spacer(modifier = Modifier.width(halfViewportDp))
@@ -719,7 +746,8 @@ fun MultiTrackTimeline(
                                                         onDragHoverChange = { hover -> internalDragHoverSlot = hover },
                                                         onCommitMove = onMoveClipWithTrack,
                                                         onTrimDelta = { dStart, dEnd -> onTrimClip(clip.id, dStart, dEnd) },
-                                                        onTrimEnd = onClearDragSnapPreview
+                                                        onTrimEnd = onClearDragSnapPreview,
+                                                        onExpand3DParts = { onExpand3DParts(clip.id) }
                                                     )
                                                 }
                                             }
@@ -872,6 +900,8 @@ private fun TrackHeaderCell(
         TrackCategory.AUDIO -> colors.audioGreen
         TrackCategory.TEXT -> colors.textPurple
         TrackCategory.SHAPE -> colors.accent
+        TrackCategory.OBJECT_3D -> Color(0xFF60A5FA)
+        TrackCategory.CAMERA -> Color(0xFFFBBF24)
         TrackCategory.VIDEO -> colors.clipBlue
     }
     Box(
@@ -1169,7 +1199,8 @@ private fun TimelineClipBlock(
     onDragHoverChange: (Pair<Int, TrackCategory>?) -> Unit,
     onCommitMove: (String, Long, Int) -> Unit,
     onTrimDelta: (Long, Long) -> Unit,
-    onTrimEnd: () -> Unit = {}
+    onTrimEnd: () -> Unit = {},
+    onExpand3DParts: () -> Unit = {}
 ) {
     val colors = LocalGradenColors.current
     val density = LocalDensity.current
@@ -1222,6 +1253,8 @@ private fun TimelineClipBlock(
         clip.type == MediaType.AUDIO -> colors.audioGreen
         clip.type == MediaType.TEXT || clip.type == MediaType.CAPTION -> colors.textPurple
         clip.type == MediaType.SHAPE -> colors.accent.copy(alpha = 0.7f)
+        clip.type == MediaType.OBJECT_3D -> Color(0xFF60A5FA)
+        clip.type == MediaType.CAMERA_3D -> Color(0xFFFBBF24)
         else -> colors.clipBlue
     }
 
@@ -1229,6 +1262,8 @@ private fun TimelineClipBlock(
         MediaType.AUDIO -> colors.audioGreenContainer
         MediaType.TEXT, MediaType.CAPTION -> colors.cardHigh
         MediaType.SHAPE -> colors.accentContainer
+        MediaType.OBJECT_3D -> Color(0xFF1E3A5F)
+        MediaType.CAMERA_3D -> Color(0xFF423210)
         else -> colors.clipBlueContainer
     }
 
@@ -1798,6 +1833,8 @@ private fun TimelineClipBlock(
                 MediaType.CAPTION -> Icons.Rounded.ClosedCaption to colors.textPurple
                 MediaType.TEXT -> Icons.Rounded.Title to colors.textPurple
                 MediaType.SHAPE -> Icons.Rounded.Category to colors.accent
+                MediaType.OBJECT_3D -> Icons.Rounded.ViewInAr to Color(0xFF60A5FA)
+                MediaType.CAMERA_3D -> Icons.Rounded.Videocam to Color(0xFFFBBF24)
                 else -> Icons.Rounded.Layers to colors.accent
             }
             Row(
@@ -1950,6 +1987,20 @@ private fun TimelineClipBlock(
                 testTag = "context_menu_effects",
                 onClick = onEffects
             )
+            if (clip.object3D != null && clip.object3D.parts.size > 1 && clip.object3D.activePartFilterId == null) {
+                ContextMenuActionItem(
+                    label = "Expand Parts (${clip.object3D.parts.size})",
+                    subtitle = "Create parented child tracks",
+                    icon = Icons.Rounded.AccountTree,
+                    iconTint = Color(0xFF60A5FA),
+                    labelColor = Color(0xFF60A5FA),
+                    testTag = "context_menu_expand_3d_parts",
+                    onClick = {
+                        onDismissMenu()
+                        onExpand3DParts()
+                    }
+                )
+            }
             ContextMenuActionItem(
                 label = "Copy Effects",
                 icon = Icons.Rounded.ContentCopy,

@@ -40,7 +40,7 @@ object RenderMath {
         clip.type == MediaType.VIDEO || clip.type == MediaType.IMAGE
 
     fun isOverlay(clip: TimelineClip): Boolean =
-        clip.type == MediaType.TEXT || clip.type == MediaType.CAPTION || clip.type == MediaType.SHAPE
+        clip.type == MediaType.TEXT || clip.type == MediaType.CAPTION || clip.type == MediaType.SHAPE || clip.type == MediaType.OBJECT_3D
 
     fun localMs(clip: TimelineClip, timelineMs: Long): Long =
         (timelineMs - clip.startTimeMs).coerceIn(0L, clip.durationMs)
@@ -52,10 +52,14 @@ object RenderMath {
     fun sourceTimeMs(clip: TimelineClip, timelineMs: Long): Long =
         TransformMath.computeSourceFrameMs(clip, timelineMs)
 
-    /** Keyframed transform plus the zoom-drift effect, clamped exactly as the preview does. */
-    fun transformAt(clip: TimelineClip, timelineMs: Long): com.example.model.ClipTransform {
+    /** Keyframed transform plus parented rigging, procedural motion, and zoom-drift effect. */
+    fun transformAt(
+        clip: TimelineClip,
+        timelineMs: Long,
+        allClips: List<TimelineClip> = listOf(clip)
+    ): com.example.model.ClipTransform {
         val local = localMs(clip, timelineMs)
-        var t = TransformMath.evaluateAt(clip, timelineMs)
+        var t = TransformMath.resolveParentedTransform(clip, allClips, timelineMs)
         var zoom = 0f
         for (e in clip.effects) {
             if (e.enabled && e.type == EffectType.ZOOM_DRIFT && local in e.rangeStartMs..e.rangeEndMs) {
@@ -68,18 +72,26 @@ object RenderMath {
         return t
     }
 
-    /** Enabled visual effects inside their range, at their evaluated parameters. */
-    fun fxAt(clip: TimelineClip, timelineMs: Long): List<FxPass> {
+    /** Enabled visual effects inside their range, plus automatic velocity-driven motion blur. */
+    fun fxAt(
+        clip: TimelineClip,
+        timelineMs: Long,
+        allClips: List<TimelineClip> = listOf(clip)
+    ): List<FxPass> {
         val local = localMs(clip, timelineMs)
-        val out = ArrayList<FxPass>(clip.effects.size)
+        val out = ArrayList<FxPass>(clip.effects.size + 1)
         for (e in clip.effects) {
             if (!e.enabled || e.type.isAudioEffect || e.type == EffectType.ZOOM_DRIFT) continue
             if (local < e.rangeStartMs || local > e.rangeEndMs) continue
             val (p1, p2, p3) = TransformMath.evaluateEffectParams(e, local)
-            // No intensity skip here: several effects (blur radius, grain size, chroma
-            // tolerance) stay visible via p2/p3 even at low intensity, and skipping the pass
-            // entirely made those effects vanish from exports.
-            out += FxPass(e.type, p1, p2, p3, local)
+            out += FxPass(e.type, p1, p2, p3, local, colorHex = e.colorHex, angleDeg = e.angleDeg)
+        }
+        if (clip.motionBlurAmount > 0.01f) {
+            val (velSpeed, velAngle01) = TransformMath.estimateVelocity(clip, allClips, timelineMs)
+            if (velSpeed > 0.015f) {
+                val shutter = (velSpeed * clip.motionBlurAmount.coerceIn(0f, 1.5f)).coerceIn(0.05f, 1f)
+                out += FxPass(EffectType.MOTION_BLUR, shutter, velAngle01, 0.85f, local)
+            }
         }
         return out
     }
@@ -109,7 +121,7 @@ object RenderMath {
         for (track in visibleTracks(project)) {
             val clips = byTrack[track.id].orEmpty().sortedBy { it.startTimeMs }
             if (clips.isEmpty()) continue
-            val clip = clips.firstOrNull { timelineMs >= it.startTimeMs && timelineMs < it.endTimeMs }
+            val clip = clips.firstOrNull { !it.isNullController && timelineMs >= it.startTimeMs && timelineMs < it.endTimeMs }
                 ?: continue
 
             val pair = transitionFor(clips, clip, timelineMs)
@@ -268,7 +280,8 @@ object RenderMath {
         bypassGradeForClipId: String?,
         transition: TransitionDraw?
     ): LayerDraw? {
-        var transform = transformAt(clip, timelineMs)
+        if (clip.isNullController) return null
+        var transform = transformAt(clip, timelineMs, project.clips)
         val local = localMs(clip, timelineMs)
 
         // Apply stabilization corrective delta & auto-zoom border crop if analyzed
@@ -352,7 +365,7 @@ object RenderMath {
             transform = transform,
             opacity = transform.opacity.coerceIn(0f, 1f),
             grade = gradeAt(clip, bypassGradeForClipId),
-            fx = fxAt(clip, timelineMs),
+            fx = fxAt(clip, timelineMs, project.clips),
             chromaKeyHex = clip.chromaKeyColorHex,
             masks = masksAt(clip, timelineMs),
             transition = transition,

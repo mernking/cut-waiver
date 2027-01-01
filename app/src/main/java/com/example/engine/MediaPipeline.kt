@@ -757,6 +757,8 @@ object MediaPipeline {
                 MediaType.AUDIO -> "audio_${System.currentTimeMillis() % 10000}.m4a"
                 MediaType.IMAGE -> if (isGifByHint) "anim_${System.currentTimeMillis() % 10000}.gif" else "still_${System.currentTimeMillis() % 10000}.jpg"
                 MediaType.SHAPE -> "shape_${System.currentTimeMillis() % 10000}.png"
+                MediaType.OBJECT_3D -> "object3d_${System.currentTimeMillis() % 10000}.obj"
+                MediaType.CAMERA_3D -> "camera_${System.currentTimeMillis() % 10000}"
                 MediaType.TEXT -> "Title"
                 MediaType.CAPTION -> "Caption"
             }
@@ -765,6 +767,8 @@ object MediaPipeline {
             MediaType.VIDEO -> "mp4"
             MediaType.AUDIO -> "m4a"
             MediaType.SHAPE -> "png"
+            MediaType.OBJECT_3D -> "obj"
+            MediaType.CAMERA_3D -> "cam"
             MediaType.IMAGE -> if (isGifByHint) "gif" else "jpg"
             else -> "jpg"
         })
@@ -1113,6 +1117,70 @@ object MediaPipeline {
             .let { lastVideoIdx -> if (lastVideoIdx >= 0) lastVideoIdx + 1 else 0 }
         val baseTracks = trackOrder.subList(0, firstOverlayIdx)
         val overlayTracks = trackOrder.subList(firstOverlayIdx, trackOrder.size)
+
+        if (project.effectiveViewportMode == com.example.model.ViewportMode.MODE_3D) {
+            val cameraState = com.example.engine.scene3d.MarkerCameraMath.resolveAt(playheadMs, project.clips, project.markers)
+            val meshes = mutableListOf<com.example.engine.scene3d.SceneMeshItem>()
+            val quads = mutableListOf<com.example.engine.scene3d.SceneTexturedQuadItem>()
+            val splats = mutableListOf<com.example.engine.scene3d.SceneSplatItem>()
+
+            val activeClips = project.clips.filter { playheadMs >= it.startTimeMs && playheadMs < it.endTimeMs }
+            for (clip in activeClips) {
+                val tf = evaluateEffectsAndTransform(clip, playheadMs)
+                if (tf.opacity <= 0.01f) continue
+                if (clip.type == com.example.model.MediaType.OBJECT_3D) {
+                    val spec = clip.object3D ?: com.example.model.Object3DSpec()
+                    val partMeshes = com.example.engine.scene3d.Scene3DRenderer.resolveMeshesForSpec(spec)
+                    if (partMeshes.isNotEmpty()) {
+                        meshes.add(
+                            com.example.engine.scene3d.SceneMeshItem(
+                                clipId = clip.id,
+                                meshes = partMeshes,
+                                modelMat = com.example.engine.scene3d.Scene3DRasterizer.clipTransformToModelMat(tf),
+                                role = spec.role,
+                                castShadows = spec.castShadows,
+                                receiveShadows = spec.receiveShadows,
+                                wallHoldout = spec.wallHoldout,
+                                shadowOpacity = spec.shadowOpacity,
+                                metallic = spec.metallic,
+                                roughness = spec.roughness,
+                                wireframe = spec.wireframe,
+                                overrideColorHex = if (spec.primitive != com.example.model.Primitive3DType.IMPORTED) spec.colorHex else null,
+                                opacity = tf.opacity
+                            )
+                        )
+                    }
+                } else if (clip.type == com.example.model.MediaType.VIDEO || clip.type == com.example.model.MediaType.IMAGE || clip.type == com.example.model.MediaType.TEXT || clip.type == com.example.model.MediaType.CAPTION || clip.type == com.example.model.MediaType.SHAPE) {
+                    val srcBmp = renderSingleClipToCanvas(context, clip, playheadMs, outW, outH, decodeProxyMode, bypassGradeForClipId, fastPlaybackMode)
+                    if (srcBmp != null) {
+                        quads.add(
+                            com.example.engine.scene3d.Scene3DRenderer.bitmapToTexturedQuad(
+                                clipId = clip.id,
+                                src = srcBmp,
+                                transform = tf,
+                                canvasW = outW,
+                                canvasH = outH
+                            )
+                        )
+                    }
+                }
+            }
+            for (cloud in project.splatClouds) {
+                val pts = com.example.engine.scene3d.GaussianSplatTracker.getCachedSplats(cloud.id)
+                pts.forEach { sp ->
+                    splats.add(com.example.engine.scene3d.SceneSplatItem(sp, cloud.splatScale, cloud.opacity))
+                }
+            }
+
+            return@withContext com.example.engine.scene3d.Scene3DRenderer.renderWorldSceneBitmap(
+                width = outW,
+                height = outH,
+                cameraState = cameraState,
+                meshes = meshes,
+                quads = quads,
+                splats = splats
+            )
+        }
 
         val output = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)
@@ -1479,7 +1547,7 @@ object MediaPipeline {
             it.enabled && clipLocalTimelineMs in it.rangeStartMs..it.rangeEndMs
         }
         val aiMatteProvider: ((Bitmap) -> FloatArray)? = if (activeMasks.any { it.type == MaskType.MAGIC_AI }) {
-            { bmp -> OnnxSpeechAndMaskEngine.computeMagicSubjectMatte(context, bmp) }
+            { bmp -> OnnxSpeechAndMaskEngine.computeVideoMagicSubjectMatte(context, clip.id, clipLocalTimelineMs, bmp) }
         } else null
 
         val applyGrade = clip.id != bypassGradeForClipId && !clip.colorGrade.isNeutral
@@ -1507,7 +1575,15 @@ object MediaPipeline {
         val gpuFxPasses = activeVisualFx.mapNotNull { fx ->
             val (p1, p2, p3) = TransformMath.evaluateEffectParams(fx, clipLocalTimelineMs)
             if (fx.type != EffectType.CHROMA_KEY && p1 <= 0.005f) null
-            else GpuPreviewCompositor.GpuFxPass(fx.type, p1, p2, p3, clip.chromaKeyColorHex, clipLocalTimelineMs)
+            else GpuPreviewCompositor.GpuFxPass(
+                type = fx.type,
+                p1 = p1,
+                p2 = p2,
+                p3 = p3,
+                keyColorHex = if (fx.type == EffectType.DROP_SHADOW) fx.colorHex else clip.chromaKeyColorHex,
+                localMs = clipLocalTimelineMs,
+                angleDeg = fx.angleDeg
+            )
         }
 
         val needsGpuShading = gpuFxPasses.isNotEmpty() || (applyGrade && !fastPlaybackMode) || isolateMatte != null || cutoutMatte != null
@@ -1538,8 +1614,9 @@ object MediaPipeline {
                     p1 = p1,
                     p2 = p2,
                     p3 = p3,
-                    keyColorHex = clip.chromaKeyColorHex,
-                    localMs = clipLocalTimelineMs
+                    keyColorHex = if (fx.type == EffectType.DROP_SHADOW) fx.colorHex else clip.chromaKeyColorHex,
+                    localMs = clipLocalTimelineMs,
+                    shadowAngleDeg = fx.angleDeg
                 )
                 if (processed !== workingBmp) {
                     allocatedEffectBmp?.takeIf { it !== srcBmp }?.recycle()
@@ -1741,12 +1818,26 @@ object MediaPipeline {
         }
         if (clip.type == MediaType.SHAPE && clip.shapeSpec != null) {
             val evalSpec = ShapeAndMaskEngine.evaluateShapeAt(clip.shapeSpec, clipLocalTimelineMs)
-            val key = "shape#${clip.id}#${evalSpec.type}#${evalSpec.cornerRadiusDp}#${evalSpec.sides}#${evalSpec.innerRadiusRatio}#${evalSpec.strokeWidthDp}#${evalSpec.fillColorHex}#${evalSpec.strokeColorHex}#${evalSpec.fillAlpha}#${evalSpec.widthFraction}#${evalSpec.heightFraction}#${reqW}x$reqH"
+            val key = "shape#${clip.id}#${evalSpec.type}#${evalSpec.cornerRadiusDp}#${evalSpec.sides}#${evalSpec.innerRadiusRatio}#${evalSpec.strokeWidthDp}#${evalSpec.fillColorHex}#${evalSpec.strokeColorHex}#${evalSpec.fillAlpha}#${evalSpec.widthFraction}#${evalSpec.heightFraction}#${evalSpec.fillMode}#${evalSpec.fillGradientEndHex}#${evalSpec.fillGradientAngleDeg}#${reqW}x$reqH"
             return frameCache.get(key) ?: ShapeAndMaskEngine.renderShapeBitmap(
                 rawSpec = evalSpec,
                 localMs = clipLocalTimelineMs,
                 w = reqW,
                 h = reqH
+            ).also { frameCache.put(key, it) }
+        }
+        if (clip.type == MediaType.CAMERA_3D) return null
+        if (clip.type == MediaType.OBJECT_3D) {
+            val spec = clip.object3D ?: com.example.model.Object3DSpec()
+            val tf = TransformMath.evaluateAt(clip, clip.startTimeMs + clipLocalTimelineMs)
+            val qPos = "${(tf.offsetX * 100).toInt()}_${(tf.depthY * 100).toInt()}_${(tf.posZ * 100).toInt()}"
+            val qRot = "${tf.rotXDeg.toInt()}_${tf.rotYDeg.toInt()}_${tf.rotationDeg.toInt()}_${(tf.scale * 100).toInt()}"
+            val key = "obj3d#${clip.id}#${spec.primitive}#${spec.colorHex}#${spec.wireframe}#${spec.activePartFilterId}#$qPos#$qRot#${reqW}x$reqH"
+            return frameCache.get(key) ?: com.example.engine.scene3d.Scene3DRenderer.renderObject3DBitmap(
+                spec = spec,
+                transform = tf,
+                width = reqW.coerceIn(128, 720),
+                height = reqH.coerceIn(128, 720)
             ).also { frameCache.put(key, it) }
         }
         if (clip.type == MediaType.SHAPE && clip.uriString.isBlank()) {
@@ -1798,7 +1889,7 @@ object MediaPipeline {
         frameCache.get(cacheKey)?.let { return it }
 
         val bmp = when (clip.type) {
-            MediaType.IMAGE, MediaType.SHAPE -> {
+            MediaType.IMAGE, MediaType.SHAPE, MediaType.OBJECT_3D, MediaType.CAMERA_3D -> {
                 if (isAnimatedGifClip) {
                     decodeGifFrameAt(path, bucketMs, reqW, reqH) ?: decodeScaledBitmap(path, reqW, reqH)
                 } else {

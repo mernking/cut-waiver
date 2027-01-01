@@ -44,9 +44,14 @@ import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.CenterFocusStrong
+import androidx.compose.material.icons.rounded.AccountTree
+import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.DropdownMenu
@@ -451,6 +456,8 @@ fun ContextualBottomToolbar(
     selectedClips: List<TimelineClip>,
     isMultiSelectMode: Boolean,
     activeInspectorTab: ActiveInspectorTab,
+    isAgentMode: Boolean = false,
+    onToggleAgentClick: () -> Unit = {},
     onToggleMultiSelect: () -> Unit,
     onAddMediaClick: () -> Unit,
     onAddTextClick: () -> Unit,
@@ -477,11 +484,19 @@ fun ContextualBottomToolbar(
     onOpenAiToolsClick: (String) -> Unit = {},
     onOpenTtsClick: () -> Unit = {},
     onAudioSyncClick: () -> Unit = {},
-    onDeselectClick: () -> Unit
+    onDeselectClick: () -> Unit,
+    viewportMode: com.example.model.ViewportMode = com.example.model.ViewportMode.MODE_2D,
+    onToggleViewportMode: () -> Unit = {},
+    onAddPrimitive3D: (com.example.model.Primitive3DType) -> Unit = {},
+    onImport3DModel: () -> Unit = {},
+    onAddCamera3D: () -> Unit = {},
+    onAddMarker: () -> Unit = {},
+    onExpand3DParts: (String) -> Unit = {}
 ) {
     val colors = LocalGradenColors.current
     val primary = selectedClips.firstOrNull()
     var showShapeMenu by remember { mutableStateOf(false) }
+    var show3DMenu by remember { mutableStateOf(false) }
 
     Row(
         modifier = Modifier
@@ -501,6 +516,13 @@ fun ContextualBottomToolbar(
                 highlighted = true,
                 onClick = onAddMediaClick,
                 testTag = "toolbar_default_media"
+            )
+            ToolbarPill(
+                icon = Icons.Rounded.AutoAwesome,
+                label = "Agent",
+                highlighted = isAgentMode,
+                onClick = onToggleAgentClick,
+                testTag = "toolbar_default_agent"
             )
             ToolbarPill(
                 icon = Icons.Rounded.ContentCut,
@@ -547,6 +569,60 @@ fun ContextualBottomToolbar(
                     }
                 }
             }
+            Box {
+                ToolbarPill(
+                    icon = Icons.Rounded.ViewInAr,
+                    label = "3D Obj",
+                    highlighted = show3DMenu,
+                    onClick = { show3DMenu = true },
+                    testTag = "toolbar_default_3d_objects"
+                )
+                DropdownMenu(
+                    expanded = show3DMenu,
+                    onDismissRequest = { show3DMenu = false },
+                    containerColor = colors.panel
+                ) {
+                    com.example.model.Primitive3DType.entries
+                        .filter { it != com.example.model.Primitive3DType.IMPORTED }
+                        .forEach { prim ->
+                            DropdownMenuItem(
+                                text = { Text(prim.displayName, color = colors.textPrimary) },
+                                onClick = {
+                                    show3DMenu = false
+                                    onAddPrimitive3D(prim)
+                                },
+                                modifier = Modifier.testTag("chooser_3d_${prim.name.lowercase()}")
+                            )
+                        }
+                    DropdownMenuItem(
+                        text = { Text("Import 3D / Splat File…", color = colors.accent) },
+                        onClick = {
+                            show3DMenu = false
+                            onImport3DModel()
+                        },
+                        modifier = Modifier.testTag("chooser_3d_import")
+                    )
+                }
+            }
+            ToolbarPill(
+                icon = Icons.Rounded.Videocam,
+                label = "Camera",
+                onClick = onAddCamera3D,
+                testTag = "toolbar_default_camera"
+            )
+            ToolbarPill(
+                icon = Icons.Rounded.Flag,
+                label = "Marker",
+                onClick = onAddMarker,
+                testTag = "toolbar_default_marker"
+            )
+            ToolbarPill(
+                icon = Icons.Rounded.ViewInAr,
+                label = viewportMode.label,
+                highlighted = viewportMode == com.example.model.ViewportMode.MODE_3D,
+                onClick = onToggleViewportMode,
+                testTag = "toolbar_default_viewport_mode"
+            )
             ToolbarPill(
                 icon = Icons.Rounded.Title,
                 label = "Text",
@@ -600,6 +676,13 @@ fun ContextualBottomToolbar(
                 testTag = "toolbar_multi_done"
             )
             ToolbarPill(
+                icon = Icons.Rounded.AutoAwesome,
+                label = "Agent",
+                highlighted = isAgentMode,
+                onClick = onToggleAgentClick,
+                testTag = "toolbar_multi_agent"
+            )
+            ToolbarPill(
                 icon = Icons.Rounded.ContentCut,
                 label = "Split",
                 onClick = onSplitClick,
@@ -651,6 +734,13 @@ fun ContextualBottomToolbar(
                 highlighted = true,
                 onClick = onDeselectClick,
                 testTag = "toolbar_clip_done"
+            )
+            ToolbarPill(
+                icon = Icons.Rounded.AutoAwesome,
+                label = "Agent",
+                highlighted = isAgentMode,
+                onClick = onToggleAgentClick,
+                testTag = "toolbar_clip_agent"
             )
             ToolbarPill(
                 icon = Icons.Rounded.ContentCut,
@@ -775,6 +865,50 @@ fun ContextualBottomToolbar(
                     )
                 }
 
+                MediaType.OBJECT_3D -> {
+                    ToolbarPill(
+                        icon = Icons.Rounded.ViewInAr,
+                        label = "3D",
+                        highlighted = activeInspectorTab == ActiveInspectorTab.OBJECT_3D,
+                        onClick = { onOpenInspectorTab(ActiveInspectorTab.OBJECT_3D) },
+                        testTag = "toolbar_clip_3d"
+                    )
+                    val spec = primary.object3D
+                    if (spec != null && spec.parts.size > 1 && spec.activePartFilterId == null) {
+                        ToolbarPill(
+                            icon = Icons.Rounded.AccountTree,
+                            label = "Expand (${spec.parts.size})",
+                            highlighted = true,
+                            onClick = { onExpand3DParts(primary.id) },
+                            testTag = "toolbar_clip_expand_parts"
+                        )
+                    }
+                    ToolbarPill(
+                        icon = Icons.Rounded.Route,
+                        label = "Path",
+                        highlighted = activeInspectorTab == ActiveInspectorTab.PATH,
+                        onClick = { onOpenInspectorTab(ActiveInspectorTab.PATH) },
+                        testTag = "toolbar_clip_3d_path"
+                    )
+                }
+
+                MediaType.CAMERA_3D -> {
+                    ToolbarPill(
+                        icon = Icons.Rounded.Videocam,
+                        label = "Camera",
+                        highlighted = activeInspectorTab == ActiveInspectorTab.CAMERA,
+                        onClick = { onOpenInspectorTab(ActiveInspectorTab.CAMERA) },
+                        testTag = "toolbar_clip_camera"
+                    )
+                    ToolbarPill(
+                        icon = Icons.Rounded.Route,
+                        label = "Path",
+                        highlighted = activeInspectorTab == ActiveInspectorTab.PATH,
+                        onClick = { onOpenInspectorTab(ActiveInspectorTab.PATH) },
+                        testTag = "toolbar_clip_cam_path"
+                    )
+                }
+
                 MediaType.VIDEO, MediaType.IMAGE, MediaType.SHAPE -> {
                     if (primary.shapeSpec != null) {
                         ToolbarPill(
@@ -785,6 +919,13 @@ fun ContextualBottomToolbar(
                             testTag = "toolbar_clip_shape"
                         )
                     }
+                    ToolbarPill(
+                        icon = Icons.Rounded.Route,
+                        label = "Path",
+                        highlighted = activeInspectorTab == ActiveInspectorTab.PATH,
+                        onClick = { onOpenInspectorTab(ActiveInspectorTab.PATH) },
+                        testTag = "toolbar_clip_path"
+                    )
                     ToolbarPill(
                         icon = Icons.Rounded.AutoFixHigh,
                         label = "Effects (${primary.effects.count { it.enabled }})",

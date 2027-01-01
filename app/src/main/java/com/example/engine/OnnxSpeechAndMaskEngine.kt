@@ -1494,62 +1494,156 @@ object OnnxSpeechAndMaskEngine {
     // MAGIC SUBJECT SEGMENTATION (U2Netp ONNX + Deterministic Saliency Fallback)
     // ─────────────────────────────────────────────────────────────────────────────
 
-    fun computeMagicSubjectMatte(context: Context, bmp: Bitmap): FloatArray {
-        val status = getStatus(context)
-        if (!status.magicMaskDownloaded) {
-            return fallbackSaliencyMatte(bmp)
+    private val maskSessionLock = Any()
+    @Volatile private var cachedMaskSession: OrtSession? = null
+    @Volatile private var cachedMaskModelSignature: String? = null
+    private data class CachedMatte(val timeMs: Long, val w: Int, val h: Int, val data: FloatArray)
+    private val videoMatteCache = object : LinkedHashMap<String, CachedMatte>(24, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedMatte>?): Boolean = size > 36
+    }
+
+    private fun getOrCreateMaskSession(modelFile: File): OrtSession? {
+        val sig = "${modelFile.absolutePath}|${modelFile.length()}|${modelFile.lastModified()}"
+        synchronized(maskSessionLock) {
+            val existing = cachedMaskSession
+            if (existing != null && cachedMaskModelSignature == sig) return existing
+            runCatching { existing?.close() }
+            return runCatching {
+                val env = OrtEnvironment.getEnvironment()
+                val opts = OrtSession.SessionOptions().apply {
+                    setIntraOpNumThreads(2)
+                }
+                val created = env.createSession(modelFile.absolutePath, opts)
+                cachedMaskSession = created
+                cachedMaskModelSignature = sig
+                created
+            }.getOrNull()
         }
-        val modelFile = File(modelsDir(context), "u2netp.onnx")
-        return runCatching {
-            val env = OrtEnvironment.getEnvironment()
-            val session = env.createSession(modelFile.absolutePath)
-            val inputSize = 320
-            val resized = Bitmap.createScaledBitmap(bmp, inputSize, inputSize, true)
-            val px = IntArray(inputSize * inputSize)
-            resized.getPixels(px, 0, inputSize, 0, 0, inputSize, inputSize)
-            if (resized !== bmp) resized.recycle()
+    }
 
-            val nchw = FloatArray(3 * inputSize * inputSize)
-            val planeSize = inputSize * inputSize
-            val mean = floatArrayOf(0.485f, 0.456f, 0.406f)
-            val std = floatArrayOf(0.229f, 0.224f, 0.225f)
-            for (i in 0 until planeSize) {
-                val c = px[i]
-                nchw[i] = (((c ushr 16) and 0xFF) / 255f - mean[0]) / std[0]
-                nchw[planeSize + i] = (((c ushr 8) and 0xFF) / 255f - mean[1]) / std[1]
-                nchw[planeSize * 2 + i] = ((c and 0xFF) / 255f - mean[2]) / std[2]
-            }
+    fun clearVideoMatteCache(clipId: String? = null) {
+        synchronized(videoMatteCache) {
+            if (clipId == null) videoMatteCache.clear()
+            else videoMatteCache.keys.removeAll { it.startsWith("$clipId#") }
+        }
+    }
 
-            val inputName = session.inputNames.firstOrNull() ?: "input.1"
-            val inTensor = OnnxTensor.createTensor(
-                env,
-                FloatBuffer.wrap(nchw),
-                longArrayOf(1L, 3L, inputSize.toLong(), inputSize.toLong())
-            )
-            val result = session.run(mapOf(inputName to inTensor))
-            val outTensor = result[0] as OnnxTensor
-            val fb = outTensor.floatBuffer
-            val lowMask = FloatArray(planeSize)
-            var minV = Float.MAX_VALUE
-            var maxV = -Float.MAX_VALUE
-            for (i in 0 until planeSize) {
-                val raw = fb.get(i)
-                val sig = (1.0 / (1.0 + exp(-raw.toDouble()))).toFloat()
-                lowMask[i] = sig
-                if (sig < minV) minV = sig
-                if (sig > maxV) maxV = sig
-            }
-            val range = (maxV - minV).coerceAtLeast(1e-4f)
-            for (i in lowMask.indices) {
-                lowMask[i] = ((lowMask[i] - minV) / range).coerceIn(0f, 1f)
-            }
-            result.close()
-            inTensor.close()
-            session.close()
+    /**
+     * Video-safe Magic Subject AI matte with per-frame caching and temporal EMA smoothing
+     * to keep cutouts sharp and flicker-free across video playback and export.
+     */
+    fun computeVideoMagicSubjectMatte(
+        context: Context,
+        clipId: String,
+        localTimeMs: Long,
+        bmp: Bitmap
+    ): FloatArray {
+        val w = bmp.width.coerceAtLeast(1)
+        val h = bmp.height.coerceAtLeast(1)
+        val bucketMs = (localTimeMs / 33L) * 33L
+        val key = "$clipId#$bucketMs#${w}x$h"
 
-            upsampleBilinear(lowMask, inputSize, inputSize, bmp.width, bmp.height)
-        }.getOrElse {
-            fallbackSaliencyMatte(bmp)
+        synchronized(videoMatteCache) {
+            videoMatteCache[key]?.let { return it.data }
+        }
+
+        val fresh = computeMagicSubjectMatte(context, bmp)
+
+        // Temporal EMA smoothing with closest recent frame (<= 160ms away) for flicker-free video
+        val blended = synchronized(videoMatteCache) {
+            val neighbor = videoMatteCache.entries
+                .filter { it.key.startsWith("$clipId#") && it.value.w == w && it.value.h == h }
+                .minByOrNull { kotlin.math.abs(it.value.timeMs - localTimeMs) }
+                ?.value
+            val usePrev = neighbor != null &&
+                neighbor.data.size == fresh.size &&
+                kotlin.math.abs(neighbor.timeMs - localTimeMs) in 1L..160L
+            val result = if (usePrev && neighbor != null) {
+                FloatArray(fresh.size) { i ->
+                    val prev = neighbor.data[i]
+                    val cur = fresh[i]
+                    // Fast response on strong edges, stronger smoothing on uncertain mid-alphas
+                    val diff = kotlin.math.abs(cur - prev)
+                    val alpha = if (diff > 0.35f) 0.85f else 0.65f
+                    (cur * alpha + prev * (1f - alpha)).coerceIn(0f, 1f)
+                }
+            } else fresh
+            videoMatteCache[key] = CachedMatte(localTimeMs, w, h, result)
+            result
+        }
+        return blended
+    }
+
+    fun computeMagicSubjectMatte(context: Context, bmp: Bitmap): FloatArray {
+        val safeBmp = if (bmp.config == Bitmap.Config.ARGB_8888 && !bmp.isRecycled) bmp
+        else runCatching { bmp.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: return fallbackSaliencyMatte(bmp)
+        val ownsSafe = safeBmp !== bmp
+
+        try {
+            val status = getStatus(context)
+            if (!status.magicMaskDownloaded) {
+                return fallbackSaliencyMatte(safeBmp)
+            }
+            val modelFile = File(modelsDir(context), "u2netp.onnx")
+            val session = getOrCreateMaskSession(modelFile) ?: return fallbackSaliencyMatte(safeBmp)
+
+            return runCatching {
+                synchronized(maskSessionLock) {
+                    val env = OrtEnvironment.getEnvironment()
+                    val inputSize = 320
+                    val resized = Bitmap.createScaledBitmap(safeBmp, inputSize, inputSize, true)
+                    val px = IntArray(inputSize * inputSize)
+                    resized.getPixels(px, 0, inputSize, 0, 0, inputSize, inputSize)
+                    if (resized !== safeBmp) resized.recycle()
+
+                    val nchw = FloatArray(3 * inputSize * inputSize)
+                    val planeSize = inputSize * inputSize
+                    val mean = floatArrayOf(0.485f, 0.456f, 0.406f)
+                    val std = floatArrayOf(0.229f, 0.224f, 0.225f)
+                    for (i in 0 until planeSize) {
+                        val c = px[i]
+                        nchw[i] = (((c ushr 16) and 0xFF) / 255f - mean[0]) / std[0]
+                        nchw[planeSize + i] = (((c ushr 8) and 0xFF) / 255f - mean[1]) / std[1]
+                        nchw[planeSize * 2 + i] = ((c and 0xFF) / 255f - mean[2]) / std[2]
+                    }
+
+                    val inputName = session.inputNames.firstOrNull() ?: "input.1"
+                    val inTensor = OnnxTensor.createTensor(
+                        env,
+                        FloatBuffer.wrap(nchw),
+                        longArrayOf(1L, 3L, inputSize.toLong(), inputSize.toLong())
+                    )
+                    val result = session.run(mapOf(inputName to inTensor))
+                    val outTensor = result[0] as OnnxTensor
+                    val fb = outTensor.floatBuffer
+                    val lowMask = FloatArray(planeSize)
+                    var minV = Float.MAX_VALUE
+                    var maxV = -Float.MAX_VALUE
+                    for (i in 0 until planeSize) {
+                        val raw = fb.get(i)
+                        val sig = (1.0 / (1.0 + exp(-raw.toDouble()))).toFloat()
+                        lowMask[i] = sig
+                        if (sig < minV) minV = sig
+                        if (sig > maxV) maxV = sig
+                    }
+                    // Stable contrast mapping: avoid amplifying empty/static frame noise
+                    val span = maxV - minV
+                    if (span > 0.22f) {
+                        for (i in lowMask.indices) {
+                            val norm = ((lowMask[i] - minV) / span).coerceIn(0f, 1f)
+                            lowMask[i] = (lowMask[i] * 0.45f + norm * 0.55f).coerceIn(0f, 1f)
+                        }
+                    }
+                    result.close()
+                    inTensor.close()
+
+                    upsampleBilinear(lowMask, inputSize, inputSize, safeBmp.width, safeBmp.height)
+                }
+            }.getOrElse {
+                fallbackSaliencyMatte(safeBmp)
+            }
+        } finally {
+            if (ownsSafe) runCatching { safeBmp.recycle() }
         }
     }
 

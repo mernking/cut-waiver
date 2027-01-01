@@ -54,6 +54,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.rounded.AutoAwesome
 import com.example.engine.CompositingMathEngine
 import com.example.model.BlendMode
 import com.example.model.ClipTransform
@@ -61,8 +62,11 @@ import com.example.model.CornerPinSpec
 import com.example.model.FrameInterpolationMode
 import com.example.model.LiquifyTool
 import com.example.model.MatteMode
+import com.example.model.MediaType
 import com.example.model.MeshWarpSpec
+import com.example.model.MotionBehaviorType
 import com.example.model.MotionTrackerSpec
+import com.example.model.ProceduralMotionSpec
 import com.example.model.ReframeMode
 import com.example.model.RotoRefinement
 import com.example.model.StabilizationSpec
@@ -89,7 +93,13 @@ fun ProTrackingAndCompositingPanel(
     onUpdateTransform3D: (ClipTransform) -> Unit,
     onUpdateVirtualCamera3D: (VirtualCamera3D) -> Unit,
     onAddAdjustmentLayerTrack: () -> Unit,
-    onAnalyzeReelsReframe: (ReframeMode) -> Unit
+    onAnalyzeReelsReframe: (ReframeMode) -> Unit,
+    onUpdateParentClipId: (String?) -> Unit = {},
+    onToggleNullController: (Boolean) -> Unit = {},
+    onUpdateProceduralMotion: (ProceduralMotionSpec) -> Unit = {},
+    onUpdateMotionBlur: (Float) -> Unit = {},
+    viewportMode: com.example.model.ViewportMode = com.example.model.ViewportMode.MODE_2D,
+    onRunSplatTrack: () -> Unit = {}
 ) {
     val colors = LocalGradenColors.current
     val roto = clip.roto ?: RotoRefinement()
@@ -296,15 +306,25 @@ fun ProTrackingAndCompositingPanel(
                 modifier = Modifier.testTag("camera3d_enable_switch")
             )
         }
-        CompactSliderRow(
-            label = "Layer Z-Depth",
-            value = ((clip.transform.zDepth + 1.5f) / 3f).coerceIn(0f, 1f),
-            valueLabel = String.format(Locale.US, "%+.2f", clip.transform.zDepth)
-        ) {
-            onUpdateTransform3D(clip.transform.copy(zDepth = (it * 3f - 1.5f)))
+        if (viewportMode == com.example.model.ViewportMode.MODE_3D) {
+            CompactSliderRow(
+                label = "Z (Up / Down)",
+                value = ((clip.transform.posZ + 1.5f) / 3f).coerceIn(0f, 1f),
+                valueLabel = String.format(Locale.US, "%+.2f", clip.transform.posZ)
+            ) {
+                onUpdateTransform3D(clip.transform.copy(posZ = (it * 3f - 1.5f)))
+            }
+            CompactSliderRow(
+                label = "Y (Front / Back Depth)",
+                value = ((clip.transform.depthY + 1.5f) / 3f).coerceIn(0f, 1f),
+                valueLabel = String.format(Locale.US, "%+.2f", clip.transform.depthY)
+            ) {
+                val dy = it * 3f - 1.5f
+                onUpdateTransform3D(clip.transform.copy(depthY = dy, zDepth = dy))
+            }
         }
-        if (virtualCamera3D.enabled) {
-            CompactSliderRow("Camera Dolly Z", ((virtualCamera3D.posZ + 1.2f) / 2.4f).coerceIn(0f, 1f), String.format(Locale.US, "%+.2f", virtualCamera3D.posZ)) {
+        if (virtualCamera3D.enabled && viewportMode == com.example.model.ViewportMode.MODE_3D) {
+            CompactSliderRow("Camera Dolly Z (Up)", ((virtualCamera3D.posZ + 1.2f) / 2.4f).coerceIn(0f, 1f), String.format(Locale.US, "%+.2f", virtualCamera3D.posZ)) {
                 onUpdateVirtualCamera3D(virtualCamera3D.copy(posZ = it * 2.4f - 1.2f))
             }
             CompactSliderRow("Camera Orbit X", ((virtualCamera3D.posX + 0.6f) / 1.2f).coerceIn(0f, 1f), String.format(Locale.US, "%+.2f", virtualCamera3D.posX)) {
@@ -313,6 +333,109 @@ fun ProTrackingAndCompositingPanel(
             CompactSliderRow("Camera Yaw", ((virtualCamera3D.rotYDeg + 35f) / 70f).coerceIn(0f, 1f), "${virtualCamera3D.rotYDeg.toInt()}°") {
                 onUpdateVirtualCamera3D(virtualCamera3D.copy(rotYDeg = it * 70f - 35f))
             }
+        }
+
+        if (clip.type == MediaType.VIDEO) {
+            HorizontalDivider(color = colors.borderSubtle)
+            SectionHeader(icon = Icons.Rounded.AutoAwesome, title = "Gaussian Splat Video Tracking")
+            val splat = clip.splatCloud
+            Text(
+                text = if (splat != null) {
+                    "Tracked ${splat.pointCount} 3D splats · ${splat.keyframes.size} camera poses"
+                } else {
+                    "Reconstruct sparse 3D Gaussian Splats and camera trajectory from video frames."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary
+            )
+            androidx.compose.material3.Button(
+                onClick = onRunSplatTrack,
+                enabled = !isProcessingAiTask,
+                modifier = Modifier.fillMaxWidth().testTag("gaussian_splat_track_btn")
+            ) {
+                Text(if (splat != null) "Re-Track Gaussian Splats" else "Track Gaussian Splats")
+            }
+        }
+
+        HorizontalDivider(color = colors.borderSubtle)
+
+        // 8. AbsentMotion Procedural Motion, Velocity Blur & Null Parenting
+        val motionSpec = clip.proceduralMotion ?: ProceduralMotionSpec()
+        SectionHeader(icon = Icons.Rounded.AutoFixHigh, title = "AbsentMotion & Null Parent Rig")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Invisible Null Controller Layer", style = MaterialTheme.typography.bodySmall, color = colors.textPrimary)
+            Switch(
+                checked = clip.isNullController,
+                onCheckedChange = onToggleNullController,
+                colors = SwitchDefaults.colors(checkedThumbColor = colors.accent),
+                modifier = Modifier.testTag("null_controller_switch")
+            )
+        }
+        if (attachCandidates.isNotEmpty()) {
+            Text("Parent Layer (Inherits Motion)", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                SegmentedPill(
+                    label = "None",
+                    selected = clip.parentClipId == null,
+                    accentColor = colors.accent,
+                    onClick = { onUpdateParentClipId(null) },
+                    testTag = "parent_clip_none"
+                )
+                attachCandidates.take(8).forEach { candidate ->
+                    SegmentedPill(
+                        label = if (candidate.isNullController) "Null: ${candidate.name.take(10)}" else candidate.name.take(12),
+                        selected = clip.parentClipId == candidate.id,
+                        accentColor = colors.audioGreen,
+                        onClick = { onUpdateParentClipId(candidate.id) },
+                        testTag = "parent_clip_${candidate.id}"
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            MotionBehaviorType.entries.forEach { behavior ->
+                SegmentedPill(
+                    label = behavior.displayName,
+                    selected = motionSpec.type == behavior,
+                    accentColor = colors.accent,
+                    onClick = { onUpdateProceduralMotion(motionSpec.copy(type = behavior)) },
+                    testTag = "motion_behavior_${behavior.name.lowercase()}"
+                )
+            }
+        }
+        if (motionSpec.type != MotionBehaviorType.NONE) {
+            CompactSliderRow(
+                label = "Frequency",
+                value = (motionSpec.frequencyHz / 6f).coerceIn(0f, 1f),
+                valueLabel = String.format(Locale.US, "%.1f Hz", motionSpec.frequencyHz)
+            ) {
+                onUpdateProceduralMotion(motionSpec.copy(frequencyHz = (it * 6f).coerceIn(0.1f, 6f)))
+            }
+            CompactSliderRow(
+                label = "Amplitude",
+                value = (motionSpec.amplitude / 1.5f).coerceIn(0f, 1f),
+                valueLabel = "${(motionSpec.amplitude * 100).toInt()}%"
+            ) {
+                onUpdateProceduralMotion(motionSpec.copy(amplitude = (it * 1.5f).coerceIn(0f, 1.5f)))
+            }
+        }
+        CompactSliderRow(
+            label = "Velocity Motion Blur",
+            value = clip.motionBlurAmount.coerceIn(0f, 1f),
+            valueLabel = "${(clip.motionBlurAmount * 100).toInt()}%"
+        ) {
+            onUpdateMotionBlur(it.coerceIn(0f, 1f))
         }
     }
 }

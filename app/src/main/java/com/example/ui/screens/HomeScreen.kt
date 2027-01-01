@@ -2,8 +2,11 @@ package com.example.ui.screens
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,15 +41,28 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.window.Dialog
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -109,12 +125,14 @@ fun HomeScreen(
     onRenameProject: (String, String) -> Unit,
     onDuplicateProject: (String) -> Unit,
     onDeleteProject: (String) -> Unit,
+    onUpdateProjectDimensions: (projectId: String, width: Int, height: Int, aspectLabel: String, fps: Int, proxyEnabled: Boolean) -> Unit = { _, _, _, _, _, _ -> },
     onClearToast: () -> Unit
 ) {
     val colors = LocalGradenColors.current
     val snackbarHostState = remember { SnackbarHostState() }
     var actionTargetProject by remember { mutableStateOf<GradenProject?>(null) }
     var renameTargetProject by remember { mutableStateOf<GradenProject?>(null) }
+    var dimensionsTargetProject by remember { mutableStateOf<GradenProject?>(null) }
 
     LaunchedEffect(statusToast) {
         if (statusToast != null) {
@@ -432,7 +450,8 @@ fun HomeScreen(
                                 project = featuredProject,
                                 isWideLayout = isWideGrid,
                                 onClick = { onOpenProject(featuredProject.id) },
-                                onLongClick = { actionTargetProject = featuredProject }
+                                onLongClick = { actionTargetProject = featuredProject },
+                                onEditDimensions = { dimensionsTargetProject = featuredProject }
                             )
                         }
                         if (remainingProjects.isNotEmpty()) {
@@ -451,7 +470,8 @@ fun HomeScreen(
                                 RecentProjectCard(
                                     project = proj,
                                     onClick = { onOpenProject(proj.id) },
-                                    onLongClick = { actionTargetProject = proj }
+                                    onLongClick = { actionTargetProject = proj },
+                                    onEditDimensions = { dimensionsTargetProject = proj }
                                 )
                             }
                         }
@@ -496,6 +516,14 @@ fun HomeScreen(
                         onOpenProject(menuProj.id)
                     }
                     HomeMenuActionRow(
+                        icon = Icons.Rounded.AspectRatio,
+                        label = "Dimensions & FPS",
+                        tint = colors.textPrimary
+                    ) {
+                        actionTargetProject = null
+                        dimensionsTargetProject = menuProj
+                    }
+                    HomeMenuActionRow(
                         icon = Icons.Rounded.Edit,
                         label = "Rename project",
                         tint = colors.textPrimary
@@ -525,6 +553,18 @@ fun HomeScreen(
                 TextButton(onClick = { actionTargetProject = null }) {
                     Text("Close", color = colors.textSecondary)
                 }
+            }
+        )
+    }
+
+    val dimTarget = dimensionsTargetProject
+    if (dimTarget != null) {
+        ProjectDimensionsDialog(
+            project = dimTarget,
+            onDismiss = { dimensionsTargetProject = null },
+            onSave = { w, h, label, fps, proxy ->
+                onUpdateProjectDimensions(dimTarget.id, w, h, label, fps, proxy)
+                dimensionsTargetProject = null
             }
         )
     }
@@ -574,13 +614,254 @@ fun HomeScreen(
     }
 }
 
+@Composable
+private fun ProjectDimensionsDialog(
+    project: GradenProject,
+    onDismiss: () -> Unit,
+    onSave: (width: Int, height: Int, aspectLabel: String, fps: Int, proxyEnabled: Boolean) -> Unit
+) {
+    val colors = LocalGradenColors.current
+    var widthText by remember(project.id) { mutableStateOf(project.width.toString()) }
+    var heightText by remember(project.id) { mutableStateOf(project.height.toString()) }
+    var aspectLabel by remember(project.id) { mutableStateOf(project.aspectLabel) }
+    var selectedFps by remember(project.id) { mutableStateOf(project.fps) }
+    var proxyEnabled by remember(project.id) { mutableStateOf(project.proxyEnabled) }
+
+    val parsedW = (widthText.toIntOrNull() ?: project.width).coerceIn(320, 7680).let { (it / 2) * 2 }
+    val parsedH = (heightText.toIntOrNull() ?: project.height).coerceIn(240, 4320).let { (it / 2) * 2 }
+
+    BackHandler(onBack = onDismiss)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.66f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss
+            )
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .imePadding()
+            .padding(horizontal = 20.dp, vertical = 24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 460.dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                ),
+            shape = RoundedCornerShape(22.dp),
+            color = colors.panel,
+            border = androidx.compose.foundation.BorderStroke(0.8.dp, colors.border)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Project Dimensions & FPS",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = "$parsedW × $parsedH · $aspectLabel · $selectedFps fps",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.accent
+                    )
+                }
+
+                Text("Aspect & Resolution Presets", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    SocialAspectPreset.entries.forEach { preset ->
+                        val isSel = parsedW == preset.width && parsedH == preset.height
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isSel) colors.accentContainer else colors.card)
+                                .border(
+                                    if (isSel) 1.2.dp else 0.7.dp,
+                                    if (isSel) colors.accent else colors.borderSubtle,
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .clickable {
+                                    widthText = preset.width.toString()
+                                    heightText = preset.height.toString()
+                                    aspectLabel = preset.ratioLabel
+                                }
+                                .padding(horizontal = 10.dp, vertical = 7.dp)
+                                .testTag("project_dim_preset_${preset.name.lowercase()}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = preset.ratioLabel,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (isSel) colors.accent else colors.textPrimary
+                                )
+                                Text(
+                                    text = "${preset.width}×${preset.height}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textMuted
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text("Width (px)", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.card)
+                                .border(0.8.dp, colors.border, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 12.dp, vertical = 12.dp)
+                        ) {
+                            BasicTextField(
+                                value = widthText,
+                                onValueChange = { txt ->
+                                    widthText = txt.filter { it.isDigit() }.take(4)
+                                    aspectLabel = "Custom"
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                cursorBrush = SolidColor(colors.accent),
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = colors.textPrimary,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                modifier = Modifier.fillMaxWidth().testTag("project_dim_width_input")
+                            )
+                        }
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text("Height (px)", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.card)
+                                .border(0.8.dp, colors.border, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 12.dp, vertical = 12.dp)
+                        ) {
+                            BasicTextField(
+                                value = heightText,
+                                onValueChange = { txt ->
+                                    heightText = txt.filter { it.isDigit() }.take(4)
+                                    aspectLabel = "Custom"
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                cursorBrush = SolidColor(colors.accent),
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = colors.textPrimary,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                modifier = Modifier.fillMaxWidth().testTag("project_dim_height_input")
+                            )
+                        }
+                    }
+                }
+
+                Text("Frame Rate", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(24, 25, 30, 50, 60).forEach { fps ->
+                        val isSel = selectedFps == fps
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (isSel) colors.accent else colors.card)
+                                .border(0.7.dp, if (isSel) colors.accent else colors.borderSubtle, RoundedCornerShape(8.dp))
+                                .clickable { selectedFps = fps }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .testTag("project_dim_fps_$fps"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "$fps",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (isSel) MaterialTheme.colorScheme.onPrimary else colors.textPrimary
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Proxy Playback", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+                        Text("Speeds up timeline scrubbing", style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
+                    }
+                    Switch(
+                        checked = proxyEnabled,
+                        onCheckedChange = { proxyEnabled = it },
+                        colors = SwitchDefaults.colors(checkedThumbColor = colors.accent),
+                        modifier = Modifier.testTag("project_dim_proxy_switch")
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("Cancel", color = colors.textSecondary)
+                    }
+                    Button(
+                        onClick = { onSave(parsedW, parsedH, aspectLabel, selectedFps, proxyEnabled) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.accent,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier.testTag("project_dim_save_button")
+                    ) {
+                        Text("Apply")
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FeaturedProjectHeroCard(
     project: GradenProject,
     isWideLayout: Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    onEditDimensions: () -> Unit
 ) {
     val colors = LocalGradenColors.current
     val thumbBitmap = rememberProjectThumbnail(project)
@@ -653,24 +934,71 @@ private fun FeaturedProjectHeroCard(
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(colors.accent)
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = "Continue Editing",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onPrimary
-                    )
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.accent)
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Continue Editing",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onEditDimensions)
+                            .testTag("home_project_dimensions_${project.id}"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.card)
+                                .border(0.8.dp, colors.border, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AspectRatio,
+                                contentDescription = "Edit project dimensions and FPS",
+                                tint = colors.accent,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "${project.width}×${project.height} · ${project.fps}fps",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onLongClick,
+                        modifier = Modifier.testTag("home_project_menu_${project.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "Project options",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }
@@ -751,12 +1079,12 @@ private fun FeaturedProjectHeroCard(
                         }
                     }
                 }
-                // Top-left Latest + Aspect ratio badges
+                // Top-left Latest + tappable Dimensions/FPS badge
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        .padding(start = 10.dp, top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
@@ -773,15 +1101,53 @@ private fun FeaturedProjectHeroCard(
                     }
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(Color.Black.copy(alpha = 0.72f))
-                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onEditDimensions)
+                            .testTag("home_project_dimensions_${project.id}"),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = project.aspectLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.textPrimary
-                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(Color.Black.copy(alpha = 0.78f))
+                                .border(0.6.dp, colors.accent.copy(alpha = 0.55f), RoundedCornerShape(7.dp))
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AspectRatio,
+                                contentDescription = "Edit project dimensions and FPS",
+                                tint = colors.accent,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = "${project.width}×${project.height} · ${project.fps}fps",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onLongClick,
+                        modifier = Modifier.testTag("home_project_menu_${project.id}")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.68f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "Project options",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -892,7 +1258,8 @@ private fun rememberProjectThumbnail(project: GradenProject): Bitmap? {
 private fun RecentProjectCard(
     project: GradenProject,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    onEditDimensions: () -> Unit
 ) {
     val colors = LocalGradenColors.current
     val thumbBitmap = rememberProjectThumbnail(project)
@@ -929,7 +1296,7 @@ private fun RecentProjectCard(
                 contentAlignment = Alignment.Center
             ) {
                 if (thumbBitmap != null) {
-                    val img = remember(thumbBitmap) { thumbBitmap!!.asImageBitmap() }
+                    val img = remember(thumbBitmap) { thumbBitmap.asImageBitmap() }
                     Image(
                         bitmap = img,
                         contentDescription = project.name,
@@ -945,20 +1312,38 @@ private fun RecentProjectCard(
                 }
             }
 
-            // Top-left aspect ratio badge (e.g. "16:9", "4:5")
+            // Top-left tappable dimensions badge (e.g. "1080×1920")
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(8.dp)
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(Color.Black.copy(alpha = 0.72f))
-                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onEditDimensions)
+                    .testTag("home_project_dimensions_${project.id}"),
+                contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = project.aspectLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.textPrimary
-                )
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(Color.Black.copy(alpha = 0.76f))
+                        .border(0.6.dp, colors.accent.copy(alpha = 0.50f), RoundedCornerShape(7.dp))
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AspectRatio,
+                        contentDescription = "Edit project dimensions and FPS",
+                        tint = colors.accent,
+                        modifier = Modifier.size(11.dp)
+                    )
+                    Text(
+                        text = "${project.width}×${project.height}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textPrimary,
+                        maxLines = 1
+                    )
+                }
             }
 
             // Bottom-right duration pill (e.g. "0:41", "0:05")
@@ -978,24 +1363,43 @@ private fun RecentProjectCard(
             }
         }
 
-        Column(
-            modifier = Modifier.padding(horizontal = 2.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = project.name,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = "${formatRelativeTimeLabel(project.updatedAtMs)} · ${project.clips.size} clips · ${project.fps} fps",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = project.name,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${formatRelativeTimeLabel(project.updatedAtMs)} · ${project.clips.size} clips · ${project.fps} fps",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(
+                onClick = onLongClick,
+                modifier = Modifier.testTag("home_project_menu_${project.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "Project options",
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 }

@@ -7,9 +7,11 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -28,11 +30,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -51,7 +57,9 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -73,6 +81,7 @@ import kotlin.math.hypot
  * - Keyframe interpolation (`KeyframeEasePanel` in the timeline), and
  * - Clip Speed Curves (`SpeedCurveCard` in clip settings inspector).
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CurveCatalogAndBezierEditor(
     ease: KeyframeEase,
@@ -84,9 +93,11 @@ fun CurveCatalogAndBezierEditor(
     showPresetStrip: Boolean = true,
     onApply: (KeyframeEase, List<KeyCurvePoint>?, CubicBezier?) -> Unit,
     testTagPrefix: String = "curve",
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onApplyToAllKeyframes: ((KeyframeEase, List<KeyCurvePoint>?, CubicBezier?, Boolean) -> Unit)? = null
 ) {
     val colors = LocalGradenColors.current
+    val haptic = LocalHapticFeedback.current
     val activeBezier = remember(ease, bezier) {
         (bezier ?: TransformMath.bezierForEase(ease)).clamped(allowOvershoot)
     }
@@ -97,11 +108,22 @@ fun CurveCatalogAndBezierEditor(
     var showCustomEditor by remember(ease, bezier) {
         mutableStateOf(ease == KeyframeEase.CUSTOM || bezier != null)
     }
+    var pendingApplyAll by remember {
+        mutableStateOf<Triple<KeyframeEase, List<KeyCurvePoint>?, CubicBezier?>?>(null)
+    }
+    var pendingApplyLabel by remember { mutableStateOf("") }
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        if (onApplyToAllKeyframes != null) {
+            Text(
+                text = "Hold any curve chip (~1s) to apply across all keyframes",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textMuted
+            )
+        }
         // 1. KeyframeEase catalog chips (including Custom Bézier)
         Row(
             modifier = Modifier
@@ -121,15 +143,28 @@ fun CurveCatalogAndBezierEditor(
                             color = if (selected) accentColor else colors.border,
                             shape = RoundedCornerShape(8.dp)
                         )
-                        .clickable(enabled = enabled) {
-                            if (kind == KeyframeEase.CUSTOM) {
-                                showCustomEditor = true
-                                val seed = bezier ?: TransformMath.bezierForEase(ease).clamped(allowOvershoot)
-                                onApply(KeyframeEase.CUSTOM, null, seed)
-                            } else {
-                                onApply(kind, null, null)
-                            }
-                        }
+                        .combinedClickable(
+                            enabled = enabled,
+                            onClick = {
+                                if (kind == KeyframeEase.CUSTOM) {
+                                    showCustomEditor = true
+                                    val seed = bezier ?: TransformMath.bezierForEase(ease).clamped(allowOvershoot)
+                                    onApply(KeyframeEase.CUSTOM, null, seed)
+                                } else {
+                                    onApply(kind, null, null)
+                                }
+                            },
+                            onLongClick = if (onApplyToAllKeyframes != null) {
+                                {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    val bez = if (kind == KeyframeEase.CUSTOM) {
+                                        bezier ?: TransformMath.bezierForEase(ease).clamped(allowOvershoot)
+                                    } else null
+                                    pendingApplyAll = Triple(kind, null, bez)
+                                    pendingApplyLabel = kind.displayName
+                                }
+                            } else null
+                        )
                         .padding(horizontal = 10.dp, vertical = 6.dp)
                         .testTag("${testTagPrefix}_kind_${kind.name.lowercase()}"),
                     contentAlignment = Alignment.Center
@@ -154,6 +189,14 @@ fun CurveCatalogAndBezierEditor(
             ) {
                 TransformMath.KeyframeCurvePresets.PRESETS.forEach { (label, pts) ->
                     val selected = label == currentPresetName
+                    val kind = when (label) {
+                        "Linear" -> KeyframeEase.LINEAR
+                        "EaseIn" -> KeyframeEase.EASE_IN
+                        "EaseOut" -> KeyframeEase.EASE_OUT
+                        "Hold" -> KeyframeEase.HOLD
+                        "Back", "BackIn", "BackOut" -> KeyframeEase.BOUNCE
+                        else -> KeyframeEase.SMOOTH
+                    }
                     Column(
                         modifier = Modifier
                             .width(64.dp)
@@ -164,17 +207,17 @@ fun CurveCatalogAndBezierEditor(
                                 color = if (selected) accentColor else colors.border,
                                 shape = RoundedCornerShape(8.dp)
                             )
-                            .clickable(enabled = enabled) {
-                                val kind = when (label) {
-                                    "Linear" -> KeyframeEase.LINEAR
-                                    "EaseIn" -> KeyframeEase.EASE_IN
-                                    "EaseOut" -> KeyframeEase.EASE_OUT
-                                    "Hold" -> KeyframeEase.HOLD
-                                    "Back", "BackIn", "BackOut" -> KeyframeEase.BOUNCE
-                                    else -> KeyframeEase.SMOOTH
-                                }
-                                onApply(kind, pts, null)
-                            }
+                            .combinedClickable(
+                                enabled = enabled,
+                                onClick = { onApply(kind, pts, null) },
+                                onLongClick = if (onApplyToAllKeyframes != null) {
+                                    {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        pendingApplyAll = Triple(kind, pts, null)
+                                        pendingApplyLabel = label
+                                    }
+                                } else null
+                            )
                             .padding(4.dp)
                             .testTag("${testTagPrefix}_preset_$label"),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -191,6 +234,57 @@ fun CurveCatalogAndBezierEditor(
                     }
                 }
             }
+        }
+
+        val pending = pendingApplyAll
+        if (pending != null && onApplyToAllKeyframes != null) {
+            AlertDialog(
+                onDismissRequest = { pendingApplyAll = null },
+                containerColor = colors.panel,
+                title = {
+                    Text(
+                        text = "Apply \"$pendingApplyLabel\" to all keyframes?",
+                        color = colors.textPrimary
+                    )
+                },
+                text = {
+                    Text(
+                        text = "Apply this exact interpolation curve to every keyframe in this target or across the whole clip (transform + effects).",
+                        color = colors.textSecondary
+                    )
+                },
+                confirmButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TextButton(
+                            onClick = {
+                                onApplyToAllKeyframes(pending.first, pending.second, pending.third, false)
+                                pendingApplyAll = null
+                            },
+                            modifier = Modifier.testTag("interp_apply_all_target_btn")
+                        ) {
+                            Text("This Target", color = accentColor)
+                        }
+                        Button(
+                            onClick = {
+                                onApplyToAllKeyframes(pending.first, pending.second, pending.third, true)
+                                pendingApplyAll = null
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = accentColor,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            modifier = Modifier.testTag("interp_apply_all_clip_btn")
+                        ) {
+                            Text("Whole Clip")
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingApplyAll = null }) {
+                        Text("Cancel", color = colors.textSecondary)
+                    }
+                }
+            )
         }
 
         // 3. Interactive Cubic Bézier Curve Editor (toggleable or auto-shown for Custom Bézier)
