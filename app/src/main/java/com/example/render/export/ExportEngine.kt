@@ -110,6 +110,39 @@ class ExportEngine(private val context: Context) {
         return { cancelled = true }
     }
 
+    /**
+     * Renders one export frame. In 3D projects this renders the full Z-up world strictly through
+     * the timeline's active camera (markers + active-camera keyframes + camera clip keyframes)
+     * with `viewport3DCamera = null` so free viewport orbiting can never leak into exports.
+     */
+    private fun renderFrameForExport(
+        comp: Compositor,
+        project: GradenProject,
+        snapshot: RenderProject,
+        tMs: Long,
+        ratio: com.example.model.PreviewQualityRatio
+    ) {
+        if (project.effectiveViewportMode == com.example.model.ViewportMode.MODE_3D) {
+            val bmp = runBlocking {
+                MediaPipeline.renderCompositeFrame(
+                    context = context,
+                    project = project,
+                    playheadMs = tMs,
+                    fastPlaybackMode = false,
+                    previewRatio = ratio,
+                    viewport3DCamera = null
+                )
+            }
+            try {
+                comp.renderBitmapFrame(bmp)
+            } finally {
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+        } else {
+            comp.render(RenderMath.layers(snapshot, tMs), tMs)
+        }
+    }
+
     private fun runCwArchiveExport(
         project: GradenProject,
         appSettings: AppSettings,
@@ -162,7 +195,7 @@ class ExportEngine(private val context: Context) {
             core.makeCurrent(pb)
             val comp = Compositor(context, core, project.width, project.height, outW, outH)
             compositor = comp
-            comp.render(RenderMath.layers(snapshot, tMs), tMs)
+            renderFrameForExport(comp, project, snapshot, tMs, com.example.model.PreviewQualityRatio.RATIO_1_1)
             val pixels = comp.readOutputArgbPixels()
             if (cancelled) return
 
@@ -622,7 +655,7 @@ class ExportEngine(private val context: Context) {
             for (n in 0 until frameCount) {
                 if (cancelled) return
                 val tMs = snapshot.frameTimeMs(n)
-                comp.render(RenderMath.layers(snapshot, tMs), tMs)
+                renderFrameForExport(comp, project, snapshot, tMs, com.example.model.PreviewQualityRatio.RATIO_1_4)
                 val pixels = comp.readOutputArgbPixels()
                 frames += GifCodec.GifFrame(
                     argbPixels = pixels,
@@ -877,7 +910,7 @@ class ExportEngine(private val context: Context) {
                 val frameStartNs = System.nanoTime()
                 val tMs = snapshot.frameTimeMs(n)
                 val tUs = (n * 1_000_000L) / fps
-                comp.render(RenderMath.layers(snapshot, tMs), tMs)
+                renderFrameForExport(comp, project, snapshot, tMs, com.example.model.PreviewQualityRatio.RATIO_1_1)
                 core.setPresentationTime(window, tUs * 1000L)
                 core.swapBuffers(window)
                 enc.drain(0L, ::startMuxer) { info, buffer -> writeSample(info, buffer) }
@@ -1326,7 +1359,7 @@ class ExportEngine(private val context: Context) {
                 if (cancelled) break
                 val tMs = snapshot.frameTimeMs(n)
                 val tUs = (n * 1_000_000L) / fps
-                comp.render(RenderMath.layers(snapshot, tMs), tMs)
+                renderFrameForExport(comp, project, snapshot, tMs, com.example.model.PreviewQualityRatio.RATIO_1_1)
                 core.setPresentationTime(window, tUs * 1000L)
                 core.swapBuffers(window)
                 enc.drain(0L, ::startMuxer) { info, buffer -> writeSample(info, buffer) }
@@ -1475,7 +1508,7 @@ class ExportEngine(private val context: Context) {
                             return
                         }
                         val tMs = snapshot.frameTimeMs(n)
-                        comp.render(RenderMath.layers(snapshot, tMs), tMs)
+                        renderFrameForExport(comp, project, snapshot, tMs, com.example.model.PreviewQualityRatio.RATIO_1_2)
                         val pixels = comp.readOutputArgbPixels()
                         bitmap.setPixels(pixels, 0, outW, 0, 0, outW, outH)
                         jpegStream.reset()

@@ -7,8 +7,14 @@ import com.example.engine.scene3d.Mat4
 import com.example.engine.scene3d.Model3DParser
 import com.example.engine.scene3d.MotionPathMath
 import com.example.engine.scene3d.Primitive3DGenerator
+import com.example.engine.scene3d.ResolvedCameraState
+import com.example.engine.scene3d.Scene3DRasterizer
+import com.example.engine.scene3d.SceneMeshItem
+import com.example.engine.scene3d.SceneTexturedQuadItem
 import com.example.engine.scene3d.Vec3
+import com.example.model.ActiveCameraKeyframe
 import com.example.model.Camera3DSpec
+import com.example.model.CameraKeyframe
 import com.example.model.ClipEffect
 import com.example.model.ClipKeyframe
 import com.example.model.ClipTransform
@@ -16,11 +22,17 @@ import com.example.model.EffectKeyframe
 import com.example.model.EffectType
 import com.example.model.KeyframeEase
 import com.example.model.MediaType
+import com.example.model.MotionPathPlane
 import com.example.model.MotionPathPoint
 import com.example.model.MotionPathSpec
+import com.example.model.MotionPathTemplateConfig
+import com.example.model.MotionPathTemplateType
+import com.example.model.Object3DRole
+import com.example.model.Object3DSpec
 import com.example.model.Primitive3DType
 import com.example.model.TimelineClip
 import com.example.model.TimelineMarker
+import com.example.model.Viewport3DCameraState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -28,6 +40,7 @@ import org.junit.Test
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
+import kotlin.math.hypot
 
 class Scene3DAndPathSuiteTest {
 
@@ -275,5 +288,458 @@ class Scene3DAndPathSuiteTest {
         assertTrue("Expected displacement match near (37, 34), got ($matchPx, $matchPy)",
             abs(matchPx - 37f) <= 1.5f && abs(matchPy - 34f) <= 1.5f)
         assertTrue("Expected high confidence, got ${match.confidence}", match.confidence > 0.7f)
+    }
+
+    private fun axisSpan(vertices: FloatArray, axis: Int): Float {
+        var lo = Float.POSITIVE_INFINITY
+        var hi = Float.NEGATIVE_INFINITY
+        var i = axis
+        while (i < vertices.size) {
+            val v = vertices[i]
+            if (v < lo) lo = v
+            if (v > hi) hi = v
+            i += 3
+        }
+        return hi - lo
+    }
+
+    private fun axisMaxAbs(vertices: FloatArray, axis: Int): Float {
+        var best = 0f
+        var i = axis
+        while (i < vertices.size) {
+            val a = abs(vertices[i])
+            if (a > best) best = a
+            i += 3
+        }
+        return best
+    }
+
+    private fun posMat(x: Float, y: Float, z: Float): Mat4 =
+        Mat4.modelZUp(posX = x, posY = y, posZ = z, pitchXDeg = 0f, rollYDeg = 0f, yawZDeg = 0f)
+
+    @Test
+    fun editablePrimitiveDimensionsChangeMeshExtentsAndTessellation() {
+        val boxMesh = Primitive3DGenerator.generate(
+            Object3DSpec(primitive = Primitive3DType.CUBE, sizeX = 2.0f, sizeY = 0.5f, sizeZ = 3.0f)
+        )
+        assertEquals(2.0f, axisSpan(boxMesh.vertices, 0), 1e-3f)
+        assertEquals(0.5f, axisSpan(boxMesh.vertices, 1), 1e-3f)
+        assertEquals(3.0f, axisSpan(boxMesh.vertices, 2), 1e-3f)
+
+        val cylLo = Primitive3DGenerator.generate(
+            Object3DSpec(primitive = Primitive3DType.CYLINDER, radius = 0.4f, height = 2.0f, radialSegments = 8)
+        )
+        val cylHi = Primitive3DGenerator.generate(
+            Object3DSpec(primitive = Primitive3DType.CYLINDER, radius = 0.8f, height = 3.0f, radialSegments = 32)
+        )
+        assertTrue("Higher radial segments must yield more triangles", cylHi.triangleCount > cylLo.triangleCount)
+        assertEquals(2.0f, axisSpan(cylLo.vertices, 2), 1e-3f)
+        assertEquals(3.0f, axisSpan(cylHi.vertices, 2), 1e-3f)
+
+        val torus = Primitive3DGenerator.generate(
+            Object3DSpec(primitive = Primitive3DType.TORUS, radius = 1.2f, innerRadius = 0.3f, radialSegments = 24, heightSegments = 12)
+        )
+        assertEquals(1.5f, axisMaxAbs(torus.vertices, 0), 0.05f)
+    }
+
+    @Test
+    fun wallOccluderStrictlyHidesBehindMeshAndQuad() {
+        val cam = ResolvedCameraState(eye = Vec3(0f, -5f, 0f), target = Vec3.Zero, fovDeg = 45f)
+        val wallMesh = Primitive3DGenerator.generate(
+            Object3DSpec(primitive = Primitive3DType.CUBE, sizeX = 4.0f, sizeY = 0.2f, sizeZ = 4.0f, colorHex = 0xFF00FF00)
+        )
+        val behindMesh = Primitive3DGenerator.generate(
+            Object3DSpec(primitive = Primitive3DType.CUBE, sizeX = 2.0f, sizeY = 1.0f, sizeZ = 2.0f, colorHex = 0xFFFF0000)
+        )
+        val solidRedQuad = IntArray(4 * 4) { 0xFFFF0000.toInt() }
+        val wallShaded = Scene3DRasterizer.renderScene(
+            width = 64,
+            height = 64,
+            camera = cam,
+            meshes = listOf(
+                SceneMeshItem(
+                    clipId = "wall",
+                    meshes = listOf(wallMesh),
+                    modelMat = posMat(0f, -1f, 0f),
+                    role = Object3DRole.WALL,
+                    wallHoldout = false
+                ),
+                SceneMeshItem(
+                    clipId = "behind",
+                    meshes = listOf(behindMesh),
+                    modelMat = posMat(0f, 2f, 0f),
+                    role = Object3DRole.NORMAL
+                )
+            ),
+            quads = listOf(
+                SceneTexturedQuadItem(
+                    clipId = "quad_behind",
+                    argbPixels = solidRedQuad,
+                    texWidth = 4,
+                    texHeight = 4,
+                    modelMat = posMat(0f, 1.5f, 0f),
+                    halfWidth = 1.5f,
+                    halfHeight = 1.5f
+                )
+            ),
+            backgroundArgb = 0x00000000
+        )
+        val centerShaded = wallShaded.colorArgb[32 * 64 + 32]
+        val rShaded = (centerShaded ushr 16) and 0xFF
+        val gShaded = (centerShaded ushr 8) and 0xFF
+        assertTrue("Shaded green wall must occlude red objects behind it (r=$rShaded, g=$gShaded)", gShaded > rShaded + 40)
+
+        val wallHoldout = Scene3DRasterizer.renderScene(
+            width = 64,
+            height = 64,
+            camera = cam,
+            meshes = listOf(
+                SceneMeshItem(
+                    clipId = "wall",
+                    meshes = listOf(wallMesh),
+                    modelMat = posMat(0f, -1f, 0f),
+                    role = Object3DRole.WALL,
+                    wallHoldout = true
+                ),
+                SceneMeshItem(
+                    clipId = "behind",
+                    meshes = listOf(behindMesh),
+                    modelMat = posMat(0f, 2f, 0f),
+                    role = Object3DRole.NORMAL
+                )
+            ),
+            quads = listOf(
+                SceneTexturedQuadItem(
+                    clipId = "quad_behind",
+                    argbPixels = solidRedQuad,
+                    texWidth = 4,
+                    texHeight = 4,
+                    modelMat = posMat(0f, 1.5f, 0f),
+                    halfWidth = 1.5f,
+                    halfHeight = 1.5f
+                )
+            ),
+            backgroundArgb = 0x00000000
+        )
+        val centerHoldout = wallHoldout.colorArgb[32 * 64 + 32]
+        assertEquals("Holdout wall must leave background transparent while hiding behind geometry", 0x00000000, centerHoldout)
+    }
+
+    @Test
+    fun shadowCatcherIsTransparentInLightAndDarkInShadow() {
+        val cam = ResolvedCameraState(eye = Vec3(0f, -6f, 4.5f), target = Vec3.Zero, fovDeg = 45f)
+        val groundMesh = Primitive3DGenerator.generate(
+            Object3DSpec(primitive = Primitive3DType.CUBE, sizeX = 8f, sizeY = 8f, sizeZ = 0.05f)
+        )
+        val casterMesh = Primitive3DGenerator.generate(
+            Object3DSpec(primitive = Primitive3DType.CUBE, sizeX = 1.4f, sizeY = 1.4f, sizeZ = 1.4f, colorHex = 0xFFFFFFFF)
+        )
+        val frame = Scene3DRasterizer.renderScene(
+            width = 96,
+            height = 96,
+            camera = cam,
+            meshes = listOf(
+                SceneMeshItem(
+                    clipId = "catcher",
+                    meshes = listOf(groundMesh),
+                    modelMat = posMat(0f, 0f, 0f),
+                    role = Object3DRole.SHADOW_CATCHER,
+                    castShadows = false,
+                    receiveShadows = true,
+                    shadowOpacity = 0.7f
+                ),
+                SceneMeshItem(
+                    clipId = "caster",
+                    meshes = listOf(casterMesh),
+                    modelMat = posMat(0f, 0f, 1.6f),
+                    role = Object3DRole.NORMAL,
+                    castShadows = true
+                )
+            ),
+            backgroundArgb = 0x00000000,
+            lightDir = Vec3(0f, 0f, 1f)
+        )
+        // Lit corner pixel should stay transparent; center directly under cube should have non-zero dark shadow alpha
+        val litAlpha = (frame.colorArgb[65 * 96 + 10] ushr 24) and 0xFF
+        assertEquals("Lit region on shadow catcher must remain transparent", 0, litAlpha)
+        var maxShadowAlpha = 0
+        for (y in 40..72) {
+            for (x in 30..66) {
+                val px = frame.colorArgb[y * 96 + x]
+                val a = (px ushr 24) and 0xFF
+                val r = (px ushr 16) and 0xFF
+                if (a > 0 && r < 40) {
+                    if (a > maxShadowAlpha) maxShadowAlpha = a
+                }
+            }
+        }
+        assertTrue("Expected cast shadow pixels under cube (maxShadowAlpha=$maxShadowAlpha)", maxShadowAlpha >= 100)
+    }
+
+    @Test
+    fun transparentPngQuadLetsBehindObjectShowAndClipsNearPlaneCleanly() {
+        val cam = ResolvedCameraState(eye = Vec3(0f, -4f, 0f), target = Vec3.Zero, fovDeg = 50f, nearClip = 0.1f)
+        val blueBehind = Primitive3DGenerator.generate(
+            Object3DSpec(primitive = Primitive3DType.CUBE, sizeX = 2.0f, sizeY = 1.0f, sizeZ = 2.0f, colorHex = 0xFF0000FF)
+        )
+        // 8x8 PNG with opaque red border and fully transparent center hole
+        val pngTex = IntArray(64) { idx ->
+            val x = idx % 8
+            val y = idx / 8
+            if (x in 2..5 && y in 2..5) 0x00000000 else 0xFFFF0000.toInt()
+        }
+        val frame = Scene3DRasterizer.renderScene(
+            width = 64,
+            height = 64,
+            camera = cam,
+            meshes = listOf(
+                SceneMeshItem(
+                    clipId = "behind",
+                    meshes = listOf(blueBehind),
+                    modelMat = posMat(0f, 2f, 0f)
+                )
+            ),
+            quads = listOf(
+                SceneTexturedQuadItem(
+                    clipId = "png_plane",
+                    argbPixels = pngTex,
+                    texWidth = 8,
+                    texHeight = 8,
+                    modelMat = posMat(0f, -1f, 0f),
+                    halfWidth = 1.0f,
+                    halfHeight = 1.0f
+                )
+            ),
+            backgroundArgb = 0x00000000
+        )
+        val center = frame.colorArgb[32 * 64 + 32]
+        val cR = (center ushr 16) and 0xFF
+        val cB = center and 0xFF
+        assertTrue("Transparent PNG center must reveal blue cube behind (r=$cR, b=$cB)", cB > cR + 50)
+
+        // Now place a quad straddling behind nearClip — Sutherland-Hodgman clipping must still render visible part
+        val straddleQuad = IntArray(4 * 4) { 0xFF00FF00.toInt() }
+        val nearFrame = Scene3DRasterizer.renderScene(
+            width = 64,
+            height = 64,
+            camera = cam,
+            meshes = emptyList(),
+            quads = listOf(
+                SceneTexturedQuadItem(
+                    clipId = "near_plane",
+                    argbPixels = straddleQuad,
+                    texWidth = 4,
+                    texHeight = 4,
+                    modelMat = Mat4.modelZUp(posX = 0f, posY = -3.8f, posZ = 0f, pitchXDeg = 0f, rollYDeg = 0f, yawZDeg = 60f),
+                    halfWidth = 2.0f,
+                    halfHeight = 1.5f
+                )
+            ),
+            backgroundArgb = 0x00000000
+        )
+        val visibleGreenPixels = nearFrame.colorArgb.count { ((it ushr 24) and 0xFF) > 0 && ((it ushr 8) and 0xFF) > 100 }
+        assertTrue("Near-plane-straddling plane must remain visible via triangle clipping (count=$visibleGreenPixels)", visibleGreenPixels > 50)
+    }
+
+    @Test
+    fun cameraEulerRotationShiftsProjectionWhenAutoLookAtDisabled() {
+        val baseCam = TimelineClip(
+            id = "cam1", assetId = "a", name = "Cam", uriString = "", type = MediaType.CAMERA_3D,
+            trackId = "CAM1", startTimeMs = 0L, durationMs = 5000L, sourceDurationMs = 5000L,
+            camera3D = Camera3DSpec(autoLookAt = false, yawDeg = 0f, pitchDeg = 0f),
+            transform = ClipTransform(depthY = -1.5f)
+        )
+        val yawedCam = baseCam.copy(
+            camera3D = Camera3DSpec(autoLookAt = false, yawDeg = 20f, pitchDeg = -10f)
+        )
+        val r0 = MarkerCameraMath.resolveAt(0L, listOf(baseCam), emptyList())
+        val r1 = MarkerCameraMath.resolveAt(0L, listOf(yawedCam), emptyList())
+        val p0 = r0.vpMatrix(16f / 9f).projectToScreen(Vec3.Zero, 1000f, 560f)
+        val p1 = r1.vpMatrix(16f / 9f).projectToScreen(Vec3.Zero, 1000f, 560f)
+        assertTrue("Yaw/Pitch rotation must shift projected world origin",
+            abs(p1.sx - p0.sx) > 50f && abs(p1.sy - p0.sy) > 30f)
+    }
+
+    @Test
+    fun cameraKeyframeInterpolationBlendsOpticsAndRotation() {
+        val spec = Camera3DSpec(
+            keyframes = listOf(
+                CameraKeyframe(timeOffsetMs = 0L, fovDeg = 30f, pitchDeg = 0f, yawDeg = 0f, focusDistance = 2f, exposureEv = -1f, ease = KeyframeEase.LINEAR),
+                CameraKeyframe(timeOffsetMs = 1000L, fovDeg = 70f, pitchDeg = 20f, yawDeg = 40f, focusDistance = 10f, exposureEv = 1f, ease = KeyframeEase.LINEAR)
+            )
+        )
+        val mid = MarkerCameraMath.evaluateSpecAt(spec, 500L)
+        assertEquals(50f, mid.fovDeg, 0.5f)
+        assertEquals(10f, mid.pitchDeg, 0.5f)
+        assertEquals(20f, mid.yawDeg, 0.5f)
+        assertEquals(6f, mid.focusDistance, 0.5f)
+        assertEquals(0f, mid.exposureEv, 0.1f)
+    }
+
+    @Test
+    fun cameraRiding3DCircularTemplateStaysAtConstantRadiusAroundOrigin() {
+        val cfg = MotionPathTemplateConfig(
+            type = MotionPathTemplateType.CIRCLE,
+            plane = MotionPathPlane.XY,
+            radiusX = 1.0f,
+            radiusY = 1.0f,
+            pointCount = 12,
+            centerX = 0f,
+            centerY = 1.0f,
+            centerZ = 0.2f
+        )
+        val (pts, closed) = MotionPathMath.generateTemplate(cfg)
+        assertTrue(closed)
+        assertEquals(12, pts.size)
+        val cam = TimelineClip(
+            id = "camOrbit", assetId = "a", name = "Orbit Cam", uriString = "", type = MediaType.CAMERA_3D,
+            trackId = "CAM1", startTimeMs = 0L, durationMs = 4000L, sourceDurationMs = 4000L,
+            camera3D = Camera3DSpec(autoLookAt = true, targetX = 0f, targetY = 0f, targetZ = 0f),
+            transform = ClipTransform(offsetX = 0f, depthY = -1.0f, posZ = 0f),
+            motionPath = MotionPathSpec(enabled = true, closed = true, space3D = true, ease = KeyframeEase.LINEAR, points = pts)
+        )
+        val radii = listOf(0L, 1000L, 2000L, 3000L).map { ms ->
+            val st = MarkerCameraMath.resolveAt(ms, listOf(cam), emptyList())
+            hypot(st.eye.x.toDouble(), st.eye.y.toDouble()).toFloat()
+        }
+        val minR = radii.min()
+        val maxR = radii.max()
+        assertTrue("Expected camera orbit radius to stay near-constant around origin, got $radii", (maxR - minR) < 0.35f)
+    }
+
+    @Test
+    fun motionPathTemplatesGenerateExpectedShapes() {
+        val (spiralPts, spiralClosed) = MotionPathMath.generateTemplate(
+            MotionPathTemplateConfig(type = MotionPathTemplateType.SPIRAL, turns = 2f, pointCount = 16, heightZ = 1.0f)
+        )
+        assertEquals(false, spiralClosed)
+        assertEquals(16, spiralPts.size)
+        assertTrue("Spiral height should climb monotonically", spiralPts.last().z > spiralPts.first().z + 0.5f)
+
+        val (fig8Pts, fig8Closed) = MotionPathMath.generateTemplate(
+            MotionPathTemplateConfig(type = MotionPathTemplateType.FIGURE_8, pointCount = 16)
+        )
+        assertTrue(fig8Closed)
+        assertEquals(16, fig8Pts.size)
+
+        val (linePts, lineClosed) = MotionPathMath.generateTemplate(
+            MotionPathTemplateConfig(type = MotionPathTemplateType.LINE, pointCount = 4)
+        )
+        assertEquals(false, lineClosed)
+        assertEquals(4, linePts.size)
+
+        val (arcPts, arcClosed) = MotionPathMath.generateTemplate(
+            MotionPathTemplateConfig(type = MotionPathTemplateType.ARC, sweepDeg = 180f, pointCount = 6)
+        )
+        assertEquals(false, arcClosed)
+        assertEquals(6, arcPts.size)
+
+        val (sqPts, sqClosed) = MotionPathMath.generateTemplate(
+            MotionPathTemplateConfig(type = MotionPathTemplateType.SQUARE, radiusX = 0.8f, radiusY = 0.6f)
+        )
+        assertTrue(sqClosed)
+        assertEquals(4, sqPts.size)
+    }
+
+    @Test
+    fun manualActiveCameraKeyframesWorkWithMarkersAndLockExport() {
+        val camA = TimelineClip(
+            id = "camA", assetId = "a", name = "Cam A", uriString = "", type = MediaType.CAMERA_3D,
+            trackId = "CAM1", startTimeMs = 0L, durationMs = 10000L, sourceDurationMs = 10000L,
+            camera3D = Camera3DSpec(fovDeg = 35f), transform = ClipTransform(offsetX = -0.3f)
+        )
+        val camB = TimelineClip(
+            id = "camB", assetId = "b", name = "Cam B", uriString = "", type = MediaType.CAMERA_3D,
+            trackId = "CAM1", startTimeMs = 0L, durationMs = 10000L, sourceDurationMs = 10000L,
+            camera3D = Camera3DSpec(fovDeg = 60f), transform = ClipTransform(offsetX = 0.4f)
+        )
+        val markers = listOf(
+            TimelineMarker(
+                id = "m1", timeMs = 2000L, label = "Marker Cut",
+                cameraClipId = "camA", cameraFovDeg = 82f, focusDistance = 7.5f, apertureFStop = 2.0f,
+                cameraTransitionMs = 0L
+            )
+        )
+        val manualKfs = listOf(
+            ActiveCameraKeyframe(id = "k0", timeMs = 0L, cameraClipId = "camA"),
+            ActiveCameraKeyframe(id = "k1", timeMs = 2000L, cameraClipId = "camB"), // overrides camera while keeping marker FOV/focus/aperture
+            ActiveCameraKeyframe(id = "k2", timeMs = 5000L, cameraClipId = "camA", transitionMs = 1000L, ease = KeyframeEase.LINEAR)
+        )
+        val at500 = MarkerCameraMath.resolveAt(500L, listOf(camA, camB), markers, manualKfs)
+        assertEquals("camA", at500.activeClipId)
+
+        val at2500 = MarkerCameraMath.resolveAt(2500L, listOf(camA, camB), markers, manualKfs)
+        assertEquals("Manual keyframe must override camera clip at shared timestamp", "camB", at2500.activeClipId)
+        assertEquals("Marker FOV override must be preserved", 82f, at2500.fovDeg, 0.2f)
+        assertEquals("Marker focus override must be preserved", 7.5f, at2500.focusDistance, 0.2f)
+        assertEquals("Marker aperture override must be preserved", 2.0f, at2500.apertureFStop, 0.1f)
+        assertTrue("Marker aperture/focus override must enable DoF", at2500.dofEnabled)
+
+        val at5500 = MarkerCameraMath.resolveAt(5500L, listOf(camA, camB), markers, manualKfs)
+        assertEquals("camA", at5500.activeClipId)
+        assertEquals("Smooth active-camera transition must blend FOV at midpoint", (82f + 35f) * 0.5f, at5500.fovDeg, 1.0f)
+
+        // Export parity: passing null viewport3DCamera always returns the exact active camera state
+        val freeOrbit = Viewport3DCameraState(useFreeOrbit = true, yawDeg = 120f, pitchDeg = 45f)
+        val exportCam = MarkerCameraMath.resolveViewportCamera(at2500, null)
+        val orbitCam = MarkerCameraMath.resolveViewportCamera(at2500, freeOrbit)
+        assertEquals(at2500.eye.x, exportCam.eye.x, 1e-4f)
+        assertEquals(at2500.eye.y, exportCam.eye.y, 1e-4f)
+        assertTrue("Free orbit must differ from export camera", abs(orbitCam.eye.x - exportCam.eye.x) > 0.5f)
+    }
+
+    @Test
+    fun cameraOpticsValidateApertureFocusSensorExposureVignetteAndShift() {
+        // Exact focus plane must have zero blur
+        val inFocus = MarkerCameraMath.computeDofBlurRadiusPx(
+            distanceM = 5.0f, focusDistanceM = 5.0f, focalLengthMm = 35f, apertureFStop = 1.4f, viewportHeightPx = 540f, sensorHeightMm = 24f
+        )
+        assertEquals(0f, inFocus, 1e-4f)
+
+        // Visible out-of-focus blur at typical 35mm f/2.8 focused at 5m, subject at 12m
+        val f14 = MarkerCameraMath.computeDofBlurRadiusPx(12f, 5f, 35f, 1.4f, 540f, 24f)
+        val f28 = MarkerCameraMath.computeDofBlurRadiusPx(12f, 5f, 35f, 2.8f, 540f, 24f)
+        val f16 = MarkerCameraMath.computeDofBlurRadiusPx(12f, 5f, 35f, 16f, 540f, 24f)
+        assertTrue("Expected f/2.8 out-of-focus blur above threshold (got $f28)", f28 > 0.8f)
+        assertTrue("Wider aperture must blur more (f1.4=$f14, f2.8=$f28, f16=$f16)", f14 > f28 && f28 > f16)
+
+        // Smaller sensor height scales DoF CoC fraction differently
+        val phoneBlur = MarkerCameraMath.computeDofBlurRadiusPx(12f, 5f, 35f, 2.8f, 540f, 5.7f)
+        assertTrue("Smaller sensor height must yield larger relative CoC (ff=$f28, phone=$phoneBlur)", phoneBlur > f28)
+
+        // Exposure EV, Vignette, and Lens Shift in actual 3D rasterizer
+        val cube = Primitive3DGenerator.generate(Object3DSpec(primitive = Primitive3DType.CUBE, sizeX = 2.2f, sizeY = 2.2f, sizeZ = 2.2f, colorHex = 0xFF808080))
+        val neutral = Scene3DRasterizer.renderScene(
+            width = 64, height = 64,
+            camera = ResolvedCameraState(eye = Vec3(0f, -4f, 0f), target = Vec3.Zero, exposureEv = 0f, vignetteStrength = 0f),
+            meshes = listOf(SceneMeshItem("c", listOf(cube), posMat(0f, 0f, 0f))),
+            backgroundArgb = 0xFF202020.toInt()
+        )
+        val bright = Scene3DRasterizer.renderScene(
+            width = 64, height = 64,
+            camera = ResolvedCameraState(eye = Vec3(0f, -4f, 0f), target = Vec3.Zero, exposureEv = 1.5f, vignetteStrength = 0f),
+            meshes = listOf(SceneMeshItem("c", listOf(cube), posMat(0f, 0f, 0f))),
+            backgroundArgb = 0xFF202020.toInt()
+        )
+        val vig = Scene3DRasterizer.renderScene(
+            width = 64, height = 64,
+            camera = ResolvedCameraState(eye = Vec3(0f, -4f, 0f), target = Vec3.Zero, exposureEv = 0f, vignetteStrength = 0.9f),
+            meshes = listOf(SceneMeshItem("c", listOf(cube), posMat(0f, 0f, 0f))),
+            backgroundArgb = 0xFF404040.toInt()
+        )
+        val nLuma = (neutral.colorArgb[32 * 64 + 32] ushr 16) and 0xFF
+        val bLuma = (bright.colorArgb[32 * 64 + 32] ushr 16) and 0xFF
+        assertTrue("Positive EV exposure must brighten pixels (neutral=$nLuma, bright=$bLuma)", bLuma > nLuma + 20)
+
+        val vigCenter = (vig.colorArgb[32 * 64 + 32] ushr 16) and 0xFF
+        val vigCorner = (vig.colorArgb[1 * 64 + 1] ushr 16) and 0xFF
+        assertTrue("Vignette must darken corners relative to center (center=$vigCenter, corner=$vigCorner)", vigCorner < vigCenter)
+
+        // Lens shift moves projected origin horizontally
+        val noShift = ResolvedCameraState(eye = Vec3(0f, -5f, 0f), target = Vec3.Zero, lensShiftX = 0f)
+            .vpMatrix(16f / 9f).projectToScreen(Vec3.Zero, 1000f, 560f)
+        val shifted = ResolvedCameraState(eye = Vec3(0f, -5f, 0f), target = Vec3.Zero, lensShiftX = 0.25f)
+            .vpMatrix(16f / 9f).projectToScreen(Vec3.Zero, 1000f, 560f)
+        assertTrue("Lens shift X must move projected origin horizontally", abs(shifted.sx - noShift.sx) > 40f)
     }
 }

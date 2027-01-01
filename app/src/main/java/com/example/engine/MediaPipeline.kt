@@ -1084,7 +1084,8 @@ object MediaPipeline {
         bypassGradeForClipId: String? = null,
         fastPlaybackMode: Boolean = false,
         previewRatio: PreviewQualityRatio = PreviewQualityRatio.RATIO_1_2,
-        proxyRatio: PreviewQualityRatio = PreviewQualityRatio.RATIO_1_4
+        proxyRatio: PreviewQualityRatio = PreviewQualityRatio.RATIO_1_4,
+        viewport3DCamera: com.example.model.Viewport3DCameraState? = null
     ): Bitmap = withContext(videoRenderDispatcher) {
         val activeRatio = if (!fastPlaybackMode) {
             previewRatio
@@ -1119,7 +1120,13 @@ object MediaPipeline {
         val overlayTracks = trackOrder.subList(firstOverlayIdx, trackOrder.size)
 
         if (project.effectiveViewportMode == com.example.model.ViewportMode.MODE_3D) {
-            val cameraState = com.example.engine.scene3d.MarkerCameraMath.resolveAt(playheadMs, project.clips, project.markers)
+            val baseCam = com.example.engine.scene3d.MarkerCameraMath.resolveAt(
+                timelineMs = playheadMs,
+                clips = project.clips,
+                markers = project.markers,
+                activeCameraKeyframes = project.activeCameraKeyframes
+            )
+            val cameraState = com.example.engine.scene3d.MarkerCameraMath.resolveViewportCamera(baseCam, viewport3DCamera)
             val meshes = mutableListOf<com.example.engine.scene3d.SceneMeshItem>()
             val quads = mutableListOf<com.example.engine.scene3d.SceneTexturedQuadItem>()
             val splats = mutableListOf<com.example.engine.scene3d.SceneSplatItem>()
@@ -1151,7 +1158,22 @@ object MediaPipeline {
                         )
                     }
                 } else if (clip.type == com.example.model.MediaType.VIDEO || clip.type == com.example.model.MediaType.IMAGE || clip.type == com.example.model.MediaType.TEXT || clip.type == com.example.model.MediaType.CAPTION || clip.type == com.example.model.MediaType.SHAPE) {
-                    val srcBmp = renderSingleClipToCanvas(context, clip, playheadMs, outW, outH, decodeProxyMode, bypassGradeForClipId, fastPlaybackMode)
+                    // Render flat 2D clips centered with identity transform so Scene3DRasterizer
+                    // applies the exact 3D Z-up transform ONCE (Images as Planes: no edge clipping,
+                    // full PNG alpha transparency, true depth occlusion behind walls/3D objects).
+                    val planeClip = clip.copy(
+                        transform = ClipTransform(
+                            cropLeft = tf.cropLeft,
+                            cropTop = tf.cropTop,
+                            cropRight = tf.cropRight,
+                            cropBottom = tf.cropBottom,
+                            cropCornerRadius = tf.cropCornerRadius,
+                            opacity = 1f
+                        ),
+                        keyframes = emptyList(),
+                        motionPath = null
+                    )
+                    val srcBmp = renderSingleClipToCanvas(context, planeClip, playheadMs, outW, outH, decodeProxyMode, bypassGradeForClipId, fastPlaybackMode)
                     if (srcBmp != null) {
                         quads.add(
                             com.example.engine.scene3d.Scene3DRenderer.bitmapToTexturedQuad(
@@ -1162,6 +1184,7 @@ object MediaPipeline {
                                 canvasH = outH
                             )
                         )
+                        srcBmp.recycle()
                     }
                 }
             }

@@ -99,12 +99,22 @@ object TransformMath {
             val rawProgress = (localMs.toFloat() / dur).coerceIn(0f, 1f)
             val sample = com.example.engine.scene3d.MotionPathMath.evaluateAt(path, rawProgress)
             if (sample != null) {
-                return base.copy(
-                    offsetX = sample.x,
-                    offsetY = sample.y,
-                    posZ = sample.z,
-                    rotationDeg = if (path.autoOrient) base.rotationDeg + sample.autoOrientDeg else base.rotationDeg
-                )
+                return if (path.space3D) {
+                    base.copy(
+                        offsetX = sample.x,
+                        depthY = sample.y,
+                        zDepth = sample.y,
+                        posZ = sample.z,
+                        rotationDeg = if (path.autoOrient) base.rotationDeg + sample.autoOrientDeg else base.rotationDeg
+                    )
+                } else {
+                    base.copy(
+                        offsetX = sample.x,
+                        offsetY = sample.y,
+                        posZ = sample.z,
+                        rotationDeg = if (path.autoOrient) base.rotationDeg + sample.autoOrientDeg else base.rotationDeg
+                    )
+                }
             }
         }
         return base

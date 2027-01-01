@@ -11,6 +11,28 @@ import kotlin.math.sin
  */
 object Primitive3DGenerator {
 
+    fun generate(spec: com.example.model.Object3DSpec): TriMesh {
+        val sx = spec.sizeX.coerceIn(0.05f, 20f)
+        val sy = spec.sizeY.coerceIn(0.05f, 20f)
+        val sz = spec.sizeZ.coerceIn(0.05f, 20f)
+        val rad = spec.radius.coerceIn(0.05f, 15f)
+        val inner = spec.innerRadius.coerceIn(0.02f, rad.coerceAtLeast(0.05f) * 0.95f)
+        val h = spec.height.coerceIn(0.05f, 20f)
+        val rSeg = spec.radialSegments.coerceIn(6, 64)
+        val hSeg = spec.heightSegments.coerceIn(4, 40)
+        return when (spec.primitive) {
+            Primitive3DType.CUBE -> box(sx, sy, sz, spec.colorHex)
+            Primitive3DType.SPHERE -> sphere(rad, rSeg, hSeg, spec.colorHex)
+            Primitive3DType.CYLINDER -> cylinder(rad, h, rSeg, spec.colorHex)
+            Primitive3DType.CONE -> cone(rad, h, rSeg, spec.colorHex)
+            Primitive3DType.TORUS -> torus(rad, inner, rSeg, hSeg, spec.colorHex)
+            Primitive3DType.PLANE -> plane(sx, sy, spec.colorHex)
+            Primitive3DType.PYRAMID -> pyramid(rad, h, spec.colorHex)
+            Primitive3DType.CAPSULE -> capsule(rad, h, rSeg, (hSeg / 2).coerceIn(3, 14), spec.colorHex)
+            Primitive3DType.IMPORTED -> box(sx, sy, sz, spec.colorHex)
+        }
+    }
+
     fun generate(type: Primitive3DType, colorHex: Long = 0xFF60A5FA): TriMesh = when (type) {
         Primitive3DType.CUBE -> cube(1.0f, colorHex)
         Primitive3DType.SPHERE -> sphere(0.62f, 20, 14, colorHex)
@@ -23,8 +45,12 @@ object Primitive3DGenerator {
         Primitive3DType.IMPORTED -> cube(1.0f, colorHex)
     }
 
-    fun cube(size: Float = 1f, colorHex: Long = 0xFF60A5FA): TriMesh {
-        val h = size * 0.5f
+    fun cube(size: Float = 1f, colorHex: Long = 0xFF60A5FA): TriMesh = box(size, size, size, colorHex)
+
+    fun box(sizeX: Float = 1f, sizeY: Float = 1f, sizeZ: Float = 1f, colorHex: Long = 0xFF60A5FA): TriMesh {
+        val hx = sizeX * 0.5f
+        val hy = sizeY * 0.5f
+        val hz = sizeZ * 0.5f
         val verts = ArrayList<Float>()
         val norms = ArrayList<Float>()
         val idx = ArrayList<Int>()
@@ -38,12 +64,12 @@ object Primitive3DGenerator {
             idx.add(base); idx.add(base + 2); idx.add(base + 3)
         }
         // +Z top, -Z bottom, +Y front, -Y back, +X right, -X left
-        face(Vec3(-h, -h, h), Vec3(h, -h, h), Vec3(h, h, h), Vec3(-h, h, h), Vec3(0f, 0f, 1f))
-        face(Vec3(-h, h, -h), Vec3(h, h, -h), Vec3(h, -h, -h), Vec3(-h, -h, -h), Vec3(0f, 0f, -1f))
-        face(Vec3(h, h, -h), Vec3(-h, h, -h), Vec3(-h, h, h), Vec3(h, h, h), Vec3(0f, 1f, 0f))
-        face(Vec3(-h, -h, -h), Vec3(h, -h, -h), Vec3(h, -h, h), Vec3(-h, -h, h), Vec3(0f, -1f, 0f))
-        face(Vec3(h, -h, -h), Vec3(h, h, -h), Vec3(h, h, h), Vec3(h, -h, h), Vec3(1f, 0f, 0f))
-        face(Vec3(-h, h, -h), Vec3(-h, -h, -h), Vec3(-h, -h, h), Vec3(-h, h, h), Vec3(-1f, 0f, 0f))
+        face(Vec3(-hx, -hy, hz), Vec3(hx, -hy, hz), Vec3(hx, hy, hz), Vec3(-hx, hy, hz), Vec3(0f, 0f, 1f))
+        face(Vec3(-hx, hy, -hz), Vec3(hx, hy, -hz), Vec3(hx, -hy, -hz), Vec3(-hx, -hy, -hz), Vec3(0f, 0f, -1f))
+        face(Vec3(hx, hy, -hz), Vec3(-hx, hy, -hz), Vec3(-hx, hy, hz), Vec3(hx, hy, hz), Vec3(0f, 1f, 0f))
+        face(Vec3(-hx, -hy, -hz), Vec3(hx, -hy, -hz), Vec3(hx, -hy, hz), Vec3(-hx, -hy, hz), Vec3(0f, -1f, 0f))
+        face(Vec3(hx, -hy, -hz), Vec3(hx, hy, -hz), Vec3(hx, hy, hz), Vec3(hx, -hy, hz), Vec3(1f, 0f, 0f))
+        face(Vec3(-hx, hy, -hz), Vec3(-hx, -hy, -hz), Vec3(-hx, -hy, hz), Vec3(-hx, hy, hz), Vec3(-1f, 0f, 0f))
         return TriMesh(verts.toFloatArray(), norms.toFloatArray(), idx.toIntArray(), colorHex)
     }
 

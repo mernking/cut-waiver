@@ -4484,6 +4484,7 @@ data class GradenProject(
     val activeReframePlan: ReframePlan? = null,
     val viewportMode: ViewportMode = ViewportMode.MODE_2D,
     val markers: List<TimelineMarker> = emptyList(),
+    val activeCameraKeyframes: List<ActiveCameraKeyframe> = emptyList(),
     val splatClouds: List<GaussianSplatCloudSpec> = emptyList(),
     val updatedAtMs: Long = System.currentTimeMillis()
 ) {

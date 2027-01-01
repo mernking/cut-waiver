@@ -195,6 +195,29 @@ class Compositor(
         render(layers, timelineMs)
     }
 
+    /** Blits a pre-rendered full-frame [bitmap] (e.g. 3D active camera world render) letterboxed to [outW]×[outH]. */
+    fun renderBitmapFrame(bitmap: Bitmap) {
+        val tex = imageTexture("__export_world_3d__", bitmap)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        GLES20.glViewport(0, 0, outW, outH)
+        GLES20.glDisable(GLES20.GL_BLEND)
+        GLES20.glClearColor(0f, 0f, 0f, 1f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        val scale = min(outW.toFloat() / bitmap.width.coerceAtLeast(1), outH.toFloat() / bitmap.height.coerceAtLeast(1))
+        val vw = (bitmap.width * scale).toInt().coerceAtLeast(1)
+        val vh = (bitmap.height * scale).toInt().coerceAtLeast(1)
+        GLES20.glViewport((outW - vw) / 2, (outH - vh) / 2, vw, vh)
+        useProgram(blitProgram)
+        bind(tex, 0, "uTex")
+        // Android Bitmap row 0 is top; GL texture V=0 is bottom, so flip V for upright export.
+        GlUtil.drawQuad(blitProgram, floatArrayOf(
+            -1f, -1f, 0f, 1f,
+             1f, -1f, 1f, 1f,
+            -1f,  1f, 0f, 0f,
+             1f,  1f, 1f, 0f
+        ))
+    }
+
     /** Reads the current [outW]×[outH] default framebuffer into a top-row-first ARGB pixel array. */
     fun readOutputArgbPixels(): IntArray {
         val buf = ByteBuffer.allocateDirect(outW * outH * 4).order(ByteOrder.nativeOrder())

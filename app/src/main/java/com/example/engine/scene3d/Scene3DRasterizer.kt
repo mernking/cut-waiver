@@ -150,8 +150,9 @@ object Scene3DRasterizer {
             )
         }
 
-        // 3. Opaque / cutout textured 2D clips (videos, images, text, shapes) in true 3D Z-buffer
-        // Solid pixels write depth and respect walls/cubes; semi-transparent pixels blend properly.
+        // 3. Opaque/cutout pass for flat 2D "Images as Planes" (videos, images, text, shapes):
+        // Draw solid pixels (alpha >= 235) with depth-write first so transparent PNG regions never punch
+        // opaque holes in objects behind them; blend translucent PNG pixels back-to-front afterward.
         for (quad in quads) {
             rasterizeTexturedQuad(
                 quad = quad,
@@ -160,7 +161,9 @@ object Scene3DRasterizer {
                 h = h,
                 colorBuf = colorBuf,
                 zBuf = zBuf,
-                camera = camera
+                camera = camera,
+                opaqueOnly = true,
+                translucentOnly = false
             )
         }
 
@@ -177,6 +180,27 @@ object Scene3DRasterizer {
                 lightVp = lightVp,
                 shadowMap = shadowMap
             )
+        }
+
+        // 5a. Back-to-front translucent PNG / alpha-feathered 2D planes (zero clipping, true alpha blending)
+        if (quads.isNotEmpty()) {
+            val sortedQuads = quads.sortedByDescending { q ->
+                val center = q.modelMat.transformPoint(Vec3.Zero)
+                (center - camera.eye).lengthSq()
+            }
+            for (quad in sortedQuads) {
+                rasterizeTexturedQuad(
+                    quad = quad,
+                    vp = vp,
+                    w = w,
+                    h = h,
+                    colorBuf = colorBuf,
+                    zBuf = zBuf,
+                    camera = camera,
+                    opaqueOnly = false,
+                    translucentOnly = true
+                )
+            }
         }
 
         // 5. Semi-transparent 3D meshes
@@ -540,6 +564,40 @@ object Scene3DRasterizer {
         }
     }
 
+    private data class ClipVertUv(val cx: Float, val cy: Float, val cz: Float, val cw: Float, val u: Float, val v: Float)
+
+    private fun clipTriNearPlane(
+        v0: ClipVertUv,
+        v1: ClipVertUv,
+        v2: ClipVertUv,
+        nearW: Float
+    ): List<ClipVertUv> {
+        val input = listOf(v0, v1, v2)
+        val out = ArrayList<ClipVertUv>(4)
+        for (i in input.indices) {
+            val cur = input[i]
+            val prev = input[(i + input.size - 1) % input.size]
+            val curIn = cur.cw >= nearW
+            val prevIn = prev.cw >= nearW
+            if (curIn != prevIn) {
+                val denom = cur.cw - prev.cw
+                val t = if (abs(denom) > 1e-6f) ((nearW - prev.cw) / denom).coerceIn(0f, 1f) else 0f
+                out.add(
+                    ClipVertUv(
+                        cx = prev.cx + (cur.cx - prev.cx) * t,
+                        cy = prev.cy + (cur.cy - prev.cy) * t,
+                        cz = prev.cz + (cur.cz - prev.cz) * t,
+                        cw = nearW,
+                        u = prev.u + (cur.u - prev.u) * t,
+                        v = prev.v + (cur.v - prev.v) * t
+                    )
+                )
+            }
+            if (curIn) out.add(cur)
+        }
+        return out
+    }
+
     private fun rasterizeTexturedQuad(
         quad: SceneTexturedQuadItem,
         vp: Mat4,
@@ -547,12 +605,14 @@ object Scene3DRasterizer {
         h: Int,
         colorBuf: IntArray,
         zBuf: FloatArray,
-        camera: ResolvedCameraState
+        camera: ResolvedCameraState,
+        opaqueOnly: Boolean = false,
+        translucentOnly: Boolean = false
     ) {
         if (quad.texWidth <= 0 || quad.texHeight <= 0 || quad.argbPixels.isEmpty()) return
         val hw = quad.halfWidth
         val hh = quad.halfHeight
-        // Upright card in local XZ plane facing -Y toward the default Z-up camera
+        // Upright flat plane (Blender "Images as Planes") in local XZ plane facing -Y toward default camera
         val corners = arrayOf(
             Vec3(-hw, 0f, hh),  // TL -> u=0, v=0
             Vec3(hw, 0f, hh),   // TR -> u=1, v=0
@@ -570,65 +630,79 @@ object Scene3DRasterizer {
         val tw = quad.texWidth
         val th = quad.texHeight
         val qAlpha = quad.opacity.coerceIn(0f, 1f)
+        val nearClip = camera.nearClip.coerceAtLeast(0.05f)
 
         for (tri in tris) {
-            val c0 = mvp.transformClip(corners[tri[0]])
-            val c1 = mvp.transformClip(corners[tri[1]])
-            val c2 = mvp.transformClip(corners[tri[2]])
-            if (c0.cw < camera.nearClip || c1.cw < camera.nearClip || c2.cw < camera.nearClip) continue
+            val raw0 = mvp.transformClip(corners[tri[0]])
+            val raw1 = mvp.transformClip(corners[tri[1]])
+            val raw2 = mvp.transformClip(corners[tri[2]])
+            val poly = clipTriNearPlane(
+                ClipVertUv(raw0.cx, raw0.cy, raw0.cz, raw0.cw, uvs[tri[0]].first, uvs[tri[0]].second),
+                ClipVertUv(raw1.cx, raw1.cy, raw1.cz, raw1.cw, uvs[tri[1]].first, uvs[tri[1]].second),
+                ClipVertUv(raw2.cx, raw2.cy, raw2.cz, raw2.cw, uvs[tri[2]].first, uvs[tri[2]].second),
+                nearClip
+            )
+            if (poly.size < 3) continue
+            for (fan in 1 until poly.size - 1) {
+                val c0 = poly[0]
+                val c1 = poly[fan]
+                val c2 = poly[fan + 1]
 
-            val x0 = (c0.cx / c0.cw * 0.5f + 0.5f) * w
-            val y0 = (0.5f - c0.cy / c0.cw * 0.5f) * h
-            val x1 = (c1.cx / c1.cw * 0.5f + 0.5f) * w
-            val y1 = (0.5f - c1.cy / c1.cw * 0.5f) * h
-            val x2 = (c2.cx / c2.cw * 0.5f + 0.5f) * w
-            val y2 = (0.5f - c2.cy / c2.cw * 0.5f) * h
+                val x0 = (c0.cx / c0.cw * 0.5f + 0.5f) * w
+                val y0 = (0.5f - c0.cy / c0.cw * 0.5f) * h
+                val x1 = (c1.cx / c1.cw * 0.5f + 0.5f) * w
+                val y1 = (0.5f - c1.cy / c1.cw * 0.5f) * h
+                val x2 = (c2.cx / c2.cw * 0.5f + 0.5f) * w
+                val y2 = (0.5f - c2.cy / c2.cw * 0.5f) * h
 
-            val area = edge(x0, y0, x1, y1, x2, y2)
-            if (abs(area) < 0.05f) continue
-            val invArea = 1f / area
+                val area = edge(x0, y0, x1, y1, x2, y2)
+                if (abs(area) < 0.05f) continue
+                val invArea = 1f / area
 
-            val invW0 = 1f / c0.cw
-            val invW1 = 1f / c1.cw
-            val invW2 = 1f / c2.cw
+                val invW0 = 1f / c0.cw
+                val invW1 = 1f / c1.cw
+                val invW2 = 1f / c2.cw
 
-            val u0w = uvs[tri[0]].first * invW0
-            val v0w = uvs[tri[0]].second * invW0
-            val u1w = uvs[tri[1]].first * invW1
-            val v1w = uvs[tri[1]].second * invW1
-            val u2w = uvs[tri[2]].first * invW2
-            val v2w = uvs[tri[2]].second * invW2
+                val u0w = c0.u * invW0
+                val v0w = c0.v * invW0
+                val u1w = c1.u * invW1
+                val v1w = c1.v * invW1
+                val u2w = c2.u * invW2
+                val v2w = c2.v * invW2
 
-            val minX = max(0, floor(min(x0, min(x1, x2))).toInt())
-            val maxX = min(w - 1, ceil(max(x0, max(x1, x2))).toInt())
-            val minY = max(0, floor(min(y0, min(y1, y2))).toInt())
-            val maxY = min(h - 1, ceil(max(y0, max(y1, y2))).toInt())
+                val minX = max(0, floor(min(x0, min(x1, x2))).toInt())
+                val maxX = min(w - 1, ceil(max(x0, max(x1, x2))).toInt())
+                val minY = max(0, floor(min(y0, min(y1, y2))).toInt())
+                val maxY = min(h - 1, ceil(max(y0, max(y1, y2))).toInt())
 
-            for (py in minY..maxY) {
-                val fy = py + 0.5f
-                val rowOff = py * w
-                for (px in minX..maxX) {
-                    val fx = px + 0.5f
-                    val b0 = edge(x1, y1, x2, y2, fx, fy) * invArea
-                    val b1 = edge(x2, y2, x0, y0, fx, fy) * invArea
-                    val b2 = 1f - b0 - b1
-                    if (b0 >= -1e-4f && b1 >= -1e-4f && b2 >= -1e-4f) {
-                        val interpInvW = b0 * invW0 + b1 * invW1 + b2 * invW2
-                        if (interpInvW <= 1e-6f) continue
-                        val linZ = 1f / interpInvW
-                        val idx = rowOff + px
-                        if (linZ <= zBuf[idx] + DEPTH_EPS) {
-                            val u = ((b0 * u0w + b1 * u1w + b2 * u2w) * linZ).coerceIn(0f, 1f)
-                            val v = ((b0 * v0w + b1 * v1w + b2 * v2w) * linZ).coerceIn(0f, 1f)
-                            val tx = (u * (tw - 1)).toInt().coerceIn(0, tw - 1)
-                            val ty = (v * (th - 1)).toInt().coerceIn(0, th - 1)
-                            val rawPx = quad.argbPixels[ty * tw + tx]
-                            val srcA = (((rawPx ushr 24) and 0xFF) * qAlpha).toInt().coerceIn(0, 255)
-                            if (srcA <= 2) continue
-                            val finalPx = (srcA shl 24) or (rawPx and 0x00FFFFFF)
-                            colorBuf[idx] = alphaBlendOver(colorBuf[idx], finalPx)
-                            if (srcA >= 235) {
-                                zBuf[idx] = linZ
+                for (py in minY..maxY) {
+                    val fy = py + 0.5f
+                    val rowOff = py * w
+                    for (px in minX..maxX) {
+                        val fx = px + 0.5f
+                        val b0 = edge(x1, y1, x2, y2, fx, fy) * invArea
+                        val b1 = edge(x2, y2, x0, y0, fx, fy) * invArea
+                        val b2 = 1f - b0 - b1
+                        if (b0 >= -1e-4f && b1 >= -1e-4f && b2 >= -1e-4f) {
+                            val interpInvW = b0 * invW0 + b1 * invW1 + b2 * invW2
+                            if (interpInvW <= 1e-6f) continue
+                            val linZ = 1f / interpInvW
+                            val idx = rowOff + px
+                            if (linZ <= zBuf[idx] + DEPTH_EPS) {
+                                val u = ((b0 * u0w + b1 * u1w + b2 * u2w) * linZ).coerceIn(0f, 1f)
+                                val v = ((b0 * v0w + b1 * v1w + b2 * v2w) * linZ).coerceIn(0f, 1f)
+                                val tx = (u * (tw - 1)).toInt().coerceIn(0, tw - 1)
+                                val ty = (v * (th - 1)).toInt().coerceIn(0, th - 1)
+                                val rawPx = quad.argbPixels[ty * tw + tx]
+                                val srcA = (((rawPx ushr 24) and 0xFF) * qAlpha).toInt().coerceIn(0, 255)
+                                if (srcA <= 2) continue
+                                if (opaqueOnly && srcA < 235) continue
+                                if (translucentOnly && srcA >= 235) continue
+                                val finalPx = (srcA shl 24) or (rawPx and 0x00FFFFFF)
+                                colorBuf[idx] = if (srcA >= 255) finalPx else alphaBlendOver(colorBuf[idx], finalPx)
+                                if (srcA >= 235) {
+                                    zBuf[idx] = linZ
+                                }
                             }
                         }
                     }
@@ -698,7 +772,8 @@ object Scene3DRasterizer {
                     focusDistanceM = camera.focusDistance,
                     focalLengthMm = camera.focalLengthMm,
                     apertureFStop = camera.apertureFStop,
-                    viewportHeightPx = fh
+                    viewportHeightPx = fh,
+                    sensorHeightMm = camera.sensorHeightMm
                 )
                 if (radiusPx < 0.8f) continue
                 val step = (radiusPx * 0.45f).toInt().coerceIn(1, 5)

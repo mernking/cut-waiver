@@ -144,9 +144,9 @@ object Scene3DRenderer {
 
     fun resolveMeshesForSpec(spec: Object3DSpec): List<TriMesh> {
         if (spec.primitive != Primitive3DType.IMPORTED || spec.modelUri.isNullOrBlank()) {
-            return listOf(Primitive3DGenerator.generate(spec.primitive, spec.colorHex))
+            return listOf(Primitive3DGenerator.generate(spec))
         }
-        val parsed = modelCache[spec.modelUri] ?: return listOf(Primitive3DGenerator.cube(1.0f, spec.colorHex))
+        val parsed = modelCache[spec.modelUri] ?: return listOf(Primitive3DGenerator.box(spec.sizeX, spec.sizeY, spec.sizeZ, spec.colorHex))
         val filterId = spec.activePartFilterId
         return if (filterId != null) {
             listOfNotNull(parsed.meshesByPartId[filterId])

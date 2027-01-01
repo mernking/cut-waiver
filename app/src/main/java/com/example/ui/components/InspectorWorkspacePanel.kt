@@ -272,10 +272,21 @@ fun InspectorWorkspacePanel(
     onExpand3DParts: () -> Unit = {},
     onImport3DModel: () -> Unit = {},
     onUpdateCamera3D: (com.example.model.Camera3DSpec) -> Unit = {},
+    onToggleCameraKeyframe: () -> Unit = {},
+    onPrevCameraKeyframe: () -> Unit = {},
+    onNextCameraKeyframe: () -> Unit = {},
+    markers: List<com.example.model.TimelineMarker> = emptyList(),
+    activeCameraKeyframes: List<com.example.model.ActiveCameraKeyframe> = emptyList(),
+    onToggleActiveCameraKeyframe: (Long) -> Unit = {},
+    onDeleteActiveCameraKeyframe: (String) -> Unit = {},
+    onPrevActiveCameraSwitch: () -> Unit = {},
+    onNextActiveCameraSwitch: () -> Unit = {},
+    onJumpToCameraSwitchMs: (Long) -> Unit = {},
     onUpdateMotionPath: (com.example.model.MotionPathSpec) -> Unit = {},
     onAddMotionPathPoint: () -> Unit = {},
     onRemoveMotionPathPoint: (String) -> Unit = {},
     onClearMotionPath: () -> Unit = {},
+    onApplyMotionPathTemplate: (com.example.model.MotionPathTemplateConfig) -> Unit = {},
     onRunSplatTrack: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -673,7 +684,19 @@ fun InspectorWorkspacePanel(
                     )
                     ActiveInspectorTab.CAMERA -> Camera3DInspectorPane(
                         clip = clip,
-                        onUpdateCamera = onUpdateCamera3D
+                        playheadMs = playheadMs,
+                        allClips = allClips,
+                        markers = markers,
+                        activeCameraKeyframes = activeCameraKeyframes,
+                        onUpdateCamera = onUpdateCamera3D,
+                        onToggleKeyframe = onToggleCameraKeyframe,
+                        onPrevKeyframe = onPrevCameraKeyframe,
+                        onNextKeyframe = onNextCameraKeyframe,
+                        onToggleActiveCameraKeyframe = onToggleActiveCameraKeyframe,
+                        onDeleteActiveCameraKeyframe = onDeleteActiveCameraKeyframe,
+                        onPrevActiveCameraSwitch = onPrevActiveCameraSwitch,
+                        onNextActiveCameraSwitch = onNextActiveCameraSwitch,
+                        onJumpToCameraSwitchMs = onJumpToCameraSwitchMs
                     )
                     ActiveInspectorTab.PATH -> MotionPathInspectorPane(
                         clip = clip,
@@ -681,7 +704,8 @@ fun InspectorWorkspacePanel(
                         onUpdatePath = onUpdateMotionPath,
                         onAddPoint = onAddMotionPathPoint,
                         onRemovePoint = onRemoveMotionPathPoint,
-                        onClearPath = onClearMotionPath
+                        onClearPath = onClearMotionPath,
+                        onApplyTemplate = onApplyMotionPathTemplate
                     )
                     ActiveInspectorTab.INTERPOLATION -> InterpolationInspectorPane(
                         clip = clip,

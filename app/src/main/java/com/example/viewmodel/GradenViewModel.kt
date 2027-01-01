@@ -62,9 +62,14 @@ import com.example.model.CubicBezier
 import com.example.model.GaussianSplatCloudSpec
 import com.example.model.MotionPathPoint
 import com.example.model.MotionPathSpec
+import com.example.model.MotionPathTemplateConfig
 import com.example.model.Object3DSpec
 import com.example.model.Primitive3DType
 import com.example.model.TimelineMarker
+import com.example.model.Viewport3DAxisLock
+import com.example.model.Viewport3DCameraState
+import com.example.model.Viewport3DGizmoMode
+import com.example.model.Viewport3DViewPreset
 import com.example.model.ViewportMode
 import com.example.model.CutSilenceSettings
 import com.example.model.EffectType
@@ -253,6 +258,7 @@ data class EditorUiState(
     // Dedicated Interpolation Tab target ("__GENERAL__" or a ClipEffect.id)
     val selectedInterpTargetId: String = "__GENERAL__",
     val editingMarkerId: String? = null,
+    val viewport3DCamera: Viewport3DCameraState = Viewport3DCameraState(),
     // Caption Batch Editor & AI/TTS Studio Modals
     val showBatchCaptionEditor: Boolean = false,
     val autoReframeClipId: String? = null,
@@ -565,7 +571,8 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             for (req in renderChannel) {
                 val state = _uiState.value
-                if (state.isPlaying) continue
+                val is3DMode = state.project.effectiveViewportMode == ViewportMode.MODE_3D
+                if (state.isPlaying && !is3DMode) continue
                 val renderPlayheadMs = state.playheadMs
                 val bypassId = if (state.bypassGrade) state.activeGradingClip?.id else null
                 val bmp = MediaPipeline.renderCompositeFrame(
@@ -575,11 +582,11 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                     bypassGradeForClipId = bypassId,
                     fastPlaybackMode = req.fastMode || state.isPlaying,
                     previewRatio = state.appSettings.previewQualityRatio,
-                    proxyRatio = state.appSettings.proxyRatio
+                    proxyRatio = state.appSettings.proxyRatio,
+                    viewport3DCamera = state.viewport3DCamera
                 )
-                // Always publish the completed paused frame tagged with the exact playhead it
-                // was rendered at, so the viewport never flashes a stale frame on pause/cut.
-                if (!_uiState.value.isPlaying) {
+                // Always publish the completed frame when paused, or continuously when in 3D mode during playback
+                if (!_uiState.value.isPlaying || is3DMode) {
                     _previewBitmap.value = bmp
                     _previewBitmapPlayheadMs.value = renderPlayheadMs
                 }
@@ -617,7 +624,12 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             mutated.tracks
         }
-        val next = mutated.copy(tracks = prunedTracks, updatedAtMs = System.currentTimeMillis())
+        val auto3DMode = if (mutated.has3DElements) ViewportMode.MODE_3D else mutated.viewportMode
+        val next = mutated.copy(
+            viewportMode = auto3DMode,
+            tracks = prunedTracks,
+            updatedAtMs = System.currentTimeMillis()
+        )
         if (next == current) return
         val nowMs = System.currentTimeMillis()
         val shouldPushUndo = when {
@@ -750,7 +762,12 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
-        if (nextMs != state.playheadMs) _uiState.update { it.copy(playheadMs = nextMs) }
+        if (nextMs != state.playheadMs) {
+            _uiState.update { it.copy(playheadMs = nextMs) }
+            if (state.project.effectiveViewportMode == ViewportMode.MODE_3D) {
+                requestRenderFrame(computeScopes = false, fastMode = true)
+            }
+        }
         if (nextMs >= total && clockRunning) {
             pause()
             return
@@ -4556,7 +4573,10 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
 
     fun openProject(projectId: String) {
         val rawTarget = _uiState.value.savedProjects.firstOrNull { it.id == projectId } ?: return
-        val normalized = rawTarget.copy(tracks = TimelineEngine.normalizeTrackOrder(rawTarget.tracks))
+        val rawNormalized = rawTarget.copy(tracks = TimelineEngine.normalizeTrackOrder(rawTarget.tracks))
+        val normalized = if (rawNormalized.has3DElements && rawNormalized.viewportMode != ViewportMode.MODE_3D) {
+            rawNormalized.copy(viewportMode = ViewportMode.MODE_3D)
+        } else rawNormalized
         val target = if (_uiState.value.appSettings.separateAudioOnInsert) {
             splitEmbeddedAudioForProject(normalized).first
         } else normalized
@@ -7674,9 +7694,276 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateCamera3DSpec(clipId: String, spec: Camera3DSpec) {
-        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
-            proj.copy(clips = proj.clips.map { if (it.id == clipId) it.copy(camera3D = spec) else it })
+        val playhead = _uiState.value.playheadMs
+        commitProjectMutation(recordUndo = true, pruneEmpty = false, coalesceKey = "cam3d_$clipId") { proj ->
+            proj.copy(clips = proj.clips.map { clip ->
+                if (clip.id != clipId) clip
+                else {
+                    val localMs = (playhead - clip.startTimeMs).coerceIn(0L, clip.durationMs)
+                    val curSpec = clip.camera3D ?: Camera3DSpec()
+                    val nextSpec = com.example.engine.scene3d.MarkerCameraMath.upsertKeyframeAt(curSpec, spec, localMs)
+                    clip.copy(camera3D = nextSpec)
+                }
+            })
         }
+    }
+
+    fun toggleCameraKeyframeAtPlayhead(clipId: String) {
+        val playhead = _uiState.value.playheadMs
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.map { clip ->
+                if (clip.id != clipId) clip
+                else {
+                    val localMs = (playhead - clip.startTimeMs).coerceIn(0L, clip.durationMs)
+                    val cur = clip.camera3D ?: Camera3DSpec()
+                    clip.copy(camera3D = com.example.engine.scene3d.MarkerCameraMath.toggleKeyframeAt(cur, localMs))
+                }
+            })
+        }
+    }
+
+    fun prevCameraKeyframe(clipId: String) {
+        val st = _uiState.value
+        val clip = st.project.clips.firstOrNull { it.id == clipId } ?: return
+        val localMs = (st.playheadMs - clip.startTimeMs).coerceIn(0L, clip.durationMs)
+        val prev = (clip.camera3D?.keyframes ?: emptyList())
+            .map { it.timeOffsetMs }
+            .filter { it < localMs - 40L }
+            .maxOrNull() ?: return
+        seekTo(clip.startTimeMs + prev, fastMode = false)
+    }
+
+    fun nextCameraKeyframe(clipId: String) {
+        val st = _uiState.value
+        val clip = st.project.clips.firstOrNull { it.id == clipId } ?: return
+        val localMs = (st.playheadMs - clip.startTimeMs).coerceIn(0L, clip.durationMs)
+        val next = (clip.camera3D?.keyframes ?: emptyList())
+            .map { it.timeOffsetMs }
+            .filter { it > localMs + 40L }
+            .minOrNull() ?: return
+        seekTo(clip.startTimeMs + next, fastMode = false)
+    }
+
+    /** Manually keyframe (or un-keyframe) [cameraClipId] as the project's live & exported active camera at the playhead. */
+    fun toggleActiveCameraKeyframeAtPlayhead(cameraClipId: String, transitionMs: Long = 0L) {
+        val st = _uiState.value
+        val playhead = st.playheadMs
+        val ease = if (transitionMs > 0L) KeyframeEase.SMOOTH else KeyframeEase.HOLD
+        val camName = st.project.clips.firstOrNull { it.id == cameraClipId }?.name ?: "Camera"
+        val existedSame = st.project.activeCameraKeyframes.any {
+            kotlin.math.abs(it.timeMs - playhead) <= 80L && it.cameraClipId == cameraClipId
+        }
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            val next = com.example.engine.scene3d.MarkerCameraMath.toggleActiveCameraKeyframe(
+                kfs = proj.activeCameraKeyframes,
+                timeMs = playhead,
+                cameraClipId = cameraClipId,
+                transitionMs = transitionMs,
+                ease = ease
+            )
+            proj.copy(activeCameraKeyframes = next)
+        }
+        _uiState.update {
+            it.copy(
+                statusToast = if (existedSame) "Removed active camera keyframe" else "Set $camName active here"
+            )
+        }
+    }
+
+    fun deleteActiveCameraKeyframe(keyframeId: String) {
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(activeCameraKeyframes = proj.activeCameraKeyframes.filterNot { it.id == keyframeId })
+        }
+        _uiState.update { it.copy(statusToast = "Removed active camera keyframe") }
+    }
+
+    fun prevActiveCameraSwitch() {
+        val st = _uiState.value
+        val target = com.example.engine.scene3d.MarkerCameraMath.prevCameraSwitchMs(
+            timeMs = st.playheadMs,
+            markers = st.project.markers,
+            activeCameraKeyframes = st.project.activeCameraKeyframes
+        ) ?: return
+        seekTo(target, fastMode = false)
+    }
+
+    fun nextActiveCameraSwitch() {
+        val st = _uiState.value
+        val target = com.example.engine.scene3d.MarkerCameraMath.nextCameraSwitchMs(
+            timeMs = st.playheadMs,
+            markers = st.project.markers,
+            activeCameraKeyframes = st.project.activeCameraKeyframes
+        ) ?: return
+        seekTo(target, fastMode = false)
+    }
+
+    fun jumpToCameraSwitchMs(timeMs: Long) {
+        seekTo(timeMs, fastMode = false)
+    }
+
+    // ---- Blender-style unified 3D viewport navigation & 3D gizmo transforms ----
+
+    fun orbitViewport3D(deltaX: Float, deltaY: Float) {
+        _uiState.update { st ->
+            val cur = st.viewport3DCamera
+            st.copy(
+                viewport3DCamera = cur.copy(
+                    useFreeOrbit = true,
+                    yawDeg = ((cur.yawDeg - deltaX * 0.42f) % 360f + 360f) % 360f,
+                    pitchDeg = (cur.pitchDeg + deltaY * 0.32f).coerceIn(-84f, 84f)
+                )
+            )
+        }
+        requestRenderFrame(computeScopes = false, fastMode = true)
+    }
+
+    fun panViewport3D(deltaX: Float, deltaY: Float) {
+        _uiState.update { st ->
+            val cur = st.viewport3DCamera
+            val cam = com.example.engine.scene3d.MarkerCameraMath.resolveViewportCamera(
+                com.example.engine.scene3d.MarkerCameraMath.resolveAt(
+                    st.playheadMs, st.project.clips, st.project.markers, st.project.activeCameraKeyframes
+                ),
+                cur.copy(useFreeOrbit = true)
+            )
+            val scale = (cur.distance * 0.0028f).coerceIn(0.002f, 0.08f)
+            val right = cam.right()
+            val up = cam.up()
+            val shift = right * (-deltaX * scale) + up * (deltaY * scale)
+            st.copy(
+                viewport3DCamera = cur.copy(
+                    useFreeOrbit = true,
+                    targetX = (cur.targetX + shift.x).coerceIn(-15f, 15f),
+                    targetY = (cur.targetY + shift.y).coerceIn(-15f, 15f),
+                    targetZ = (cur.targetZ + shift.z).coerceIn(-15f, 15f)
+                )
+            )
+        }
+        requestRenderFrame(computeScopes = false, fastMode = true)
+    }
+
+    fun dollyViewport3D(zoomFactor: Float) {
+        if (zoomFactor <= 0f || !zoomFactor.isFinite()) return
+        _uiState.update { st ->
+            val cur = st.viewport3DCamera
+            st.copy(
+                viewport3DCamera = cur.copy(
+                    useFreeOrbit = true,
+                    distance = (cur.distance / zoomFactor).coerceIn(0.8f, 35f)
+                )
+            )
+        }
+        requestRenderFrame(computeScopes = false, fastMode = true)
+    }
+
+    fun snapViewport3DView(preset: Viewport3DViewPreset) {
+        _uiState.update { st ->
+            val cur = st.viewport3DCamera
+            val next = when (preset) {
+                Viewport3DViewPreset.CAMERA -> cur.copy(useFreeOrbit = false, gizmoMode = Viewport3DGizmoMode.ORBIT)
+                Viewport3DViewPreset.FRONT -> cur.copy(useFreeOrbit = true, yawDeg = 0f, pitchDeg = 0f)
+                Viewport3DViewPreset.RIGHT -> cur.copy(useFreeOrbit = true, yawDeg = 90f, pitchDeg = 0f)
+                Viewport3DViewPreset.TOP -> cur.copy(useFreeOrbit = true, yawDeg = 0f, pitchDeg = 82f)
+                Viewport3DViewPreset.ISO -> cur.copy(useFreeOrbit = true, yawDeg = 28f, pitchDeg = 22f, targetX = 0f, targetY = 0f, targetZ = 0f, distance = 5.4f)
+            }
+            st.copy(viewport3DCamera = next)
+        }
+        requestRenderFrame(computeScopes = false, fastMode = false)
+    }
+
+    fun toggleViewport3DFreeLook() {
+        _uiState.update { st ->
+            val cur = st.viewport3DCamera
+            st.copy(viewport3DCamera = cur.copy(useFreeOrbit = !cur.useFreeOrbit))
+        }
+        requestRenderFrame(computeScopes = false, fastMode = false)
+    }
+
+    fun setViewport3DGizmoMode(mode: Viewport3DGizmoMode) {
+        _uiState.update { it.copy(viewport3DCamera = it.viewport3DCamera.copy(gizmoMode = mode)) }
+    }
+
+    fun setViewport3DAxisLock(axis: Viewport3DAxisLock) {
+        _uiState.update { st ->
+            val cur = st.viewport3DCamera
+            val nextAxis = if (cur.axisLock == axis) Viewport3DAxisLock.NONE else axis
+            st.copy(viewport3DCamera = cur.copy(axisLock = nextAxis))
+        }
+    }
+
+    fun applyViewport3DObjectDelta(deltaX: Float, deltaY: Float) {
+        val st = _uiState.value
+        val clip = st.selectedClip ?: return
+        val mode = st.viewport3DCamera.gizmoMode
+        val axis = st.viewport3DCamera.axisLock
+        val cur = TransformMath.evaluateAt(clip, st.playheadMs)
+        val sens = 0.004f
+        val next = when (mode) {
+            Viewport3DGizmoMode.GRAB -> when (axis) {
+                Viewport3DAxisLock.X -> cur.copy(offsetX = (cur.offsetX + deltaX * sens).coerceIn(-3f, 3f))
+                Viewport3DAxisLock.Y -> cur.copy(depthY = (cur.depthY - deltaY * sens).coerceIn(-4f, 4f), zDepth = (cur.depthY - deltaY * sens).coerceIn(-4f, 4f))
+                Viewport3DAxisLock.Z -> cur.copy(posZ = (cur.posZ - deltaY * sens).coerceIn(-3f, 3f))
+                Viewport3DAxisLock.NONE -> cur.copy(
+                    offsetX = (cur.offsetX + deltaX * sens).coerceIn(-3f, 3f),
+                    posZ = (cur.posZ - deltaY * sens).coerceIn(-3f, 3f)
+                )
+            }
+            Viewport3DGizmoMode.ROTATE -> when (axis) {
+                Viewport3DAxisLock.X -> cur.copy(rotXDeg = (cur.rotXDeg + deltaY * 0.45f).coerceIn(-180f, 180f))
+                Viewport3DAxisLock.Y -> cur.copy(rotYDeg = (cur.rotYDeg + deltaX * 0.45f).coerceIn(-180f, 180f))
+                Viewport3DAxisLock.Z -> cur.copy(rotationDeg = (cur.rotationDeg + deltaX * 0.45f))
+                Viewport3DAxisLock.NONE -> cur.copy(
+                    rotationDeg = cur.rotationDeg + deltaX * 0.45f,
+                    rotXDeg = (cur.rotXDeg + deltaY * 0.35f).coerceIn(-180f, 180f)
+                )
+            }
+            Viewport3DGizmoMode.SCALE -> {
+                val factor = (1f + (deltaX - deltaY) * 0.004f).coerceIn(0.85f, 1.15f)
+                cur.copy(scale = (cur.scale * factor).coerceIn(0.1f, 5.0f))
+            }
+            Viewport3DGizmoMode.ORBIT, Viewport3DGizmoMode.PAN -> return
+        }
+        updateClipTransform(clip.id, next)
+    }
+
+    /** Selects an object inside the 3D viewport and opens its controls in the bottom timeline area. */
+    fun selectObjectIn3DViewport(clipId: String) {
+        val clip = _uiState.value.project.clips.firstOrNull { it.id == clipId } ?: return
+        val tab = when (clip.type) {
+            MediaType.OBJECT_3D -> ActiveInspectorTab.OBJECT_3D
+            MediaType.CAMERA_3D -> ActiveInspectorTab.CAMERA
+            else -> ActiveInspectorTab.TRANSFORM
+        }
+        _uiState.update {
+            it.copy(
+                selectedClipIds = setOf(clipId),
+                activeInspectorTab = tab,
+                showMediaSheet = false,
+                isAgentMode = false
+            )
+        }
+    }
+
+    fun applyMotionPathTemplate(clipId: String, config: MotionPathTemplateConfig) {
+        val (pts, shouldClose) = com.example.engine.scene3d.MotionPathMath.generateTemplate(config)
+        val is3D = _uiState.value.project.effectiveViewportMode == ViewportMode.MODE_3D
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.map { clip ->
+                if (clip.id != clipId) clip
+                else {
+                    val existing = clip.motionPath ?: MotionPathSpec()
+                    clip.copy(
+                        motionPath = existing.copy(
+                            enabled = true,
+                            closed = shouldClose,
+                            space3D = is3D || clip.type == MediaType.CAMERA_3D || clip.type == MediaType.OBJECT_3D,
+                            points = pts
+                        )
+                    )
+                }
+            })
+        }
+        _uiState.update { it.copy(statusToast = "Applied ${config.type.label} path (${pts.size} points)") }
     }
 
     fun addMarkerAtPlayhead(label: String? = null, cameraClipId: String? = null) {

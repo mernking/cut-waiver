@@ -547,7 +547,8 @@ fun PreviewViewport(
     laneActiveByTrack: Map<String, Int> = emptyMap(),
     renderProject: RenderProject? = null,
     bypassGradeForClipId: String? = null,
-    previewBitmapPlayheadMs: Long? = null
+    previewBitmapPlayheadMs: Long? = null,
+    is3DMode: Boolean = false
 ) {
     val context = LocalContext.current
     val colors = LocalGradenColors.current
@@ -954,7 +955,7 @@ fun PreviewViewport(
                             liveFrameReady = true
                         }
                     }
-                    val showPausedComposite = bitmap != null && (!isPlaying || !liveFrameReady)
+                    val showPausedComposite = bitmap != null && (is3DMode || !isPlaying || !liveFrameReady)
                     val laneTracks = remember(timelineTracks, videoTrackOrder) {
                         if (timelineTracks.isNotEmpty()) timelineTracks.filter { !it.isAudio && it.isVisible }
                         else videoTrackOrder.map { id -> TimelineTrack(id = id, label = id, isAudio = false) }
@@ -992,7 +993,7 @@ fun PreviewViewport(
                     }
                     // Always render live video lanes while playing (even during the brief handoff
                     // underneath the paused composite) so the first live frame swaps immediately.
-                    val showLiveVideo = isPlaying || bitmap == null
+                    val showLiveVideo = !is3DMode && (isPlaying || bitmap == null)
                     // The compositor draws reversed tracks so the top UI track lands on top; match it here.
                     laneTracks.reversed().forEach { track ->
                         key(track.id) {
@@ -1154,8 +1155,9 @@ fun PreviewViewport(
                 }
             }
 
-            // Full-viewport Gizmo Overlay shown only while paused for a clean, unobstructed playback viewport
-            if (!isPlaying && activeSelectedClips.isNotEmpty() && canvasSize.width > 1 && canvasSize.height > 1) {
+            // Full-viewport 2D Gizmo Overlay shown only while paused and NOT in 3D mode
+            // (in 3D mode, Viewport3DOverlay draws the projected Blender-style X/Y/Z 3D gizmo).
+            if (!is3DMode && !isPlaying && activeSelectedClips.isNotEmpty() && canvasSize.width > 1 && canvasSize.height > 1) {
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()

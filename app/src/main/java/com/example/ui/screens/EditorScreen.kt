@@ -508,7 +508,7 @@ fun EditorScreen(
                         onOpenTtsClick = onOpenTtsDialog,
                         onAudioSyncClick = onAudioSyncSelectedClips,
                         onDeselectClick = { onSelectClip(null, false) },
-                        viewportMode = uiState.project.viewportMode,
+                        viewportMode = uiState.project.effectiveViewportMode,
                         onToggleViewportMode = timelineActions.onToggleViewportMode,
                         onAddPrimitive3D = timelineActions.onAddPrimitive3D,
                         onImport3DModel = timelineActions.onImport3DModel,
@@ -547,7 +547,8 @@ fun EditorScreen(
                         lanePlayer = lanePlayer,
                         laneActiveByTrack = laneActiveByTrack,
                         renderProject = renderProject,
-                        bypassGradeForClipId = bypassGradeForClipId
+                        bypassGradeForClipId = bypassGradeForClipId,
+                        is3DMode = uiState.project.effectiveViewportMode == com.example.model.ViewportMode.MODE_3D
                     )
                 } else {
                     val activeVideoTracks = remember(uiState.project.tracks) { uiState.project.tracks.count { !it.isAudio && it.isVisible } }
@@ -684,7 +685,7 @@ fun EditorScreen(
                                     onToggleNullController = { isNull -> onToggleNullController(inspectorClip.id, isNull) },
                                     onUpdateProceduralMotion = { spec -> onUpdateProceduralMotion(inspectorClip.id, spec) },
                                     onUpdateMotionBlur = { amt -> onUpdateMotionBlur(inspectorClip.id, amt) },
-                                    viewportMode = uiState.project.viewportMode,
+                                    viewportMode = uiState.project.effectiveViewportMode,
                                     onApplyInterpToAll = { targetId, ease, pts, bez, whole ->
                                         inspectorActions.onApplyInterpToAll(inspectorClip.id, targetId, ease, pts, bez, whole)
                                     },
@@ -692,10 +693,21 @@ fun EditorScreen(
                                     onExpand3DParts = { timelineActions.onExpand3DParts(inspectorClip.id) },
                                     onImport3DModel = timelineActions.onImport3DModel,
                                     onUpdateCamera3D = { spec -> inspectorActions.onUpdateCamera3D(inspectorClip.id, spec) },
+                                    onToggleCameraKeyframe = { inspectorActions.onToggleCameraKeyframe(inspectorClip.id) },
+                                    onPrevCameraKeyframe = { inspectorActions.onPrevCameraKeyframe(inspectorClip.id) },
+                                    onNextCameraKeyframe = { inspectorActions.onNextCameraKeyframe(inspectorClip.id) },
+                                    markers = uiState.project.markers,
+                                    activeCameraKeyframes = uiState.project.activeCameraKeyframes,
+                                    onToggleActiveCameraKeyframe = { transMs -> inspectorActions.onToggleActiveCameraKeyframe(inspectorClip.id, transMs) },
+                                    onDeleteActiveCameraKeyframe = inspectorActions.onDeleteActiveCameraKeyframe,
+                                    onPrevActiveCameraSwitch = inspectorActions.onPrevActiveCameraSwitch,
+                                    onNextActiveCameraSwitch = inspectorActions.onNextActiveCameraSwitch,
+                                    onJumpToCameraSwitchMs = inspectorActions.onJumpToCameraSwitchMs,
                                     onUpdateMotionPath = { spec -> inspectorActions.onUpdateMotionPath(inspectorClip.id, spec) },
                                     onAddMotionPathPoint = { inspectorActions.onAddMotionPathPoint(inspectorClip.id) },
                                     onRemoveMotionPathPoint = { ptId -> inspectorActions.onRemoveMotionPathPoint(inspectorClip.id, ptId) },
                                     onClearMotionPath = { inspectorActions.onClearMotionPath(inspectorClip.id) },
+                                    onApplyMotionPathTemplate = { cfg -> inspectorActions.onApplyMotionPathTemplate(inspectorClip.id, cfg) },
                                     onRunSplatTrack = { inspectorActions.onRunSplatTrack(inspectorClip.id) },
                                     modifier = mod
                                 )
@@ -881,15 +893,27 @@ fun EditorScreen(
                                             lanePlayer = lanePlayer,
                                             laneActiveByTrack = laneActiveByTrack,
                                             renderProject = renderProject,
-                                            bypassGradeForClipId = bypassGradeForClipId
+                                            bypassGradeForClipId = bypassGradeForClipId,
+                                            is3DMode = uiState.project.effectiveViewportMode == com.example.model.ViewportMode.MODE_3D
                                         )
                                         com.example.ui.components.Viewport3DOverlay(
-                                            viewportMode = uiState.project.viewportMode,
+                                            viewportMode = uiState.project.effectiveViewportMode,
                                             clips = uiState.project.clips,
                                             selectedClip = uiState.selectedClip,
                                             markers = uiState.project.markers,
+                                            activeCameraKeyframes = uiState.project.activeCameraKeyframes,
                                             splatClouds = uiState.project.splatClouds,
                                             playheadMs = uiState.playheadMs,
+                                            viewportCamera = uiState.viewport3DCamera,
+                                            onOrbit = inspectorActions.onOrbitViewport3D,
+                                            onPan = inspectorActions.onPanViewport3D,
+                                            onDolly = inspectorActions.onDollyViewport3D,
+                                            onSnapView = inspectorActions.onSnapViewport3DView,
+                                            onToggleFreeLook = inspectorActions.onToggleViewport3DFreeLook,
+                                            onSetGizmoMode = inspectorActions.onSetViewport3DGizmoMode,
+                                            onSetAxisLock = inspectorActions.onSetViewport3DAxisLock,
+                                            onObjectDelta = inspectorActions.onApplyViewport3DObjectDelta,
+                                            onSelectObject = inspectorActions.onSelectObjectIn3DViewport,
                                             modifier = Modifier.fillMaxSize()
                                         )
                                     }

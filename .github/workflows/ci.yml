@@ -68,6 +68,7 @@ jobs:
             printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > "${RUNNER_TEMP}/release.jks"
             echo "has_release_signing=true" >> "$GITHUB_OUTPUT"
             echo "Using repository release signing secrets."
+            keytool -list -v -keystore "${RUNNER_TEMP}/release.jks" -storepass "$STORE_PW" -alias upload | grep -E "Alias name:|SHA256:|Valid from:" || true
           else
             CI_STORE_PW="ci-ephemeral-store"
             keytool -genkeypair -noprompt \
@@ -79,7 +80,7 @@ jobs:
               -dname "CN=Cut Weaver CI,O=Cut Weaver,C=US"
             echo "has_release_signing=false" >> "$GITHUB_OUTPUT"
             echo "ci_pw=${CI_STORE_PW}" >> "$GITHUB_OUTPUT"
-            echo "::notice::RELEASE_KEYSTORE_BASE64 not configured; building CI-signed release APK/AAB alongside debug APK."
+            echo "::warning::RELEASE_KEYSTORE_BASE64 not configured; building with an ephemeral CI key (NOT upgrade-compatible across releases). Set RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, and RELEASE_KEY_PASSWORD in GitHub Secrets."
           fi
 
       - name: Build Debug & Release APK/AAB

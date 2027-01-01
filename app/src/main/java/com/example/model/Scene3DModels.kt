@@ -127,9 +127,45 @@ data class Object3DSpec(
     val wallHoldout: Boolean = false,
     /** Darkness/alpha of shadows cast onto a [Object3DRole.SHADOW_CATCHER] or receiver surface. */
     val shadowOpacity: Float = 0.58f,
+    // Editable procedural primitive dimensions & tessellation
+    val sizeX: Float = 1.0f,
+    val sizeY: Float = 1.0f,
+    val sizeZ: Float = 1.0f,
+    val radius: Float = 0.55f,
+    val innerRadius: Float = 0.2f,
+    val height: Float = 1.15f,
+    val radialSegments: Int = 24,
+    val heightSegments: Int = 14,
+    val doubleSided: Boolean = true,
     val parts: List<ModelPartNode> = emptyList(),
     /** When non-null (on expanded child clips), renders only this named part from [modelUri]. */
     val activePartFilterId: String? = null
+)
+
+/**
+ * Animated optical & look-at keyframe stored on a [Camera3DSpec].
+ * Allows smooth animation of FOV, focal length, aperture, focus distance,
+ * exposure, vignette, lens shift, target, and Euler Pitch/Yaw/Roll over time.
+ */
+@Serializable
+data class CameraKeyframe(
+    val timeOffsetMs: Long,
+    val fovDeg: Float = 38f,
+    val focalLengthMm: Float = 35f,
+    val apertureFStop: Float = 2.8f,
+    val focusDistance: Float = 5.0f,
+    val exposureEv: Float = 0f,
+    val vignetteStrength: Float = 0f,
+    val lensShiftX: Float = 0f,
+    val lensShiftY: Float = 0f,
+    val targetX: Float = 0f,
+    val targetY: Float = 0f,
+    val targetZ: Float = 0f,
+    val yawDeg: Float = 0f,
+    val pitchDeg: Float = 0f,
+    val rollDeg: Float = 0f,
+    val autoLookAt: Boolean = true,
+    val ease: KeyframeEase = KeyframeEase.SMOOTH
 )
 
 /**
@@ -156,7 +192,8 @@ data class Camera3DSpec(
     val exposureEv: Float = 0f,
     val vignetteStrength: Float = 0f,
     val lensShiftX: Float = 0f,
-    val lensShiftY: Float = 0f
+    val lensShiftY: Float = 0f,
+    val keyframes: List<CameraKeyframe> = emptyList()
 )
 
 /**
@@ -178,6 +215,55 @@ data class TimelineMarker(
     val apertureFStop: Float? = null
 )
 
+/**
+ * Manual keyframe switching the project's live/exported active camera at [timeMs].
+ * Works alongside [TimelineMarker] camera switches: when both exist near the same
+ * timestamp, the manual keyframe's camera choice takes priority while keeping any
+ * marker optical overrides (FOV / focus / aperture).
+ */
+@Serializable
+data class ActiveCameraKeyframe(
+    val id: String = UUID.randomUUID().toString(),
+    val timeMs: Long,
+    val cameraClipId: String? = null,
+    val transitionMs: Long = 0L,
+    val ease: KeyframeEase = KeyframeEase.HOLD
+)
+
+@Serializable
+enum class MotionPathTemplateType(val label: String) {
+    CIRCLE("Circle"),
+    ELLIPSE("Ellipse"),
+    LINE("Line"),
+    ARC("Arc"),
+    FIGURE_8("Figure-8"),
+    SPIRAL("Spiral"),
+    SQUARE("Square")
+}
+
+@Serializable
+enum class MotionPathPlane(val label: String) {
+    XY("XY (Ground)"),
+    XZ("XZ (Front)"),
+    YZ("YZ (Side)")
+}
+
+@Serializable
+data class MotionPathTemplateConfig(
+    val type: MotionPathTemplateType = MotionPathTemplateType.CIRCLE,
+    val plane: MotionPathPlane = MotionPathPlane.XY,
+    val radiusX: Float = 0.5f,
+    val radiusY: Float = 0.5f,
+    val heightZ: Float = 0.0f,
+    val turns: Float = 1.0f,
+    val pointCount: Int = 8,
+    val startAngleDeg: Float = 0f,
+    val sweepDeg: Float = 360f,
+    val centerX: Float = 0f,
+    val centerY: Float = 0f,
+    val centerZ: Float = 0f
+)
+
 @Serializable
 data class MotionPathPoint(
     val id: String = UUID.randomUUID().toString(),
@@ -197,6 +283,8 @@ data class MotionPathSpec(
     val enabled: Boolean = false,
     val closed: Boolean = false,
     val autoOrient: Boolean = false,
+    /** When true, X/Y/Z map directly to Z-up 3D world space (Y = Front/Back depth, Z = Up/Down). */
+    val space3D: Boolean = false,
     val ease: KeyframeEase = KeyframeEase.SMOOTH,
     val points: List<MotionPathPoint> = emptyList()
 )

@@ -1,7 +1,10 @@
 package com.example.engine.scene3d
 
 import com.example.engine.TransformMath
+import com.example.model.ActiveCameraKeyframe
 import com.example.model.Camera3DSpec
+import com.example.model.CameraKeyframe
+import com.example.model.KeyframeEase
 import com.example.model.MediaType
 import com.example.model.TimelineClip
 import com.example.model.TimelineMarker
@@ -68,6 +71,108 @@ data class ResolvedCameraState(
  */
 object MarkerCameraMath {
 
+    private const val KF_SNAP_MS = 80L
+
+    /** Evaluates [spec] optical/rotation/target values at clip-local [localMs], interpolating [CameraKeyframe]s. */
+    fun evaluateSpecAt(spec: Camera3DSpec, localMs: Long): Camera3DSpec {
+        val kfs = spec.keyframes.sortedBy { it.timeOffsetMs }
+        if (kfs.isEmpty()) return spec
+        if (kfs.size == 1 || localMs <= kfs.first().timeOffsetMs) {
+            return applyKeyframe(spec, kfs.first())
+        }
+        if (localMs >= kfs.last().timeOffsetMs) {
+            return applyKeyframe(spec, kfs.last())
+        }
+        for (i in 0 until kfs.size - 1) {
+            val a = kfs[i]
+            val b = kfs[i + 1]
+            if (localMs in a.timeOffsetMs..b.timeOffsetMs) {
+                val span = (b.timeOffsetMs - a.timeOffsetMs).coerceAtLeast(1L).toFloat()
+                val raw = ((localMs - a.timeOffsetMs).toFloat() / span).coerceIn(0f, 1f)
+                val t = TransformMath.easedProgress(a.ease, null, raw, null).coerceIn(0f, 1f)
+                fun lerp(x: Float, y: Float) = x + (y - x) * t
+                return spec.copy(
+                    fovDeg = lerp(a.fovDeg, b.fovDeg),
+                    focalLengthMm = lerp(a.focalLengthMm, b.focalLengthMm),
+                    apertureFStop = lerp(a.apertureFStop, b.apertureFStop),
+                    focusDistance = lerp(a.focusDistance, b.focusDistance),
+                    exposureEv = lerp(a.exposureEv, b.exposureEv),
+                    vignetteStrength = lerp(a.vignetteStrength, b.vignetteStrength),
+                    lensShiftX = lerp(a.lensShiftX, b.lensShiftX),
+                    lensShiftY = lerp(a.lensShiftY, b.lensShiftY),
+                    targetX = lerp(a.targetX, b.targetX),
+                    targetY = lerp(a.targetY, b.targetY),
+                    targetZ = lerp(a.targetZ, b.targetZ),
+                    yawDeg = lerp(a.yawDeg, b.yawDeg),
+                    pitchDeg = lerp(a.pitchDeg, b.pitchDeg),
+                    rollDeg = lerp(a.rollDeg, b.rollDeg),
+                    autoLookAt = if (t < 0.5f) a.autoLookAt else b.autoLookAt
+                )
+            }
+        }
+        return spec
+    }
+
+    private fun applyKeyframe(spec: Camera3DSpec, kf: CameraKeyframe): Camera3DSpec = spec.copy(
+        fovDeg = kf.fovDeg,
+        focalLengthMm = kf.focalLengthMm,
+        apertureFStop = kf.apertureFStop,
+        focusDistance = kf.focusDistance,
+        exposureEv = kf.exposureEv,
+        vignetteStrength = kf.vignetteStrength,
+        lensShiftX = kf.lensShiftX,
+        lensShiftY = kf.lensShiftY,
+        targetX = kf.targetX,
+        targetY = kf.targetY,
+        targetZ = kf.targetZ,
+        yawDeg = kf.yawDeg,
+        pitchDeg = kf.pitchDeg,
+        rollDeg = kf.rollDeg,
+        autoLookAt = kf.autoLookAt
+    )
+
+    fun toKeyframe(spec: Camera3DSpec, localMs: Long): CameraKeyframe = CameraKeyframe(
+        timeOffsetMs = localMs.coerceAtLeast(0L),
+        fovDeg = spec.fovDeg,
+        focalLengthMm = spec.focalLengthMm,
+        apertureFStop = spec.apertureFStop,
+        focusDistance = spec.focusDistance,
+        exposureEv = spec.exposureEv,
+        vignetteStrength = spec.vignetteStrength,
+        lensShiftX = spec.lensShiftX,
+        lensShiftY = spec.lensShiftY,
+        targetX = spec.targetX,
+        targetY = spec.targetY,
+        targetZ = spec.targetZ,
+        yawDeg = spec.yawDeg,
+        pitchDeg = spec.pitchDeg,
+        rollDeg = spec.rollDeg,
+        autoLookAt = spec.autoLookAt
+    )
+
+    fun hasKeyframeNear(spec: Camera3DSpec, localMs: Long, toleranceMs: Long = KF_SNAP_MS): Boolean =
+        spec.keyframes.any { abs(it.timeOffsetMs - localMs) <= toleranceMs }
+
+    fun toggleKeyframeAt(spec: Camera3DSpec, localMs: Long): Camera3DSpec {
+        val clamped = localMs.coerceAtLeast(0L)
+        val existing = spec.keyframes.firstOrNull { abs(it.timeOffsetMs - clamped) <= KF_SNAP_MS }
+        return if (existing != null) {
+            spec.copy(keyframes = spec.keyframes.filterNot { it.timeOffsetMs == existing.timeOffsetMs })
+        } else {
+            val evaluated = evaluateSpecAt(spec, clamped)
+            val kf = toKeyframe(evaluated, clamped)
+            spec.copy(keyframes = (spec.keyframes + kf).sortedBy { it.timeOffsetMs })
+        }
+    }
+
+    fun upsertKeyframeAt(spec: Camera3DSpec, updatedValue: Camera3DSpec, localMs: Long): Camera3DSpec {
+        if (spec.keyframes.isEmpty()) return updatedValue
+        val clamped = localMs.coerceAtLeast(0L)
+        val kf = toKeyframe(updatedValue, clamped)
+        val remaining = spec.keyframes.filterNot { abs(it.timeOffsetMs - clamped) <= KF_SNAP_MS }
+        return updatedValue.copy(keyframes = (remaining + kf).sortedBy { it.timeOffsetMs })
+    }
+
     /** Vertical FOV in degrees from physical focal length & sensor height. */
     fun focalLengthToFovYDeg(focalLengthMm: Float, sensorHeightMm: Float = 24f): Float {
         val f = focalLengthMm.coerceIn(8f, 300f)
@@ -86,46 +191,170 @@ object MarkerCameraMath {
      * Real thin-lens Circle of Confusion (CoC) blur radius in viewport pixels.
      * Returns `0f` when depth matches [focusDistanceM]; widens rapidly at low f-stop (`f/1.4`, `f/2.0`)
      * and stays deep/sharp at narrow aperture (`f/11`, `f/16`, `f/22`).
+     * Scales accurately with [sensorHeightMm] so Full Frame, Super 35, MFT, and Phone behave differently.
      */
     fun computeDofBlurRadiusPx(
         distanceM: Float,
         focusDistanceM: Float,
         focalLengthMm: Float,
         apertureFStop: Float,
-        viewportHeightPx: Float
+        viewportHeightPx: Float,
+        sensorHeightMm: Float = 24f
     ): Float {
         if (!distanceM.isFinite() || distanceM <= 0.05f || viewportHeightPx <= 1f) return 0f
         val fM = (focalLengthMm.coerceIn(8f, 300f)) * 0.001f
         val sM = focusDistanceM.coerceIn(0.2f, 200f)
         val n = apertureFStop.coerceIn(1.0f, 32f)
         val dM = distanceM.coerceIn(0.1f, 300f)
+        val shM = sensorHeightMm.coerceIn(4f, 70f) * 0.001f
         // Thin-lens CoC diameter in meters on sensor plane
         val denom = (n * (sM - fM).coerceAtLeast(0.05f) * dM)
         val cocMeters = (fM * fM / denom) * abs(dM - sM)
-        // Convert sensor CoC (relative to 24mm full-frame height) into pixels, gently boosted for visual clarity
-        val cocFraction = (cocMeters / 0.024f)
-        return (cocFraction * viewportHeightPx * 0.35f).coerceIn(0f, 22f)
+        // Convert sensor CoC relative to active sensor height into crisp viewport blur pixels
+        val cocFraction = (cocMeters / shM)
+        return (cocFraction * viewportHeightPx * 1.15f).coerceIn(0f, 22f)
+    }
+
+    /** Unified switch event produced by either a manual [ActiveCameraKeyframe] or a [TimelineMarker]. */
+    data class ActiveCameraSwitchEvent(
+        val timeMs: Long,
+        val cameraClipId: String?,
+        val cameraFovDeg: Float? = null,
+        val focusDistance: Float? = null,
+        val apertureFStop: Float? = null,
+        val transitionMs: Long = 0L,
+        val ease: KeyframeEase = KeyframeEase.HOLD,
+        val sourceMarkerId: String? = null,
+        val sourceKeyframeId: String? = null,
+        val label: String = "Cam Cut",
+        val isManualKeyframe: Boolean = false
+    )
+
+    fun hasActiveCameraKeyframeNear(
+        kfs: List<ActiveCameraKeyframe>,
+        timeMs: Long,
+        toleranceMs: Long = KF_SNAP_MS
+    ): Boolean = kfs.any { abs(it.timeMs - timeMs) <= toleranceMs }
+
+    fun toggleActiveCameraKeyframe(
+        kfs: List<ActiveCameraKeyframe>,
+        timeMs: Long,
+        cameraClipId: String?,
+        transitionMs: Long = 0L,
+        ease: KeyframeEase = KeyframeEase.HOLD
+    ): List<ActiveCameraKeyframe> {
+        val clamped = timeMs.coerceAtLeast(0L)
+        val existing = kfs.firstOrNull { abs(it.timeMs - clamped) <= KF_SNAP_MS }
+        return if (existing != null && existing.cameraClipId == cameraClipId) {
+            kfs.filterNot { it.id == existing.id }
+        } else {
+            val remaining = kfs.filterNot { abs(it.timeMs - clamped) <= KF_SNAP_MS }
+            val added = ActiveCameraKeyframe(
+                timeMs = clamped,
+                cameraClipId = cameraClipId,
+                transitionMs = transitionMs.coerceIn(0L, 4000L),
+                ease = ease
+            )
+            (remaining + added).sortedBy { it.timeMs }
+        }
     }
 
     /**
-     * Resolves the active timeline camera at [timelineMs] honoring marker cuts, FOV overrides,
-     * focus pulls, aperture pulls, exposure, vignette, and eased transitions.
+     * Merges manual [activeCameraKeyframes] and programmed [markers] into a single chronological
+     * switch schedule. When both land within 50ms of each other, the manual keyframe selects the
+     * camera while preserving any marker FOV / focus / aperture overrides.
+     */
+    fun buildCameraSwitchSchedule(
+        markers: List<TimelineMarker>,
+        activeCameraKeyframes: List<ActiveCameraKeyframe> = emptyList()
+    ): List<ActiveCameraSwitchEvent> {
+        val markerEvents = markers
+            .filter { it.cameraClipId != null || it.cameraFovDeg != null || it.focusDistance != null || it.apertureFStop != null }
+            .map { m ->
+                ActiveCameraSwitchEvent(
+                    timeMs = m.timeMs,
+                    cameraClipId = m.cameraClipId,
+                    cameraFovDeg = m.cameraFovDeg,
+                    focusDistance = m.focusDistance,
+                    apertureFStop = m.apertureFStop,
+                    transitionMs = m.cameraTransitionMs,
+                    ease = m.cameraEase,
+                    sourceMarkerId = m.id,
+                    label = m.label,
+                    isManualKeyframe = false
+                )
+            }
+        if (activeCameraKeyframes.isEmpty()) return markerEvents.sortedBy { it.timeMs }
+
+        val merged = markerEvents.toMutableList()
+        for (kf in activeCameraKeyframes) {
+            val matchIdx = merged.indexOfFirst { abs(it.timeMs - kf.timeMs) <= 50L }
+            if (matchIdx >= 0) {
+                val m = merged[matchIdx]
+                merged[matchIdx] = m.copy(
+                    timeMs = kf.timeMs,
+                    cameraClipId = kf.cameraClipId ?: m.cameraClipId,
+                    transitionMs = if (kf.transitionMs > 0L) kf.transitionMs else m.transitionMs,
+                    ease = if (kf.ease != KeyframeEase.HOLD || kf.transitionMs == 0L) kf.ease else m.ease,
+                    sourceKeyframeId = kf.id,
+                    isManualKeyframe = true
+                )
+            } else {
+                merged.add(
+                    ActiveCameraSwitchEvent(
+                        timeMs = kf.timeMs,
+                        cameraClipId = kf.cameraClipId,
+                        transitionMs = kf.transitionMs,
+                        ease = kf.ease,
+                        sourceKeyframeId = kf.id,
+                        label = "Active KF",
+                        isManualKeyframe = true
+                    )
+                )
+            }
+        }
+        return merged.sortedBy { it.timeMs }
+    }
+
+    fun prevCameraSwitchMs(
+        timeMs: Long,
+        markers: List<TimelineMarker>,
+        activeCameraKeyframes: List<ActiveCameraKeyframe> = emptyList()
+    ): Long? = buildCameraSwitchSchedule(markers, activeCameraKeyframes)
+        .map { it.timeMs }
+        .filter { it < timeMs - 40L }
+        .maxOrNull()
+
+    fun nextCameraSwitchMs(
+        timeMs: Long,
+        markers: List<TimelineMarker>,
+        activeCameraKeyframes: List<ActiveCameraKeyframe> = emptyList()
+    ): Long? = buildCameraSwitchSchedule(markers, activeCameraKeyframes)
+        .map { it.timeMs }
+        .filter { it > timeMs + 40L }
+        .minOrNull()
+
+    /**
+     * Resolves the active timeline camera at [timelineMs] honoring BOTH manual
+     * [activeCameraKeyframes] AND [markers] (cuts, FOV overrides, focus pulls, aperture pulls,
+     * exposure, vignette, per-camera keyframes, and eased transitions).
      */
     fun resolveAt(
         timelineMs: Long,
         clips: List<TimelineClip>,
-        markers: List<TimelineMarker>
+        markers: List<TimelineMarker>,
+        activeCameraKeyframes: List<ActiveCameraKeyframe> = emptyList()
     ): ResolvedCameraState {
         val cameraClips = clips.filter { it.type == MediaType.CAMERA_3D }
         val activeAtTime = cameraClips.lastOrNull { timelineMs in it.startTimeMs..it.endTimeMs }
-        val sortedCamMarkers = markers
-            .filter { it.cameraClipId != null || it.cameraFovDeg != null || it.focusDistance != null || it.apertureFStop != null }
-            .sortedBy { it.timeMs }
+        val schedule = buildCameraSwitchSchedule(markers, activeCameraKeyframes)
 
-        val activeMarker = sortedCamMarkers.lastOrNull { it.timeMs <= timelineMs }
-        val prevMarker = activeMarker?.let { cur ->
-            sortedCamMarkers.lastOrNull { it.timeMs < cur.timeMs }
+        val activeEvent = schedule.lastOrNull { it.timeMs <= timelineMs }
+        val prevEvent = activeEvent?.let { cur ->
+            schedule.lastOrNull { it.timeMs < cur.timeMs }
         }
+        val activeMarker = activeEvent?.toSyntheticMarker()
+        val prevMarker = prevEvent?.toSyntheticMarker()
 
         val currentBase = stateFromMarkerOrClip(activeMarker, activeAtTime, cameraClips, timelineMs)
         if (activeMarker == null || activeMarker.cameraTransitionMs <= 0L || prevMarker == null) {
@@ -159,9 +388,21 @@ object MarkerCameraMath {
             autoLookAt = currentBase.autoLookAt,
             yawDeg = prevState.yawDeg + (currentBase.yawDeg - prevState.yawDeg) * t,
             pitchDeg = prevState.pitchDeg + (currentBase.pitchDeg - prevState.pitchDeg) * t,
-            sourceMarkerId = activeMarker.id
+            sourceMarkerId = activeEvent.sourceMarkerId
         )
     }
+
+    private fun ActiveCameraSwitchEvent.toSyntheticMarker(): TimelineMarker = TimelineMarker(
+        id = sourceMarkerId ?: sourceKeyframeId ?: "switch_$timeMs",
+        timeMs = timeMs,
+        label = label,
+        cameraClipId = cameraClipId,
+        cameraFovDeg = cameraFovDeg,
+        cameraTransitionMs = transitionMs,
+        cameraEase = ease,
+        focusDistance = focusDistance,
+        apertureFStop = apertureFStop
+    )
 
     /**
      * Combines the active scene camera with Blender-style free viewport orbit state.
@@ -205,7 +446,9 @@ object MarkerCameraMath {
         timelineMs: Long
     ): ResolvedCameraState {
         val chosenClip = marker?.cameraClipId?.let { id -> allCameras.firstOrNull { it.id == id } } ?: fallbackClip
-        val spec = chosenClip?.camera3D ?: Camera3DSpec()
+        val rawSpec = chosenClip?.camera3D ?: Camera3DSpec()
+        val localMs = chosenClip?.let { (timelineMs - it.startTimeMs).coerceIn(0L, it.durationMs) } ?: 0L
+        val spec = evaluateSpecAt(rawSpec, localMs)
         val tf = chosenClip?.let { TransformMath.evaluateAt(it, timelineMs) }
         val eye = if (chosenClip != null && tf != null) {
             Vec3(

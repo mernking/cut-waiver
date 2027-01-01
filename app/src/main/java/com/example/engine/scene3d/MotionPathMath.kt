@@ -1,10 +1,15 @@
 package com.example.engine.scene3d
 
 import com.example.engine.TransformMath
+import com.example.model.MotionPathPlane
 import com.example.model.MotionPathPoint
 import com.example.model.MotionPathSpec
+import com.example.model.MotionPathTemplateConfig
+import com.example.model.MotionPathTemplateType
 import kotlin.math.PI
 import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 data class PathSample(
@@ -70,6 +75,93 @@ object MotionPathMath {
             tangentZ = normTan.z,
             autoOrientDeg = headingDeg
         )
+    }
+
+    /**
+     * Generates parametric motion path control points for common camera & object motion templates.
+     * Returns `Pair(points, shouldClose)`.
+     */
+    fun generateTemplate(config: MotionPathTemplateConfig): Pair<List<MotionPathPoint>, Boolean> {
+        val count = config.pointCount.coerceIn(2, 64)
+        val rx = config.radiusX.coerceIn(0.05f, 3.0f)
+        val ry = if (config.type == MotionPathTemplateType.CIRCLE) rx else config.radiusY.coerceIn(0.05f, 3.0f)
+        val hz = config.heightZ.coerceIn(-2.0f, 2.0f)
+        val startRad = config.startAngleDeg * PI / 180.0
+        val sweepRad = (config.sweepDeg.coerceIn(15f, 720f)) * PI / 180.0
+        val turns = config.turns.coerceIn(0.25f, 6.0f)
+
+        fun mapPlane(a: Float, b: Float, lift: Float): MotionPathPoint = when (config.plane) {
+            MotionPathPlane.XY -> MotionPathPoint(
+                x = config.centerX + a,
+                y = config.centerY + b,
+                z = config.centerZ + lift
+            )
+            MotionPathPlane.XZ -> MotionPathPoint(
+                x = config.centerX + a,
+                y = config.centerY + lift,
+                z = config.centerZ + b
+            )
+            MotionPathPlane.YZ -> MotionPathPoint(
+                x = config.centerX + lift,
+                y = config.centerY + a,
+                z = config.centerZ + b
+            )
+        }
+
+        return when (config.type) {
+            MotionPathTemplateType.CIRCLE, MotionPathTemplateType.ELLIPSE -> {
+                val n = count.coerceAtLeast(4)
+                val pts = (0 until n).map { i ->
+                    val ang = startRad + 2.0 * PI * i / n
+                    mapPlane(rx * cos(ang).toFloat(), ry * sin(ang).toFloat(), hz)
+                }
+                pts to true
+            }
+            MotionPathTemplateType.ARC -> {
+                val n = count.coerceAtLeast(3)
+                val pts = (0 until n).map { i ->
+                    val u = i.toFloat() / (n - 1).toFloat()
+                    val ang = startRad + sweepRad * u
+                    mapPlane(rx * cos(ang).toFloat(), ry * sin(ang).toFloat(), hz * u)
+                }
+                pts to false
+            }
+            MotionPathTemplateType.LINE -> {
+                val n = count.coerceAtLeast(2)
+                val pts = (0 until n).map { i ->
+                    val u = i.toFloat() / (n - 1).toFloat()
+                    val s = -1f + 2f * u
+                    mapPlane(s * rx, 0f, hz * u)
+                }
+                pts to false
+            }
+            MotionPathTemplateType.FIGURE_8 -> {
+                val n = count.coerceAtLeast(8)
+                val pts = (0 until n).map { i ->
+                    val t = startRad + 2.0 * PI * i / n
+                    mapPlane(rx * sin(t).toFloat(), ry * sin(t).toFloat() * cos(t).toFloat() * 1.6f, hz)
+                }
+                pts to true
+            }
+            MotionPathTemplateType.SPIRAL -> {
+                val n = count.coerceAtLeast(8)
+                val pts = (0 until n).map { i ->
+                    val u = i.toFloat() / (n - 1).toFloat()
+                    val ang = startRad + 2.0 * PI * turns * u
+                    mapPlane(rx * cos(ang).toFloat(), ry * sin(ang).toFloat(), hz * (u - 0.5f))
+                }
+                pts to false
+            }
+            MotionPathTemplateType.SQUARE -> {
+                val pts = listOf(
+                    mapPlane(-rx, -ry, hz),
+                    mapPlane(rx, -ry, hz),
+                    mapPlane(rx, ry, hz),
+                    mapPlane(-rx, ry, hz)
+                )
+                pts to true
+            }
+        }
     }
 
     fun samplePolyline(spec: MotionPathSpec?, samplesPerSegment: Int = 18): List<Vec3> {
