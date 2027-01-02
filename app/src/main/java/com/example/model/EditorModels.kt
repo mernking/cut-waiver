@@ -4140,7 +4140,12 @@ data class ClipTransform(
     /** Z-up 3D vertical coordinate (Up/Down). Visible & editable only in ViewportMode.MODE_3D. */
     val posZ: Float = 0f,
     /** Y-depth 3D coordinate (Front/Back). Visible & editable only in ViewportMode.MODE_3D. */
-    val depthY: Float = 0f
+    val depthY: Float = 0f,
+    /** Independent per-axis 3D scale multipliers (combined with uniform [scale]). */
+    val scaleX: Float = 1.0f,
+    val scaleY: Float = 1.0f,
+    val scaleZ: Float = 1.0f,
+    val colorHex: Long? = null
 ) {
     val hasCrop: Boolean
         get() = cropLeft > 0.001f || cropTop > 0.001f || cropRight > 0.001f || cropBottom > 0.001f || cropCornerRadius > 0.001f
@@ -4269,7 +4274,11 @@ data class ClipKeyframe(
     val posZ: Float = 0f,
     val depthY: Float = 0f,
     val rotXDeg: Float = 0f,
-    val rotYDeg: Float = 0f
+    val rotYDeg: Float = 0f,
+    val scaleX: Float = 1.0f,
+    val scaleY: Float = 1.0f,
+    val scaleZ: Float = 1.0f,
+    val colorHex: Long? = null
 ) {
     fun toTransform(): ClipTransform = ClipTransform(
         offsetX = offsetX,
@@ -4286,7 +4295,11 @@ data class ClipKeyframe(
         rotXDeg = rotXDeg,
         rotYDeg = rotYDeg,
         posZ = posZ,
-        depthY = depthY
+        depthY = depthY,
+        scaleX = scaleX,
+        scaleY = scaleY,
+        scaleZ = scaleZ,
+        colorHex = colorHex
     )
 }
 
@@ -4423,6 +4436,7 @@ data class TimelineClip(
     val motionBlurAmount: Float = 0f,
     val object3D: Object3DSpec? = null,
     val camera3D: Camera3DSpec? = null,
+    val extrude3D: Extrude3DSpec? = null,
     val motionPath: MotionPathSpec? = null,
     val splatCloud: GaussianSplatCloudSpec? = null,
     /** Node ID inside the parent imported multi-part model when expanded into a child clip. */
@@ -4459,7 +4473,9 @@ data class TimelineTrack(
     val linkedMatteTrackId: String? = null,
     val blendMode: BlendMode = BlendMode.NORMAL,
     val matteMode: MatteMode = MatteMode.ALPHA,
-    val isAdjustmentLayer: Boolean = false
+    val isAdjustmentLayer: Boolean = false,
+    val isArmedForRecord: Boolean = false,
+    val inputDeviceId: Int? = null
 )
 
 @Serializable

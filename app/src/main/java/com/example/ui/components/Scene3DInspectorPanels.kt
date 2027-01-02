@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.PanTool
@@ -554,6 +555,7 @@ fun Camera3DInspectorPane(
     activeCameraKeyframes: List<ActiveCameraKeyframe> = emptyList(),
     onUpdateCamera: (Camera3DSpec) -> Unit,
     onToggleKeyframe: () -> Unit = {},
+    onDeleteKeyframe: (Long) -> Unit = {},
     onPrevKeyframe: () -> Unit = {},
     onNextKeyframe: () -> Unit = {},
     onToggleActiveCameraKeyframe: (Long) -> Unit = {},
@@ -614,6 +616,56 @@ fun Camera3DInspectorPane(
                     modifier = Modifier.minimumInteractiveComponentSize().testTag("cam3d_next_kf")
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "Next camera keyframe", tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+
+        // Scrollable Camera Keyframe Strip (tap to jump, × to delete)
+        if (rawSpec.keyframes.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                rawSpec.keyframes.forEach { kf ->
+                    val isNear = kotlin.math.abs(kf.timeOffsetMs - localMs) <= 80L
+                    val secText = String.format(Locale.US, "%.2fs", kf.timeOffsetMs / 1000f)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isNear) colors.accent.copy(alpha = 0.25f) else colors.panel)
+                            .border(
+                                width = 0.8.dp,
+                                color = if (isNear) colors.accent else colors.borderSubtle,
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                            .minimumInteractiveComponentSize()
+                            .clickable { onJumpToCameraSwitchMs((clip.startTimeMs + kf.timeOffsetMs).coerceIn(clip.startTimeMs, clip.endTimeMs)) }
+                            .padding(start = 8.dp, end = 2.dp)
+                            .testTag("cam3d_kf_chip_${kf.timeOffsetMs}")
+                    ) {
+                        Text(
+                            text = "◆ $secText",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (isNear) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isNear) colors.accent else colors.textPrimary,
+                            fontSize = 11.sp
+                        )
+                        IconButton(
+                            onClick = { onDeleteKeyframe(kf.timeOffsetMs) },
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("cam3d_kf_delete_${kf.timeOffsetMs}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Delete camera keyframe at $secText",
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -712,6 +764,7 @@ fun Camera3DInspectorPane(
         }
 
         // Aim mode switch: Auto Look-At vs Free Euler Rotation (Pitch / Yaw / Roll)
+        val currentEye = MarkerCameraMath.cameraEyeForClip(clip, playheadMs)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -724,7 +777,30 @@ fun Camera3DInspectorPane(
             )
             Switch(
                 checked = spec.autoLookAt,
-                onCheckedChange = { onUpdateCamera(spec.copy(autoLookAt = it)) },
+                onCheckedChange = { enableAutoLookAt ->
+                    if (!enableAutoLookAt) {
+                        val (yaw, pitch) = MarkerCameraMath.aimToYawPitch(
+                            currentEye,
+                            com.example.engine.scene3d.Vec3(spec.targetX, spec.targetY, spec.targetZ)
+                        )
+                        onUpdateCamera(spec.copy(autoLookAt = false, yawDeg = yaw, pitchDeg = pitch))
+                    } else {
+                        val tgt = MarkerCameraMath.yawPitchToTarget(
+                            currentEye,
+                            spec.yawDeg,
+                            spec.pitchDeg,
+                            spec.focusDistance.coerceAtLeast(1.0f)
+                        )
+                        onUpdateCamera(
+                            spec.copy(
+                                autoLookAt = true,
+                                targetX = tgt.x,
+                                targetY = tgt.y,
+                                targetZ = tgt.z
+                            )
+                        )
+                    }
+                },
                 modifier = Modifier.testTag("cam3d_auto_look_at_switch")
             )
         }
@@ -754,7 +830,13 @@ fun Camera3DInspectorPane(
             Text("Target Z (Up): ${String.format(Locale.US, "%+.2f", spec.targetZ)}", style = MaterialTheme.typography.labelSmall, color = Color(0xFF3B82F6))
             Slider(value = spec.targetZ, onValueChange = { onUpdateCamera(spec.copy(targetZ = it)) }, valueRange = -5f..5f)
             OutlinedButton(
-                onClick = { onUpdateCamera(spec.copy(autoLookAt = false)) },
+                onClick = {
+                    val (yaw, pitch) = MarkerCameraMath.aimToYawPitch(
+                        currentEye,
+                        com.example.engine.scene3d.Vec3(spec.targetX, spec.targetY, spec.targetZ)
+                    )
+                    onUpdateCamera(spec.copy(autoLookAt = false, yawDeg = yaw, pitchDeg = pitch))
+                },
                 modifier = Modifier.testTag("cam3d_switch_manual_rot_btn")
             ) {
                 Text("Unlock Pitch / Yaw Rotation")
@@ -825,9 +907,19 @@ fun Camera3DInspectorPane(
             )
         }
         Text("Aperture: f/${String.format(Locale.US, "%.1f", spec.apertureFStop)}", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
-        Slider(value = spec.apertureFStop, onValueChange = { onUpdateCamera(spec.copy(apertureFStop = it)) }, valueRange = 1.2f..22f, modifier = Modifier.testTag("cam3d_aperture_slider"))
+        Slider(
+            value = spec.apertureFStop,
+            onValueChange = { onUpdateCamera(spec.copy(apertureFStop = it, dofEnabled = if (it < 16f) true else spec.dofEnabled)) },
+            valueRange = 1.2f..22f,
+            modifier = Modifier.testTag("cam3d_aperture_slider")
+        )
         Text("Focus Distance: ${String.format(Locale.US, "%.1fm", spec.focusDistance)}", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
-        Slider(value = spec.focusDistance, onValueChange = { onUpdateCamera(spec.copy(focusDistance = it)) }, valueRange = 0.5f..30f, modifier = Modifier.testTag("cam3d_focus_slider"))
+        Slider(
+            value = spec.focusDistance,
+            onValueChange = { onUpdateCamera(spec.copy(focusDistance = it, dofEnabled = true)) },
+            valueRange = 0.5f..30f,
+            modifier = Modifier.testTag("cam3d_focus_slider")
+        )
         Text("Exposure EV: ${String.format(Locale.US, "%+.1f", spec.exposureEv)} EV", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
         Slider(value = spec.exposureEv, onValueChange = { onUpdateCamera(spec.copy(exposureEv = it)) }, valueRange = -3f..3f)
         Text("Vignette: ${(spec.vignetteStrength * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
@@ -1109,7 +1201,8 @@ fun Viewport3DOverlay(
                             detectDragGestures { change, drag ->
                                 change.consume()
                                 when (viewportCamera.gizmoMode) {
-                                    Viewport3DGizmoMode.ORBIT -> onOrbit(drag.x, drag.y)
+                                    Viewport3DGizmoMode.ORBIT,
+                                    Viewport3DGizmoMode.FLY -> onOrbit(drag.x, drag.y)
                                     Viewport3DGizmoMode.PAN -> onPan(drag.x, drag.y)
                                     Viewport3DGizmoMode.GRAB,
                                     Viewport3DGizmoMode.ROTATE,
@@ -1219,22 +1312,95 @@ fun Viewport3DOverlay(
                     }
                 }
 
-                // Draw camera frustums when orbiting freely in 3D world
+                // Draw Blender-style wireframe camera frustums when orbiting freely in 3D world
                 if (viewportCamera.useFreeOrbit) {
+                    val activeId = MarkerCameraMath.resolveAt(playheadMs, clips, markers, activeCameraKeyframes).activeClipId
                     clips.filter { it.type == MediaType.CAMERA_3D }.forEach { camClip ->
                         val eye = MarkerCameraMath.cameraEyeForClip(camClip, playheadMs)
                         val spec = camClip.camera3D ?: Camera3DSpec()
                         val localMs = (playheadMs - camClip.startTimeMs).coerceIn(0L, camClip.durationMs)
                         val evalSpec = MarkerCameraMath.evaluateSpecAt(spec, localMs)
-                        val tgt = Vec3(evalSpec.targetX, evalSpec.targetY, evalSpec.targetZ)
+                        val tgt = if (evalSpec.autoLookAt) {
+                            Vec3(evalSpec.targetX, evalSpec.targetY, evalSpec.targetZ)
+                        } else {
+                            MarkerCameraMath.yawPitchToTarget(eye, evalSpec.yawDeg, evalSpec.pitchDeg, evalSpec.focusDistance.coerceAtLeast(1.5f))
+                        }
+                        val fwd = (tgt - eye).normalized()
+                        val safeFwd = if (fwd.lengthSq() < 1e-5f) Vec3(0f, 1f, 0f) else fwd
+                        val worldUp = if (kotlin.math.abs(safeFwd.z) > 0.96f) Vec3(0f, 1f, 0f) else Vec3(0f, 0f, 1f)
+                        val rightBase = safeFwd.cross(worldUp).normalized()
+                        val upBase = rightBase.cross(safeFwd).normalized()
+                        val rollRad = evalSpec.rollDeg * kotlin.math.PI.toFloat() / 180f
+                        val cr = kotlin.math.cos(rollRad)
+                        val sr = kotlin.math.sin(rollRad)
+                        val right = rightBase * cr + upBase * sr
+                        val up = upBase * cr - rightBase * sr
+
+                        val frustumLen = 0.65f
+                        val halfH = (frustumLen * kotlin.math.tan((evalSpec.fovDeg.coerceIn(12f, 115f) * 0.5f) * kotlin.math.PI.toFloat() / 180f)).coerceIn(0.14f, 0.72f)
+                        val aspect = (evalSpec.sensorWidthMm / evalSpec.sensorHeightMm.coerceAtLeast(1f)).coerceIn(0.75f, 2.2f)
+                        val halfW = halfH * aspect
+                        val center = eye + safeFwd * frustumLen
+                        val tl = center - right * halfW + up * halfH
+                        val tr = center + right * halfW + up * halfH
+                        val br = center + right * halfW - up * halfH
+                        val bl = center - right * halfW - up * halfH
+                        // Blender up-indicator triangle perched above the top lens edge
+                        val triL = center - right * (halfW * 0.45f) + up * (halfH * 1.12f)
+                        val triR = center + right * (halfW * 0.45f) + up * (halfH * 1.12f)
+                        val triTop = center + up * (halfH * 1.55f)
+
+                        val isSelectedCam = selectedClip?.id == camClip.id
+                        val isActiveCam = camClip.id == activeId
+                        val wireColor = when {
+                            isSelectedCam -> Color(0xFFFF9100)
+                            isActiveCam -> Color(0xFFFBBF24)
+                            else -> Color(0xFF94A3B8).copy(alpha = 0.85f)
+                        }
+                        val wireW = if (isSelectedCam || isActiveCam) 2.6f else 1.8f
                         val cp = vp.projectToScreen(eye, w, h)
+                        val pTl = vp.projectToScreen(tl, w, h)
+                        val pTr = vp.projectToScreen(tr, w, h)
+                        val pBr = vp.projectToScreen(br, w, h)
+                        val pBl = vp.projectToScreen(bl, w, h)
+                        val pTriL = vp.projectToScreen(triL, w, h)
+                        val pTriR = vp.projectToScreen(triR, w, h)
+                        val pTriTop = vp.projectToScreen(triTop, w, h)
                         val tp = vp.projectToScreen(tgt, w, h)
-                        if (cp.visible) {
-                            drawCircle(Color(0xFFFBBF24), radius = 8f, center = Offset(cp.sx, cp.sy))
-                            drawCircle(Color.Black, radius = 4f, center = Offset(cp.sx, cp.sy))
-                            if (tp.visible) {
-                                drawLine(Color(0xFFFBBF24).copy(alpha = 0.65f), Offset(cp.sx, cp.sy), Offset(tp.sx, tp.sy), strokeWidth = 2f)
+
+                        fun drawSeg(a: Mat4.Projected, b: Mat4.Projected, col: Color = wireColor, sw: Float = wireW) {
+                            if (a.visible && b.visible) drawLine(col, Offset(a.sx, a.sy), Offset(b.sx, b.sy), strokeWidth = sw, cap = StrokeCap.Round)
+                        }
+                        // Pyramid rays
+                        drawSeg(cp, pTl)
+                        drawSeg(cp, pTr)
+                        drawSeg(cp, pBr)
+                        drawSeg(cp, pBl)
+                        // Lens frame
+                        drawSeg(pTl, pTr)
+                        drawSeg(pTr, pBr)
+                        drawSeg(pBr, pBl)
+                        drawSeg(pBl, pTl)
+                        // Top orientation triangle (solid fill when active)
+                        if (pTriL.visible && pTriR.visible && pTriTop.visible) {
+                            val tri = Path().apply {
+                                moveTo(pTriL.sx, pTriL.sy)
+                                lineTo(pTriR.sx, pTriR.sy)
+                                lineTo(pTriTop.sx, pTriTop.sy)
+                                close()
                             }
+                            if (isActiveCam) {
+                                drawPath(tri, color = wireColor.copy(alpha = 0.85f))
+                            } else {
+                                drawPath(tri, color = wireColor, style = Stroke(width = wireW))
+                            }
+                        }
+                        // Subtle aim line to look-at target
+                        if (evalSpec.autoLookAt && cp.visible && tp.visible) {
+                            drawLine(wireColor.copy(alpha = 0.35f), Offset(cp.sx, cp.sy), Offset(tp.sx, tp.sy), strokeWidth = 1.4f)
+                        }
+                        if (cp.visible) {
+                            drawCircle(wireColor, radius = 4.5f, center = Offset(cp.sx, cp.sy))
                         }
                     }
                 }
@@ -1379,6 +1545,7 @@ fun Viewport3DOverlay(
                     ) {
                         when (mode) {
                             Viewport3DGizmoMode.ORBIT -> Icon(Icons.Rounded.CenterFocusStrong, contentDescription = "Orbit 3D world", tint = Color.White, modifier = Modifier.size(16.dp))
+                            Viewport3DGizmoMode.FLY -> Icon(Icons.Rounded.Explore, contentDescription = "Fly camera look in-place", tint = Color.White, modifier = Modifier.size(16.dp))
                             Viewport3DGizmoMode.PAN -> Icon(Icons.Rounded.PanTool, contentDescription = "Pan 3D view", tint = Color.White, modifier = Modifier.size(16.dp))
                             Viewport3DGizmoMode.GRAB -> Text("G", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             Viewport3DGizmoMode.ROTATE -> Text("R", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
@@ -1386,7 +1553,11 @@ fun Viewport3DOverlay(
                         }
                     }
                 }
-                if (viewportCamera.gizmoMode == Viewport3DGizmoMode.GRAB || viewportCamera.gizmoMode == Viewport3DGizmoMode.ROTATE) {
+                if (
+                    viewportCamera.gizmoMode == Viewport3DGizmoMode.GRAB ||
+                    viewportCamera.gizmoMode == Viewport3DGizmoMode.ROTATE ||
+                    viewportCamera.gizmoMode == Viewport3DGizmoMode.SCALE
+                ) {
                     Spacer(Modifier.height(2.dp))
                     listOf(
                         Viewport3DAxisLock.X to Color(0xFFEF4444),

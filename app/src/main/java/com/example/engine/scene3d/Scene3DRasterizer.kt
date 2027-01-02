@@ -8,6 +8,7 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
@@ -42,7 +43,9 @@ data class SceneTexturedQuadItem(
     val halfWidth: Float,
     val halfHeight: Float,
     val opacity: Float = 1.0f,
-    val doubleSided: Boolean = true
+    val doubleSided: Boolean = true,
+    /** Local Y offset along depth axis so extruded text/shape/image front & back caps align flush with side walls. */
+    val yOffset: Float = 0f
 )
 
 data class SceneSplatItem(
@@ -88,7 +91,10 @@ object Scene3DRasterizer {
         pitchXDeg = transform.rotXDeg,
         rollYDeg = transform.rotYDeg,
         yawZDeg = transform.rotationDeg,
-        scale = transform.scale.coerceIn(0.05f, 8.0f)
+        scale = transform.scale.coerceIn(0.05f, 8.0f),
+        scaleX = transform.scaleX.coerceIn(0.05f, 8.0f),
+        scaleY = transform.scaleY.coerceIn(0.05f, 8.0f),
+        scaleZ = transform.scaleZ.coerceIn(0.05f, 8.0f)
     )
 
     fun renderScene(
@@ -376,25 +382,27 @@ object Scene3DRasterizer {
                 val c0 = mvp.transformClip(lv0)
                 val c1 = mvp.transformClip(lv1)
                 val c2 = mvp.transformClip(lv2)
-                if (c0.cw < camera.nearClip || c1.cw < camera.nearClip || c2.cw < camera.nearClip) {
-                    i += 3; continue
-                }
                 if (c0.cw > camera.farClip && c1.cw > camera.farClip && c2.cw > camera.farClip) {
                     i += 3; continue
                 }
-
-                val x0 = (c0.cx / c0.cw * 0.5f + 0.5f) * w
-                val y0 = (0.5f - c0.cy / c0.cw * 0.5f) * h
-                val x1 = (c1.cx / c1.cw * 0.5f + 0.5f) * w
-                val y1 = (0.5f - c1.cy / c1.cw * 0.5f) * h
-                val x2 = (c2.cx / c2.cw * 0.5f + 0.5f) * w
-                val y2 = (0.5f - c2.cy / c2.cw * 0.5f) * h
-
-                val area = edge(x0, y0, x1, y1, x2, y2)
-                if (abs(area) < 0.05f) {
+                val nearW = camera.nearClip.coerceAtLeast(0.05f)
+                val poly = if (c0.cw < nearW || c1.cw < nearW || c2.cw < nearW) {
+                    clipTriNearPlane(
+                        ClipVertUv(c0.cx, c0.cy, c0.cz, c0.cw, 0f, 0f),
+                        ClipVertUv(c1.cx, c1.cy, c1.cz, c1.cw, 0f, 0f),
+                        ClipVertUv(c2.cx, c2.cy, c2.cz, c2.cw, 0f, 0f),
+                        nearW
+                    )
+                } else {
+                    listOf(
+                        ClipVertUv(c0.cx, c0.cy, c0.cz, c0.cw, 0f, 0f),
+                        ClipVertUv(c1.cx, c1.cy, c1.cz, c1.cw, 0f, 0f),
+                        ClipVertUv(c2.cx, c2.cy, c2.cz, c2.cw, 0f, 0f)
+                    )
+                }
+                if (poly.size < 3) {
                     i += 3; continue
                 }
-                val invArea = 1f / area
 
                 val wv0 = item.modelMat.transformPoint(lv0)
                 val wv1 = item.modelMat.transformPoint(lv1)
@@ -411,10 +419,6 @@ object Scene3DRasterizer {
                     // Double-sided shading flip so thin planes & imported meshes always light cleanly
                     worldN = worldN * -1f
                 }
-
-                val invW0 = 1f / c0.cw
-                val invW1 = 1f / c1.cw
-                val invW2 = 1f / c2.cw
 
                 val ndl = max(0f, worldN.dot(lightDir))
                 val hemi = (worldN.z * 0.5f + 0.5f) * 0.25f
@@ -433,35 +437,54 @@ object Scene3DRasterizer {
                 val litB = (bb * lit + 255f * specAmt * directScale).toInt().coerceIn(0, 255)
                 val packedColor = (ba shl 24) or (litR shl 16) or (litG shl 8) or litB
 
-                val minX = max(0, floor(min(x0, min(x1, x2))).toInt())
-                val maxX = min(w - 1, ceil(max(x0, max(x1, x2))).toInt())
-                val minY = max(0, floor(min(y0, min(y1, y2))).toInt())
-                val maxY = min(h - 1, ceil(max(y0, max(y1, y2))).toInt())
+                for (fan in 1 until poly.size - 1) {
+                    val p0 = poly[0]
+                    val p1 = poly[fan]
+                    val p2 = poly[fan + 1]
+                    val x0 = (p0.cx / p0.cw * 0.5f + 0.5f) * w
+                    val y0 = (0.5f - p0.cy / p0.cw * 0.5f) * h
+                    val x1 = (p1.cx / p1.cw * 0.5f + 0.5f) * w
+                    val y1 = (0.5f - p1.cy / p1.cw * 0.5f) * h
+                    val x2 = (p2.cx / p2.cw * 0.5f + 0.5f) * w
+                    val y2 = (0.5f - p2.cy / p2.cw * 0.5f) * h
 
-                for (py in minY..maxY) {
-                    val fy = py + 0.5f
-                    val rowOff = py * w
-                    for (px in minX..maxX) {
-                        val fx = px + 0.5f
-                        val b0 = edge(x1, y1, x2, y2, fx, fy) * invArea
-                        val b1 = edge(x2, y2, x0, y0, fx, fy) * invArea
-                        val b2 = 1f - b0 - b1
-                        if (b0 >= -1e-4f && b1 >= -1e-4f && b2 >= -1e-4f) {
-                            val interpInvW = b0 * invW0 + b1 * invW1 + b2 * invW2
-                            if (interpInvW <= 1e-6f) continue
-                            val linZ = 1f / interpInvW
-                            val idx = rowOff + px
-                            if (linZ <= zBuf[idx] + DEPTH_EPS) {
-                                if (writeDepth && !blendAlpha) {
-                                    zBuf[idx] = linZ
-                                }
-                                if (!depthOnly) {
-                                    val isEdge = item.wireframe && (b0 < 0.045f || b1 < 0.045f || b2 < 0.045f)
-                                    val drawCol = if (item.wireframe && !isEdge) continue else packedColor
-                                    colorBuf[idx] = if (blendAlpha || ba < 255) {
-                                        alphaBlendOver(colorBuf[idx], drawCol)
-                                    } else {
-                                        drawCol
+                    val area = edge(x0, y0, x1, y1, x2, y2)
+                    if (abs(area) < 0.05f) continue
+                    val invArea = 1f / area
+                    val invW0 = 1f / p0.cw
+                    val invW1 = 1f / p1.cw
+                    val invW2 = 1f / p2.cw
+
+                    val minX = max(0, floor(min(x0, min(x1, x2))).toInt())
+                    val maxX = min(w - 1, ceil(max(x0, max(x1, x2))).toInt())
+                    val minY = max(0, floor(min(y0, min(y1, y2))).toInt())
+                    val maxY = min(h - 1, ceil(max(y0, max(y1, y2))).toInt())
+
+                    for (py in minY..maxY) {
+                        val fy = py + 0.5f
+                        val rowOff = py * w
+                        for (px in minX..maxX) {
+                            val fx = px + 0.5f
+                            val b0 = edge(x1, y1, x2, y2, fx, fy) * invArea
+                            val b1 = edge(x2, y2, x0, y0, fx, fy) * invArea
+                            val b2 = 1f - b0 - b1
+                            if (b0 >= -1e-4f && b1 >= -1e-4f && b2 >= -1e-4f) {
+                                val interpInvW = b0 * invW0 + b1 * invW1 + b2 * invW2
+                                if (interpInvW <= 1e-6f) continue
+                                val linZ = 1f / interpInvW
+                                val idx = rowOff + px
+                                if (linZ <= zBuf[idx] + DEPTH_EPS) {
+                                    if (writeDepth && !blendAlpha) {
+                                        zBuf[idx] = linZ
+                                    }
+                                    if (!depthOnly) {
+                                        val isEdge = item.wireframe && (b0 < 0.045f || b1 < 0.045f || b2 < 0.045f)
+                                        val drawCol = if (item.wireframe && !isEdge) continue else packedColor
+                                        colorBuf[idx] = if (blendAlpha || ba < 255) {
+                                            alphaBlendOver(colorBuf[idx], drawCol)
+                                        } else {
+                                            drawCol
+                                        }
                                     }
                                 }
                             }
@@ -573,6 +596,7 @@ object Scene3DRasterizer {
         nearW: Float
     ): List<ClipVertUv> {
         val input = listOf(v0, v1, v2)
+        if (input.all { it.cw < nearW }) return emptyList()
         val out = ArrayList<ClipVertUv>(4)
         for (i in input.indices) {
             val cur = input[i]
@@ -612,12 +636,13 @@ object Scene3DRasterizer {
         if (quad.texWidth <= 0 || quad.texHeight <= 0 || quad.argbPixels.isEmpty()) return
         val hw = quad.halfWidth
         val hh = quad.halfHeight
+        val yOff = quad.yOffset
         // Upright flat plane (Blender "Images as Planes") in local XZ plane facing -Y toward default camera
         val corners = arrayOf(
-            Vec3(-hw, 0f, hh),  // TL -> u=0, v=0
-            Vec3(hw, 0f, hh),   // TR -> u=1, v=0
-            Vec3(hw, 0f, -hh),  // BR -> u=1, v=1
-            Vec3(-hw, 0f, -hh)  // BL -> u=0, v=1
+            Vec3(-hw, yOff, hh),  // TL -> u=0, v=0
+            Vec3(hw, yOff, hh),   // TR -> u=1, v=0
+            Vec3(hw, yOff, -hh),  // BR -> u=1, v=1
+            Vec3(-hw, yOff, -hh)  // BL -> u=0, v=1
         )
         val uvs = arrayOf(
             0f to 0f,
@@ -761,51 +786,108 @@ object Scene3DRasterizer {
     ) {
         val copy = colorBuf.copyOf()
         val fh = h.toFloat()
+        val totalPix = w * h
+
+        val cocBuf = FloatArray(totalPix)
+        var maxCoc = 0f
+        for (idx in 0 until totalPix) {
+            val d = zBuf[idx]
+            val effectiveDist = if (d.isFinite() && d > 0.05f) d else camera.farClip
+            val r = MarkerCameraMath.computeDofBlurRadiusPx(
+                distanceM = effectiveDist,
+                focusDistanceM = camera.focusDistance,
+                focalLengthMm = camera.focalLengthMm,
+                apertureFStop = camera.apertureFStop,
+                viewportHeightPx = fh,
+                sensorHeightMm = camera.sensorHeightMm
+            )
+            cocBuf[idx] = r
+            if (r > maxCoc) maxCoc = r
+        }
+
+        if (maxCoc < 0.6f) return
+
+        val diskPattern = arrayOf(
+            0.0f to 0.0f,
+            0.38f to 0.0f, -0.38f to 0.0f, 0.0f to 0.38f, 0.0f to -0.38f,
+            0.27f to 0.27f, -0.27f to 0.27f, 0.27f to -0.27f, -0.27f to -0.27f,
+            0.75f to 0.0f, -0.75f to 0.0f, 0.0f to 0.75f, 0.0f to -0.75f,
+            0.53f to 0.53f, -0.53f to 0.53f, 0.53f to -0.53f, -0.53f to -0.53f,
+            0.98f to 0.2f, -0.98f to 0.2f, 0.2f to 0.98f, -0.2f to -0.98f
+        )
+
         for (py in 0 until h) {
             val rowOff = py * w
             for (px in 0 until w) {
                 val idx = rowOff + px
-                val d = zBuf[idx]
-                val effectiveDist = if (d.isFinite()) d else camera.farClip
-                val radiusPx = MarkerCameraMath.computeDofBlurRadiusPx(
-                    distanceM = effectiveDist,
-                    focusDistanceM = camera.focusDistance,
-                    focalLengthMm = camera.focalLengthMm,
-                    apertureFStop = camera.apertureFStop,
-                    viewportHeightPx = fh,
-                    sensorHeightMm = camera.sensorHeightMm
-                )
-                if (radiusPx < 0.8f) continue
-                val step = (radiusPx * 0.45f).toInt().coerceIn(1, 5)
-                var sr = 0; var sg = 0; var sb = 0; var sa = 0; var cnt = 0
-                for (dy in -2..2) {
-                    val ny = (py + dy * step).coerceIn(0, h - 1)
-                    val nrow = ny * w
-                    for (dx in -2..2) {
-                        val nx = (px + dx * step).coerceIn(0, w - 1)
-                        val c = copy[nrow + nx]
-                        sa += (c ushr 24) and 0xFF
-                        sr += (c ushr 16) and 0xFF
-                        sg += (c ushr 8) and 0xFF
-                        sb += c and 0xFF
-                        cnt++
-                    }
-                }
-                val blend = ((radiusPx - 0.8f) / 3.5f).coerceIn(0f, 1f)
                 val orig = copy[idx]
-                val oa = (orig ushr 24) and 0xFF
-                val or = (orig ushr 16) and 0xFF
-                val og = (orig ushr 8) and 0xFF
-                val ob = orig and 0xFF
-                val br = sr / cnt
-                val bg = sg / cnt
-                val bb = sb / cnt
-                val ba = sa / cnt
-                val fa = (oa + (ba - oa) * blend).toInt().coerceIn(0, 255)
-                val fr = (or + (br - or) * blend).toInt().coerceIn(0, 255)
-                val fg = (og + (bg - og) * blend).toInt().coerceIn(0, 255)
-                val fb = (ob + (bb - ob) * blend).toInt().coerceIn(0, 255)
-                colorBuf[idx] = (fa shl 24) or (fr shl 16) or (fg shl 8) or fb
+                val origA = (orig ushr 24) and 0xFF
+                val centerCoc = cocBuf[idx]
+                val centerDepth = zBuf[idx]
+
+                if (origA == 0 && centerCoc < 0.6f) continue
+
+                val radius = centerCoc.coerceIn(0.5f, 24f)
+                if (radius < 0.7f) continue
+
+                var accR = 0f
+                var accG = 0f
+                var accB = 0f
+                var accA = 0f
+                var totalW = 0f
+
+                for (sp in diskPattern) {
+                    val sx = (px + (sp.first * radius).roundToInt()).coerceIn(0, w - 1)
+                    val sy = (py + (sp.second * radius).roundToInt()).coerceIn(0, h - 1)
+                    val sIdx = sy * w + sx
+                    val sPix = copy[sIdx]
+                    val sa = (sPix ushr 24) and 0xFF
+                    if (sa == 0) continue
+
+                    val sDepth = zBuf[sIdx]
+                    val sCoc = cocBuf[sIdx]
+                    val distFraction = sqrt(sp.first * sp.first + sp.second * sp.second)
+
+                    val depthWeight = when {
+                        sDepth < centerDepth - 0.15f -> {
+                            (sCoc / (distFraction * radius + 0.5f)).coerceIn(0.2f, 2.0f)
+                        }
+                        sDepth > centerDepth + 0.15f -> {
+                            (centerCoc / (distFraction * radius + 0.5f)).coerceIn(0.05f, 1.0f)
+                        }
+                        else -> 1.0f
+                    } * (sa / 255f)
+
+                    val sr = (sPix ushr 16) and 0xFF
+                    val sg = (sPix ushr 8) and 0xFF
+                    val sb = sPix and 0xFF
+
+                    accR += sr * depthWeight
+                    accG += sg * depthWeight
+                    accB += sb * depthWeight
+                    accA += sa * depthWeight
+                    totalW += depthWeight
+                }
+
+                if (totalW > 0.05f) {
+                    val blend = ((radius - 0.7f) / 2.2f).coerceIn(0f, 1f)
+                    val avgR = accR / totalW
+                    val avgG = accG / totalW
+                    val avgB = accB / totalW
+                    val avgA = accA / totalW
+
+                    val or = (orig ushr 16) and 0xFF
+                    val og = (orig ushr 8) and 0xFF
+                    val ob = orig and 0xFF
+                    val oa = origA.toFloat()
+
+                    val finalR = (or + (avgR - or) * blend).roundToInt().coerceIn(0, 255)
+                    val finalG = (og + (avgG - og) * blend).roundToInt().coerceIn(0, 255)
+                    val finalB = (ob + (avgB - ob) * blend).roundToInt().coerceIn(0, 255)
+                    val finalA = (oa + (avgA - oa) * blend).roundToInt().coerceIn(0, 255)
+
+                    colorBuf[idx] = (finalA shl 24) or (finalR shl 16) or (finalG shl 8) or finalB
+                }
             }
         }
     }

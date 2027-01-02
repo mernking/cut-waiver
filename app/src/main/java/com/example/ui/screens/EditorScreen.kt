@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.graphics.Bitmap
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -105,12 +108,14 @@ import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.example.engine.AudioTrackRecorder
 import com.example.engine.AudioWaveformExtractor
 import com.example.engine.OnnxSpeechAndMaskEngine
 import com.example.engine.ReframeApplyMode
@@ -240,6 +245,11 @@ fun EditorScreen(
     val onToggleTrackLock = timelineActions.onToggleTrackLock
     val onToggleTrackVisible = timelineActions.onToggleTrackVisible
     val onToggleTrackMute = timelineActions.onToggleTrackMute
+    val onToggleTrackArmRecord = timelineActions.onToggleTrackArmRecord
+    val onSetTrackInputDevice = timelineActions.onSetTrackInputDevice
+    val onRefreshAudioInputs = timelineActions.onRefreshAudioInputs
+    val onStartAudioRecording = timelineActions.onStartAudioRecording
+    val onStopAudioRecording = timelineActions.onStopAudioRecording
     val onAddTrackOfCategory = timelineActions.onAddTrackOfCategory
     val onRenameTrack = timelineActions.onRenameTrack
     val onMoveTrackLayerUp = timelineActions.onMoveTrackLayerUp
@@ -428,6 +438,50 @@ fun EditorScreen(
             snackbarHostState.showSnackbar(msg)
             onClearToast()
         }
+    }
+
+    val context = LocalContext.current
+    var pendingRecordAction by remember { mutableStateOf<String?>(null) }
+    val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val action = pendingRecordAction
+        pendingRecordAction = null
+        if (granted) {
+            onRefreshAudioInputs()
+            when {
+                action == "start" -> onStartAudioRecording()
+                action != null && action.startsWith("arm:") -> {
+                    onToggleTrackArmRecord(action.removePrefix("arm:"))
+                }
+            }
+        } else {
+            onStartAudioRecording() // Surfaces permission-denied toast in ViewModel
+        }
+    }
+
+    val requestArmTrackWithPermission: (String) -> Unit = { trackId ->
+        if (AudioTrackRecorder.hasRecordPermission(context)) {
+            onToggleTrackArmRecord(trackId)
+        } else {
+            pendingRecordAction = "arm:$trackId"
+            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    val requestToggleRecordWithPermission: () -> Unit = {
+        if (uiState.isRecordingAudio) {
+            onStopAudioRecording()
+        } else if (AudioTrackRecorder.hasRecordPermission(context)) {
+            onStartAudioRecording()
+        } else {
+            pendingRecordAction = "start"
+            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        onRefreshAudioInputs()
     }
 
     Box(
@@ -690,10 +744,12 @@ fun EditorScreen(
                                         inspectorActions.onApplyInterpToAll(inspectorClip.id, targetId, ease, pts, bez, whole)
                                     },
                                     onUpdateObject3D = { spec -> inspectorActions.onUpdateObject3D(inspectorClip.id, spec) },
+                                    onUpdateExtrude3D = { spec -> inspectorActions.onUpdateExtrude3D(inspectorClip.id, spec) },
                                     onExpand3DParts = { timelineActions.onExpand3DParts(inspectorClip.id) },
                                     onImport3DModel = timelineActions.onImport3DModel,
                                     onUpdateCamera3D = { spec -> inspectorActions.onUpdateCamera3D(inspectorClip.id, spec) },
                                     onToggleCameraKeyframe = { inspectorActions.onToggleCameraKeyframe(inspectorClip.id) },
+                                    onDeleteCameraKeyframe = { ms -> inspectorActions.onDeleteCameraKeyframe(inspectorClip.id, ms) },
                                     onPrevCameraKeyframe = { inspectorActions.onPrevCameraKeyframe(inspectorClip.id) },
                                     onNextCameraKeyframe = { inspectorActions.onNextCameraKeyframe(inspectorClip.id) },
                                     markers = uiState.project.markers,
@@ -768,6 +824,11 @@ fun EditorScreen(
                                     onToggleTrackLock = onToggleTrackLock,
                                     onToggleTrackVisible = onToggleTrackVisible,
                                     onToggleTrackMute = onToggleTrackMute,
+                                    availableAudioInputs = uiState.availableAudioInputs,
+                                    isRecordingAudio = uiState.isRecordingAudio,
+                                    onToggleTrackArmRecord = requestArmTrackWithPermission,
+                                    onSetTrackInputDevice = onSetTrackInputDevice,
+                                    onRefreshAudioInputs = onRefreshAudioInputs,
                                     onAddTrackOfCategory = onAddTrackOfCategory,
                                     onRenameTrack = onRenameTrack,
                                     onMoveTrackLayerUp = onMoveTrackLayerUp,
@@ -941,7 +1002,13 @@ fun EditorScreen(
                                     proxyRatio = uiState.appSettings.proxyRatio,
                                     onSelectPreviewRatio = onUpdatePreviewRatio,
                                     onSelectProxyRatio = onUpdateProxyRatio,
-                                    onOpenSettings = onOpenSettings
+                                    onOpenSettings = onOpenSettings,
+                                    hasArmedAudioTrack = uiState.project.tracks.any { it.isAudio && it.isArmedForRecord && !it.isLocked },
+                                    isRecordingAudio = uiState.isRecordingAudio,
+                                    recordingElapsedMs = uiState.recordingElapsedMs,
+                                    recordingLevel = uiState.recordingLevel,
+                                    recordingInputLabel = uiState.recordingInputLabel,
+                                    onToggleRecord = requestToggleRecordWithPermission
                                 )
                             }
                         }

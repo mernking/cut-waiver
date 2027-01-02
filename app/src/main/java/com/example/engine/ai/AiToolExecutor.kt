@@ -3,11 +3,13 @@ package com.example.engine.ai
 import com.example.engine.SrtParserAndFontEngine
 import com.example.engine.TimelineEngine
 import com.example.model.AiProviderProfile
+import com.example.model.Camera3DSpec
 import com.example.model.CaptionStylePreset
 import com.example.model.ClipEffect
 import com.example.model.ClipKeyframe
 import com.example.model.ClipMask
 import com.example.model.ClipShapeSpec
+import com.example.model.Extrude3DSpec
 import com.example.model.ClipTransition
 import com.example.model.CubicBezier
 import com.example.model.CutSilenceSettings
@@ -419,6 +421,41 @@ class AiToolExecutor(
             ),
             required = listOf("clip_id")
         )
+        list += def(
+            "configure_camera_3d",
+            "Configure 3D Camera optics, Depth of Field (DoF), aperture, focus distance, sensor size, and look-at target.",
+            props = mapOf(
+                "clip_id" to strProp("Target CAMERA_3D clip ID"),
+                "aperture_fstop" to numProp("Aperture f-stop (e.g. 1.4, 2.8, 5.6, 16.0). Lower values yield shallow depth-of-field."),
+                "focus_distance_m" to numProp("Subject focus distance in meters (e.g. 5.0)"),
+                "dof_enabled" to boolProp("Enable real camera depth-of-field circular bokeh blur"),
+                "focal_length_mm" to numProp("Lens focal length mm (e.g. 24, 35, 50, 85, 135)"),
+                "sensor_height_mm" to numProp("Sensor height in mm (e.g. 24.0 for Full Frame, 5.7 for Phone)"),
+                "exposure_ev" to numProp("Exposure EV (-3.0..3.0)"),
+                "vignette_strength" to numProp("Vignette strength (0.0..1.0)"),
+                "target_x" to numProp("Aim point world X"),
+                "target_y" to numProp("Aim point world Y"),
+                "target_z" to numProp("Aim point world Z")
+            ),
+            required = listOf("clip_id")
+        )
+        list += def(
+            "configure_extrude_3d",
+            "Turn any 2D visual clip (Text, Caption, Shape, Image) into a 3D extruded solid with Shade Smooth and beveling.",
+            props = mapOf(
+                "clip_id" to strProp("Target visual clip ID"),
+                "enabled" to boolProp("Enable 3D solid extrusion (default true)"),
+                "depth" to numProp("Extrusion depth in meters (0.02..2.0, default 0.25)"),
+                "bevel" to numProp("Edge chamfer bevel in meters (0.0..0.15, default 0.04)"),
+                "shade_smooth" to boolProp("Smooth vertex normals across edges for clean non-boxy curves (default true)"),
+                "match_front_color" to boolProp("Match front face color or use custom side color (default true)"),
+                "side_color_hex" to strProp("Optional side hex color e.g. #94A3B8"),
+                "cast_shadows" to boolProp("Cast shadows in the 3D scene (default true)"),
+                "metallic" to numProp("PBR metallic factor (0.0..1.0)"),
+                "roughness" to numProp("PBR roughness factor (0.0..1.0)")
+            ),
+            required = listOf("clip_id")
+        )
         if (includeSubAgentSpawner) {
             list += def(
                 "spawn_subagent",
@@ -519,6 +556,8 @@ class AiToolExecutor(
                 "generate_kinetic_captions" -> LlmToolResult(call.id, call.name, runGenerateCaptions(args))
                 "create_motion_card" -> LlmToolResult(call.id, call.name, runCreateMotionCard(args))
                 "create_shape_layer" -> LlmToolResult(call.id, call.name, runCreateShapeLayer(args))
+                "configure_camera_3d" -> LlmToolResult(call.id, call.name, runConfigureCamera3D(args))
+                "configure_extrude_3d" -> LlmToolResult(call.id, call.name, runConfigureExtrude3D(args))
                 "mix_sfx_and_audio" -> LlmToolResult(call.id, call.name, runMixAudio(args))
                 "spawn_subagent" -> runSpawnSubAgent(call, subAgentDepth)
                 else -> LlmToolResult(call.id, call.name, "Unknown tool '${call.name}'.")
@@ -1216,6 +1255,60 @@ class AiToolExecutor(
             })
         }
         return "Updated audio mix for '$clipId' (voiceClarity=$voiceClarity)."
+    }
+
+    private fun runConfigureCamera3D(args: JsonObject): String {
+        val clipId = args.str("clip_id").orEmpty()
+        var updated = false
+        host.updateProject { p ->
+            p.copy(clips = p.clips.map { c ->
+                if (c.id != clipId) c else {
+                    val base = c.camera3D ?: Camera3DSpec()
+                    val next = base.copy(
+                        apertureFStop = args.flt("aperture_fstop") ?: base.apertureFStop,
+                        focusDistance = args.flt("focus_distance_m") ?: base.focusDistance,
+                        dofEnabled = args.bool("dof_enabled") ?: (if (args.flt("aperture_fstop") != null) true else base.dofEnabled),
+                        focalLengthMm = args.flt("focal_length_mm") ?: base.focalLengthMm,
+                        sensorHeightMm = args.flt("sensor_height_mm") ?: base.sensorHeightMm,
+                        exposureEv = args.flt("exposure_ev") ?: base.exposureEv,
+                        vignetteStrength = args.flt("vignette_strength") ?: base.vignetteStrength,
+                        targetX = args.flt("target_x") ?: base.targetX,
+                        targetY = args.flt("target_y") ?: base.targetY,
+                        targetZ = args.flt("target_z") ?: base.targetZ
+                    )
+                    updated = true
+                    c.copy(camera3D = next)
+                }
+            })
+        }
+        return if (updated) "Configured 3D camera '$clipId'." else "Clip '$clipId' not found."
+    }
+
+    private fun runConfigureExtrude3D(args: JsonObject): String {
+        val clipId = args.str("clip_id").orEmpty()
+        var updated = false
+        val hexParsed = args.str("side_color_hex")?.let { parseHexColor(it, 0xFF94A3B8) }
+        host.updateProject { p ->
+            p.copy(clips = p.clips.map { c ->
+                if (c.id != clipId) c else {
+                    val base = c.extrude3D ?: Extrude3DSpec()
+                    val next = base.copy(
+                        enabled = args.bool("enabled") ?: true,
+                        depth = args.flt("depth") ?: base.depth,
+                        bevel = args.flt("bevel") ?: base.bevel,
+                        shadeSmooth = args.bool("shade_smooth") ?: base.shadeSmooth,
+                        matchFrontColor = args.bool("match_front_color") ?: base.matchFrontColor,
+                        sideColorHex = hexParsed ?: base.sideColorHex,
+                        castShadows = args.bool("cast_shadows") ?: base.castShadows,
+                        metallic = args.flt("metallic") ?: base.metallic,
+                        roughness = args.flt("roughness") ?: base.roughness
+                    )
+                    updated = true
+                    c.copy(extrude3D = next)
+                }
+            })
+        }
+        return if (updated) "Configured 3D extrusion on clip '$clipId'." else "Clip '$clipId' not found."
     }
 
     private suspend fun runSpawnSubAgent(call: LlmToolCall, subAgentDepth: Int): LlmToolResult {

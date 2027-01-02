@@ -8,8 +8,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.engine.AiReframeEngine
 import com.example.engine.AppStorageManager
+import com.example.engine.AudioInputDeviceOption
 import com.example.engine.AudioMatcherEngine
 import com.example.engine.AudioPlaybackEngine
+import com.example.engine.AudioTrackRecorder
 import com.example.engine.AudioWaveformExtractor
 import com.example.engine.GpuPreviewCompositor
 import com.example.engine.LayerPlaybackEngine
@@ -259,6 +261,14 @@ data class EditorUiState(
     val selectedInterpTargetId: String = "__GENERAL__",
     val editingMarkerId: String? = null,
     val viewport3DCamera: Viewport3DCameraState = Viewport3DCameraState(),
+    // Audio track recording & microphone input routing
+    val isRecordingAudio: Boolean = false,
+    val recordingStartPlayheadMs: Long = 0L,
+    val recordingElapsedMs: Long = 0L,
+    val recordingLevel: Float = 0f,
+    val recordingInputLabel: String = "System Default",
+    val availableAudioInputs: List<AudioInputDeviceOption> = emptyList(),
+    val recordPermissionDeniedMessage: String? = null,
     // Caption Batch Editor & AI/TTS Studio Modals
     val showBatchCaptionEditor: Boolean = false,
     val autoReframeClipId: String? = null,
@@ -327,6 +337,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     private var lastUndoCoalesceKey: String? = null
     private var lastUndoCoalesceTimeMs: Long = 0L
     private val audioEngine = AudioPlaybackEngine()
+    private val audioRecorder = AudioTrackRecorder()
     private val layerEngine = LayerPlaybackEngine(application)
     val laneActiveByTrack: Map<String, Int> get() = layerEngine.activeByTrack
     fun lanePlayer(trackId: String, slot: Int) = layerEngine.player(trackId, slot)
@@ -4444,6 +4455,219 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun refreshAudioInputDevices() {
+        val devices = AudioTrackRecorder.listInputDevices(appContext)
+        _uiState.update { st ->
+            val firstArmed = st.project.tracks.firstOrNull { it.isAudio && it.isArmedForRecord && !it.isLocked }
+            val activeLabel = devices.firstOrNull { it.id == firstArmed?.inputDeviceId }?.label ?: "System Default"
+            st.copy(
+                availableAudioInputs = devices,
+                recordingInputLabel = activeLabel
+            )
+        }
+    }
+
+    fun toggleTrackArmRecord(trackId: String) {
+        if (_uiState.value.isRecordingAudio) {
+            _uiState.update { it.copy(statusToast = "Stop recording before changing armed tracks") }
+            return
+        }
+        val target = _uiState.value.project.tracks.firstOrNull { it.id == trackId } ?: return
+        if (!target.isAudio) return
+        if (target.isLocked) {
+            _uiState.update { it.copy(statusToast = "Unlock ${target.label} to arm for recording") }
+            return
+        }
+        val nextArmed = !target.isArmedForRecord
+        commitProjectMutation(pruneEmpty = false) { proj ->
+            proj.copy(tracks = proj.tracks.map { t ->
+                if (t.id == trackId) t.copy(isArmedForRecord = nextArmed) else t
+            })
+        }
+        refreshAudioInputDevices()
+        _uiState.update {
+            it.copy(
+                statusToast = if (nextArmed) "${target.label} armed for recording" else "${target.label} disarmed"
+            )
+        }
+    }
+
+    fun setTrackInputDevice(trackId: String, deviceId: Int?) {
+        commitProjectMutation(pruneEmpty = false) { proj ->
+            proj.copy(tracks = proj.tracks.map { t ->
+                if (t.id == trackId) t.copy(inputDeviceId = deviceId) else t
+            })
+        }
+        refreshAudioInputDevices()
+        val label = _uiState.value.availableAudioInputs.firstOrNull { it.id == deviceId }?.label ?: "System Default"
+        _uiState.update { it.copy(statusToast = "Mic input set to $label") }
+    }
+
+    fun startAudioRecording() {
+        val st = _uiState.value
+        if (st.isRecordingAudio) return
+        if (!AudioTrackRecorder.hasRecordPermission(appContext)) {
+            _uiState.update { it.copy(statusToast = "Grant microphone permission to record audio") }
+            return
+        }
+
+        // Ensure at least one unlocked audio track is armed
+        var armedTracks = st.project.tracks.filter { it.isAudio && it.isArmedForRecord && !it.isLocked }
+        if (armedTracks.isEmpty()) {
+            val existingAudio = st.project.tracks.firstOrNull { it.isAudio && !it.isLocked }
+            if (existingAudio != null) {
+                commitProjectMutation(pruneEmpty = false) { proj ->
+                    proj.copy(tracks = proj.tracks.map { t ->
+                        if (t.id == existingAudio.id) t.copy(isArmedForRecord = true) else t
+                    })
+                }
+                armedTracks = listOf(existingAudio.copy(isArmedForRecord = true))
+            } else {
+                addTrackOfCategory(TrackCategory.AUDIO)
+                val added = _uiState.value.project.tracks.firstOrNull { it.isAudio && !it.isLocked } ?: return
+                commitProjectMutation(pruneEmpty = false) { proj ->
+                    proj.copy(tracks = proj.tracks.map { t ->
+                        if (t.id == added.id) t.copy(isArmedForRecord = true) else t
+                    })
+                }
+                armedTracks = listOf(added.copy(isArmedForRecord = true))
+            }
+        }
+
+        val punchInMs = st.playheadMs.coerceAtLeast(0L)
+        val primaryDeviceId = armedTracks.first().inputDeviceId
+        val recordingsDir = java.io.File(appContext.filesDir, "recordings").apply { mkdirs() }
+        val fileName = "rec_${System.currentTimeMillis()}.wav"
+        val destFile = java.io.File(recordingsDir, fileName)
+
+        // Pause audio preview engine during start only if needed, then play timeline in sync for overdubbing
+        val result = audioRecorder.start(
+            context = appContext,
+            destFile = destFile,
+            preferredDeviceId = primaryDeviceId,
+            onProgress = { elapsedMs, level ->
+                _uiState.update { cur ->
+                    if (!cur.isRecordingAudio) cur
+                    else cur.copy(
+                        recordingElapsedMs = elapsedMs,
+                        recordingLevel = level
+                    )
+                }
+            },
+            onError = { msg ->
+                viewModelScope.launch {
+                    _uiState.update { it.copy(statusToast = msg) }
+                }
+            }
+        )
+
+        result.onSuccess { inputLabel ->
+            _uiState.update {
+                it.copy(
+                    isRecordingAudio = true,
+                    recordingStartPlayheadMs = punchInMs,
+                    recordingElapsedMs = 0L,
+                    recordingLevel = 0f,
+                    recordingInputLabel = inputLabel,
+                    statusToast = "Recording from $inputLabel onto ${armedTracks.joinToString(", ") { tr -> tr.label }}"
+                )
+            }
+        }.onFailure { err ->
+            _uiState.update {
+                it.copy(
+                    isRecordingAudio = false,
+                    statusToast = err.message ?: "Failed to start microphone recording"
+                )
+            }
+        }
+    }
+
+    fun stopAudioRecording() {
+        val st = _uiState.value
+        if (!st.isRecordingAudio && !audioRecorder.isRecording) return
+        val punchInMs = st.recordingStartPlayheadMs
+        val armedTracks = st.project.tracks.filter { it.isAudio && it.isArmedForRecord && !it.isLocked }
+        val recResult = audioRecorder.stop()
+        _uiState.update {
+            it.copy(
+                isRecordingAudio = false,
+                recordingElapsedMs = 0L,
+                recordingLevel = 0f
+            )
+        }
+        if (recResult == null || recResult.durationMs < 80L) {
+            recResult?.file?.delete()
+            _uiState.update { it.copy(statusToast = "Recording too short — discarded") }
+            return
+        }
+        val uriString = Uri.fromFile(recResult.file).toString()
+        val takeNumber = (st.project.assets.count { it.name.startsWith("Recording ") } + 1)
+        val displayName = "Recording $takeNumber (${recResult.inputLabel})"
+        val assetId = UUID.randomUUID().toString()
+        val newAsset = MediaAsset(
+            id = assetId,
+            name = displayName,
+            uriString = uriString,
+            type = MediaType.AUDIO,
+            durationMs = recResult.durationMs,
+            waveformPeaks = recResult.waveformPeaks
+        )
+        val targetTracks = if (armedTracks.isNotEmpty()) armedTracks else listOfNotNull(
+            st.project.tracks.firstOrNull { it.isAudio && !it.isLocked }
+        )
+        val createdClipIds = mutableListOf<String>()
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            var nextTracks = proj.tracks
+            val nextClips = proj.clips.toMutableList()
+            for (tr in targetTracks) {
+                val clipId = UUID.randomUUID().toString()
+                createdClipIds.add(clipId)
+                val rawClip = TimelineClip(
+                    id = clipId,
+                    assetId = assetId,
+                    name = displayName,
+                    uriString = uriString,
+                    type = MediaType.AUDIO,
+                    trackId = tr.id,
+                    startTimeMs = punchInMs,
+                    durationMs = recResult.durationMs,
+                    sourceDurationMs = recResult.durationMs,
+                    waveformPeaks = recResult.waveformPeaks
+                )
+                val overlaps = nextClips.any {
+                    it.trackId == tr.id &&
+                        rawClip.startTimeMs < it.endTimeMs &&
+                        rawClip.endTimeMs > it.startTimeMs
+                }
+                if (!overlaps) {
+                    nextClips.add(rawClip)
+                } else {
+                    val (t2, c2, _) = TimelineEngine.placeAtTimeWithAutoTrack(
+                        tracks = nextTracks,
+                        clips = nextClips,
+                        candidate = rawClip,
+                        explicitTrackId = tr.id
+                    )
+                    nextTracks = t2
+                    nextClips.clear()
+                    nextClips.addAll(c2)
+                }
+            }
+            proj.copy(
+                assets = proj.assets + newAsset,
+                tracks = nextTracks,
+                clips = nextClips
+            )
+        }
+        _uiState.update {
+            it.copy(
+                selectedClipIds = createdClipIds.firstOrNull()?.let { id -> setOf(id) } ?: it.selectedClipIds,
+                statusToast = "Recorded ${formatDurationShort(recResult.durationMs)} to ${targetTracks.joinToString(", ") { tr -> tr.label }}"
+            )
+        }
+        requestRenderFrame(computeScopes = false, fastMode = true)
+    }
+
     fun renameTrack(trackId: String, newLabel: String) {
         val clean = newLabel.trim().take(24)
         if (clean.isBlank()) return
@@ -7656,6 +7880,12 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun updateExtrude3DSpec(clipId: String, spec: com.example.model.Extrude3DSpec) {
+        commitProjectMutation(recordUndo = false, fastMode = true, pruneEmpty = false, coalesceKey = "extrude3d_$clipId") { proj ->
+            proj.copy(clips = proj.clips.map { if (it.id == clipId) it.copy(extrude3D = spec) else it })
+        }
+    }
+
     fun addCamera3DClip() {
         val playhead = _uiState.value.playheadMs
         val dur = 8000L
@@ -7695,14 +7925,32 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateCamera3DSpec(clipId: String, spec: Camera3DSpec) {
         val playhead = _uiState.value.playheadMs
-        commitProjectMutation(recordUndo = true, pruneEmpty = false, coalesceKey = "cam3d_$clipId") { proj ->
+        commitProjectMutation(recordUndo = false, fastMode = true, pruneEmpty = false, coalesceKey = "cam3d_$clipId") { proj ->
             proj.copy(clips = proj.clips.map { clip ->
                 if (clip.id != clipId) clip
                 else {
                     val localMs = (playhead - clip.startTimeMs).coerceIn(0L, clip.durationMs)
                     val curSpec = clip.camera3D ?: Camera3DSpec()
-                    val nextSpec = com.example.engine.scene3d.MarkerCameraMath.upsertKeyframeAt(curSpec, spec, localMs)
+                    // snapMs = 0L so moving playhead slightly and adjusting a slider creates a distinct keyframe
+                    val nextSpec = com.example.engine.scene3d.MarkerCameraMath.upsertKeyframeAt(
+                        spec = curSpec,
+                        updatedValue = spec,
+                        localMs = localMs,
+                        snapMs = 0L
+                    )
                     clip.copy(camera3D = nextSpec)
+                }
+            })
+        }
+    }
+
+    fun deleteCameraKeyframeAt(clipId: String, timeOffsetMs: Long) {
+        commitProjectMutation(recordUndo = true, pruneEmpty = false) { proj ->
+            proj.copy(clips = proj.clips.map { clip ->
+                if (clip.id != clipId) clip
+                else {
+                    val cur = clip.camera3D ?: Camera3DSpec()
+                    clip.copy(camera3D = com.example.engine.scene3d.MarkerCameraMath.deleteKeyframeAt(cur, timeOffsetMs))
                 }
             })
         }
@@ -7805,37 +8053,80 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
 
     fun orbitViewport3D(deltaX: Float, deltaY: Float) {
         _uiState.update { st ->
-            val cur = st.viewport3DCamera
-            st.copy(
-                viewport3DCamera = cur.copy(
-                    useFreeOrbit = true,
-                    yawDeg = ((cur.yawDeg - deltaX * 0.42f) % 360f + 360f) % 360f,
-                    pitchDeg = (cur.pitchDeg + deltaY * 0.32f).coerceIn(-84f, 84f)
+            val synced = if (!st.viewport3DCamera.useFreeOrbit) {
+                val activeResolved = com.example.engine.scene3d.MarkerCameraMath.resolveAt(
+                    st.playheadMs, st.project.clips, st.project.markers, st.project.activeCameraKeyframes
                 )
-            )
+                com.example.engine.scene3d.MarkerCameraMath.deriveViewportCameraState(activeResolved, st.viewport3DCamera)
+            } else {
+                st.viewport3DCamera
+            }
+            val nextYaw = ((synced.yawDeg - deltaX * 0.42f) % 360f + 360f) % 360f
+            val nextPitch = (synced.pitchDeg + deltaY * 0.32f).coerceIn(-84f, 84f)
+            // When in FLY mode, rotate IN-PLACE around the camera eye. Otherwise (ORBIT, etc.), orbit around target.
+            val inPlaceLook = synced.gizmoMode == Viewport3DGizmoMode.FLY
+            val nextCam = if (inPlaceLook) {
+                val curResolved = com.example.engine.scene3d.MarkerCameraMath.resolveViewportCamera(
+                    com.example.engine.scene3d.MarkerCameraMath.resolveAt(
+                        st.playheadMs, st.project.clips, st.project.markers, st.project.activeCameraKeyframes
+                    ),
+                    synced
+                )
+                val eye = curResolved.eye
+                val dist = synced.distance.coerceIn(0.4f, 40f)
+                val yr = nextYaw * kotlin.math.PI / 180.0
+                val pr = nextPitch * kotlin.math.PI / 180.0
+                val newTarget = com.example.engine.scene3d.Vec3(
+                    x = eye.x - (dist * kotlin.math.cos(pr) * kotlin.math.sin(yr)).toFloat(),
+                    y = eye.y + (dist * kotlin.math.cos(pr) * kotlin.math.cos(yr)).toFloat(),
+                    z = eye.z - (dist * kotlin.math.sin(pr)).toFloat()
+                )
+                synced.copy(
+                    useFreeOrbit = true,
+                    yawDeg = nextYaw,
+                    pitchDeg = nextPitch,
+                    targetX = newTarget.x,
+                    targetY = newTarget.y,
+                    targetZ = newTarget.z
+                )
+            } else {
+                synced.copy(
+                    useFreeOrbit = true,
+                    yawDeg = nextYaw,
+                    pitchDeg = nextPitch
+                )
+            }
+            st.copy(viewport3DCamera = nextCam)
         }
         requestRenderFrame(computeScopes = false, fastMode = true)
     }
 
     fun panViewport3D(deltaX: Float, deltaY: Float) {
         _uiState.update { st ->
-            val cur = st.viewport3DCamera
+            val synced = if (!st.viewport3DCamera.useFreeOrbit) {
+                val activeResolved = com.example.engine.scene3d.MarkerCameraMath.resolveAt(
+                    st.playheadMs, st.project.clips, st.project.markers, st.project.activeCameraKeyframes
+                )
+                com.example.engine.scene3d.MarkerCameraMath.deriveViewportCameraState(activeResolved, st.viewport3DCamera)
+            } else {
+                st.viewport3DCamera
+            }
             val cam = com.example.engine.scene3d.MarkerCameraMath.resolveViewportCamera(
                 com.example.engine.scene3d.MarkerCameraMath.resolveAt(
                     st.playheadMs, st.project.clips, st.project.markers, st.project.activeCameraKeyframes
                 ),
-                cur.copy(useFreeOrbit = true)
+                synced
             )
-            val scale = (cur.distance * 0.0028f).coerceIn(0.002f, 0.08f)
+            val scale = (synced.distance * 0.0028f).coerceIn(0.002f, 0.08f)
             val right = cam.right()
             val up = cam.up()
             val shift = right * (-deltaX * scale) + up * (deltaY * scale)
             st.copy(
-                viewport3DCamera = cur.copy(
+                viewport3DCamera = synced.copy(
                     useFreeOrbit = true,
-                    targetX = (cur.targetX + shift.x).coerceIn(-15f, 15f),
-                    targetY = (cur.targetY + shift.y).coerceIn(-15f, 15f),
-                    targetZ = (cur.targetZ + shift.z).coerceIn(-15f, 15f)
+                    targetX = (synced.targetX + shift.x).coerceIn(-30f, 30f),
+                    targetY = (synced.targetY + shift.y).coerceIn(-30f, 30f),
+                    targetZ = (synced.targetZ + shift.z).coerceIn(-30f, 30f)
                 )
             )
         }
@@ -7845,13 +8136,46 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     fun dollyViewport3D(zoomFactor: Float) {
         if (zoomFactor <= 0f || !zoomFactor.isFinite()) return
         _uiState.update { st ->
-            val cur = st.viewport3DCamera
-            st.copy(
-                viewport3DCamera = cur.copy(
-                    useFreeOrbit = true,
-                    distance = (cur.distance / zoomFactor).coerceIn(0.8f, 35f)
+            val synced = if (!st.viewport3DCamera.useFreeOrbit) {
+                val activeResolved = com.example.engine.scene3d.MarkerCameraMath.resolveAt(
+                    st.playheadMs, st.project.clips, st.project.markers, st.project.activeCameraKeyframes
                 )
-            )
+                com.example.engine.scene3d.MarkerCameraMath.deriveViewportCameraState(activeResolved, st.viewport3DCamera)
+            } else {
+                st.viewport3DCamera
+            }
+            val desiredDist = synced.distance / zoomFactor
+            val minOrbitDist = 0.55f
+            val nextCam = if (desiredDist < minOrbitDist) {
+                // Continuous Blender dolly-through: push pivot forward along camera forward vector
+                // so the camera flies smoothly toward/past objects instead of stopping or flipping!
+                val cam = com.example.engine.scene3d.MarkerCameraMath.resolveViewportCamera(
+                    com.example.engine.scene3d.MarkerCameraMath.resolveAt(
+                        st.playheadMs, st.project.clips, st.project.markers, st.project.activeCameraKeyframes
+                    ),
+                    synced
+                )
+                val step = (synced.distance - desiredDist).coerceIn(0.05f, 3.0f)
+                val forward = cam.forward()
+                val newTarget = com.example.engine.scene3d.Vec3(
+                    synced.targetX + forward.x * step,
+                    synced.targetY + forward.y * step,
+                    synced.targetZ + forward.z * step
+                )
+                synced.copy(
+                    useFreeOrbit = true,
+                    distance = minOrbitDist,
+                    targetX = newTarget.x.coerceIn(-30f, 30f),
+                    targetY = newTarget.y.coerceIn(-30f, 30f),
+                    targetZ = newTarget.z.coerceIn(-30f, 30f)
+                )
+            } else {
+                synced.copy(
+                    useFreeOrbit = true,
+                    distance = desiredDist.coerceIn(minOrbitDist, 55f)
+                )
+            }
+            st.copy(viewport3DCamera = nextCam)
         }
         requestRenderFrame(computeScopes = false, fastMode = true)
     }
@@ -7861,10 +8185,10 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             val cur = st.viewport3DCamera
             val next = when (preset) {
                 Viewport3DViewPreset.CAMERA -> cur.copy(useFreeOrbit = false, gizmoMode = Viewport3DGizmoMode.ORBIT)
-                Viewport3DViewPreset.FRONT -> cur.copy(useFreeOrbit = true, yawDeg = 0f, pitchDeg = 0f)
-                Viewport3DViewPreset.RIGHT -> cur.copy(useFreeOrbit = true, yawDeg = 90f, pitchDeg = 0f)
-                Viewport3DViewPreset.TOP -> cur.copy(useFreeOrbit = true, yawDeg = 0f, pitchDeg = 82f)
-                Viewport3DViewPreset.ISO -> cur.copy(useFreeOrbit = true, yawDeg = 28f, pitchDeg = 22f, targetX = 0f, targetY = 0f, targetZ = 0f, distance = 5.4f)
+                Viewport3DViewPreset.FRONT -> cur.copy(useFreeOrbit = true, yawDeg = 0f, pitchDeg = 0f, rollDeg = 0f)
+                Viewport3DViewPreset.RIGHT -> cur.copy(useFreeOrbit = true, yawDeg = 90f, pitchDeg = 0f, rollDeg = 0f)
+                Viewport3DViewPreset.TOP -> cur.copy(useFreeOrbit = true, yawDeg = 0f, pitchDeg = 82f, rollDeg = 0f)
+                Viewport3DViewPreset.ISO -> cur.copy(useFreeOrbit = true, yawDeg = 28f, pitchDeg = 22f, rollDeg = 0f, targetX = 0f, targetY = 0f, targetZ = 0f, distance = 5.4f)
             }
             st.copy(viewport3DCamera = next)
         }
@@ -7874,7 +8198,15 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
     fun toggleViewport3DFreeLook() {
         _uiState.update { st ->
             val cur = st.viewport3DCamera
-            st.copy(viewport3DCamera = cur.copy(useFreeOrbit = !cur.useFreeOrbit))
+            val next = if (!cur.useFreeOrbit) {
+                val activeResolved = com.example.engine.scene3d.MarkerCameraMath.resolveAt(
+                    st.playheadMs, st.project.clips, st.project.markers, st.project.activeCameraKeyframes
+                )
+                com.example.engine.scene3d.MarkerCameraMath.deriveViewportCameraState(activeResolved, cur)
+            } else {
+                cur.copy(useFreeOrbit = false)
+            }
+            st.copy(viewport3DCamera = next)
         }
         requestRenderFrame(computeScopes = false, fastMode = false)
     }
@@ -7919,9 +8251,14 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
             }
             Viewport3DGizmoMode.SCALE -> {
                 val factor = (1f + (deltaX - deltaY) * 0.004f).coerceIn(0.85f, 1.15f)
-                cur.copy(scale = (cur.scale * factor).coerceIn(0.1f, 5.0f))
+                when (axis) {
+                    Viewport3DAxisLock.X -> cur.copy(scaleX = (cur.scaleX * factor).coerceIn(0.1f, 5.0f))
+                    Viewport3DAxisLock.Y -> cur.copy(scaleY = (cur.scaleY * factor).coerceIn(0.1f, 5.0f))
+                    Viewport3DAxisLock.Z -> cur.copy(scaleZ = (cur.scaleZ * factor).coerceIn(0.1f, 5.0f))
+                    Viewport3DAxisLock.NONE -> cur.copy(scale = (cur.scale * factor).coerceIn(0.1f, 5.0f))
+                }
             }
-            Viewport3DGizmoMode.ORBIT, Viewport3DGizmoMode.PAN -> return
+            Viewport3DGizmoMode.ORBIT, Viewport3DGizmoMode.FLY, Viewport3DGizmoMode.PAN -> return
         }
         updateClipTransform(clip.id, next)
     }
@@ -8092,6 +8429,7 @@ class GradenViewModel(application: Application) : AndroidViewModel(application) 
         }
         ttsVoiceEngine.release()
         proxyBuilder.release()
+        audioRecorder.cancel()
         audioEngine.releaseAll()
         layerEngine.releaseAll()
         MediaPipeline.releaseExactFrameGrabber()

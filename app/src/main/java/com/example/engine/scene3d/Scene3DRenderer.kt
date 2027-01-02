@@ -64,7 +64,8 @@ object Scene3DRenderer {
         transform: ClipTransform,
         canvasW: Int,
         canvasH: Int,
-        maxTexDim: Int = 360
+        maxTexDim: Int = 360,
+        yOffset: Float = 0f
     ): SceneTexturedQuadItem {
         val longEdge = maxOf(src.width, src.height).coerceAtLeast(1)
         val texBmp = if (longEdge > maxTexDim) {
@@ -100,8 +101,65 @@ object Scene3DRenderer {
             modelMat = Scene3DRasterizer.clipTransformToModelMat(transform),
             halfWidth = halfW,
             halfHeight = halfH,
+            opacity = transform.opacity.coerceIn(0f, 1f),
+            yOffset = yOffset
+        )
+    }
+
+    /**
+     * Converts a rendered 2D clip bitmap + [com.example.model.Extrude3DSpec] into a lit 3D
+     * side-wall [SceneMeshItem] plus matching front & back textured quads flush at `±depth/2`.
+     */
+    fun buildExtrudedClipGeometry(
+        clipId: String,
+        src: Bitmap,
+        transform: ClipTransform,
+        extrude: com.example.model.Extrude3DSpec,
+        canvasW: Int,
+        canvasH: Int,
+        shapeSpec: com.example.model.ClipShapeSpec? = null,
+        maxTexDim: Int = 360
+    ): Pair<SceneMeshItem, List<SceneTexturedQuadItem>> {
+        val front = bitmapToTexturedQuad(clipId, src, transform, canvasW, canvasH, maxTexDim, yOffset = -extrude.depth.coerceIn(0.02f, 3f) * 0.5f)
+        val back = front.copy(yOffset = extrude.depth.coerceIn(0.02f, 3f) * 0.5f)
+        val mesh = if (shapeSpec != null) {
+            Extrude3DBuilder.buildShapeExtrusion(
+                shapeType = shapeSpec.type,
+                halfW = front.halfWidth * shapeSpec.widthFraction.coerceIn(0.05f, 1.0f),
+                halfH = front.halfHeight * shapeSpec.heightFraction.coerceIn(0.05f, 1.0f),
+                depth = extrude.depth,
+                bevel = extrude.bevel,
+                sides = shapeSpec.sides,
+                cornerRadius = (shapeSpec.cornerRadiusDp / 120f).coerceIn(0.04f, 0.45f),
+                sideColorHex = if (extrude.matchFrontColor) shapeSpec.fillColorHex else extrude.sideColorHex,
+                shadeSmooth = extrude.shadeSmooth
+            )
+        } else {
+            Extrude3DBuilder.buildExtrudedMeshFromAlphaMask(
+                argbPixels = front.argbPixels,
+                texWidth = front.texWidth,
+                texHeight = front.texHeight,
+                halfW = front.halfWidth,
+                halfH = front.halfHeight,
+                depth = extrude.depth,
+                bevel = extrude.bevel,
+                sideColorHex = extrude.sideColorHex,
+                matchFrontColor = extrude.matchFrontColor,
+                shadeSmooth = extrude.shadeSmooth
+            )
+        }
+        val meshItem = SceneMeshItem(
+            clipId = clipId,
+            meshes = listOf(mesh),
+            modelMat = front.modelMat,
+            castShadows = extrude.castShadows,
+            receiveShadows = true,
+            metallic = extrude.metallic,
+            roughness = extrude.roughness,
+            wireframe = extrude.wireframe,
             opacity = transform.opacity.coerceIn(0f, 1f)
         )
+        return meshItem to listOf(front, back)
     }
 
     /** Renders a standalone transparent ARGB_8888 bitmap for an `OBJECT_3D` timeline clip (used by export fallback). */

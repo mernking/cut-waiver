@@ -11,7 +11,9 @@ import com.example.model.TimelineMarker
 import com.example.model.Viewport3DCameraState
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.asin
 import kotlin.math.atan
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.tan
@@ -26,7 +28,7 @@ data class ResolvedCameraState(
     val sensorHeightMm: Float = 24f,
     val focusDistance: Float = 5.0f,
     val apertureFStop: Float = 2.8f,
-    val dofEnabled: Boolean = false,
+    val dofEnabled: Boolean = true,
     val exposureEv: Float = 0f,
     val vignetteStrength: Float = 0f,
     val lensShiftX: Float = 0f,
@@ -165,12 +167,66 @@ object MarkerCameraMath {
         }
     }
 
-    fun upsertKeyframeAt(spec: Camera3DSpec, updatedValue: Camera3DSpec, localMs: Long): Camera3DSpec {
+    fun upsertKeyframeAt(
+        spec: Camera3DSpec,
+        updatedValue: Camera3DSpec,
+        localMs: Long,
+        snapMs: Long = KF_SNAP_MS
+    ): Camera3DSpec {
         if (spec.keyframes.isEmpty()) return updatedValue
         val clamped = localMs.coerceAtLeast(0L)
         val kf = toKeyframe(updatedValue, clamped)
-        val remaining = spec.keyframes.filterNot { abs(it.timeOffsetMs - clamped) <= KF_SNAP_MS }
+        val remaining = spec.keyframes.filterNot { abs(it.timeOffsetMs - clamped) <= snapMs }
         return updatedValue.copy(keyframes = (remaining + kf).sortedBy { it.timeOffsetMs })
+    }
+
+    fun deleteKeyframeAt(spec: Camera3DSpec, timeOffsetMs: Long): Camera3DSpec =
+        spec.copy(keyframes = spec.keyframes.filterNot { it.timeOffsetMs == timeOffsetMs })
+
+    /** Converts a world-space aim direction `(target - eye)` into Z-up `(yawDeg, pitchDeg)`. */
+    fun aimToYawPitch(eye: Vec3, target: Vec3): Pair<Float, Float> {
+        val dir = (target - eye).normalized()
+        if (dir.lengthSq() < 1e-6f) return 0f to 0f
+        val yaw = (atan2(dir.x.toDouble(), dir.y.toDouble()) * 180.0 / PI).toFloat()
+        val pitch = (asin(dir.z.coerceIn(-0.999f, 0.999f).toDouble()) * 180.0 / PI).toFloat().coerceIn(-85f, 85f)
+        return yaw to pitch
+    }
+
+    /** Computes a look-at target point at [dist] meters along Z-up `(yawDeg, pitchDeg)` from [eye]. */
+    fun yawPitchToTarget(eye: Vec3, yawDeg: Float, pitchDeg: Float, dist: Float = 5.0f): Vec3 {
+        val yr = yawDeg * PI / 180.0
+        val pr = pitchDeg.coerceIn(-85f, 85f) * PI / 180.0
+        val forward = Vec3(
+            x = (cos(pr) * sin(yr)).toFloat(),
+            y = (cos(pr) * cos(yr)).toFloat(),
+            z = sin(pr).toFloat()
+        )
+        return eye + forward * dist.coerceAtLeast(0.5f)
+    }
+
+    /**
+     * Converts any [ResolvedCameraState] into an equivalent [Viewport3DCameraState] so entering
+     * Free 3D / Fly / Orbit mode from Camera View NEVER teleports or jumps.
+     */
+    fun deriveViewportCameraState(
+        resolved: ResolvedCameraState,
+        base: Viewport3DCameraState
+    ): Viewport3DCameraState {
+        val offset = resolved.eye - resolved.target
+        val dist = offset.length().coerceIn(0.25f, 40f)
+        val dirToEye = offset / dist
+        val yaw = (atan2(dirToEye.x.toDouble(), (-dirToEye.y).toDouble()) * 180.0 / PI).toFloat()
+        val pitch = (asin(dirToEye.z.coerceIn(-0.999f, 0.999f).toDouble()) * 180.0 / PI).toFloat().coerceIn(-85f, 85f)
+        return base.copy(
+            useFreeOrbit = true,
+            yawDeg = ((yaw % 360f) + 360f) % 360f,
+            pitchDeg = pitch,
+            rollDeg = resolved.rollDeg,
+            distance = dist,
+            targetX = resolved.target.x,
+            targetY = resolved.target.y,
+            targetZ = resolved.target.z
+        )
     }
 
     /** Vertical FOV in degrees from physical focal length & sensor height. */
@@ -207,12 +263,10 @@ object MarkerCameraMath {
         val n = apertureFStop.coerceIn(1.0f, 32f)
         val dM = distanceM.coerceIn(0.1f, 300f)
         val shM = sensorHeightMm.coerceIn(4f, 70f) * 0.001f
-        // Thin-lens CoC diameter in meters on sensor plane
         val denom = (n * (sM - fM).coerceAtLeast(0.05f) * dM)
         val cocMeters = (fM * fM / denom) * abs(dM - sM)
-        // Convert sensor CoC relative to active sensor height into crisp viewport blur pixels
         val cocFraction = (cocMeters / shM)
-        return (cocFraction * viewportHeightPx * 1.15f).coerceIn(0f, 22f)
+        return (cocFraction * viewportHeightPx * 1.5f).coerceIn(0f, 32f)
     }
 
     /** Unified switch event produced by either a manual [ActiveCameraKeyframe] or a [TimelineMarker]. */
@@ -413,7 +467,7 @@ object MarkerCameraMath {
         orbit: Viewport3DCameraState?
     ): ResolvedCameraState {
         if (orbit == null || !orbit.useFreeOrbit) return baseCam
-        val dist = orbit.distance.coerceIn(0.6f, 40f)
+        val dist = orbit.distance.coerceIn(0.15f, 60f)
         val yr = orbit.yawDeg * PI / 180.0
         val pr = orbit.pitchDeg.coerceIn(-85f, 85f) * PI / 180.0
         val target = Vec3(orbit.targetX, orbit.targetY, orbit.targetZ)
@@ -425,7 +479,7 @@ object MarkerCameraMath {
         return baseCam.copy(
             eye = eye,
             target = target,
-            rollDeg = 0f
+            rollDeg = orbit.rollDeg
         )
     }
 

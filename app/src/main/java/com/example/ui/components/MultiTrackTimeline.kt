@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.engine.AudioInputDeviceOption
 import com.example.engine.ThumbnailBitmapCache
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -7,6 +8,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -56,6 +58,7 @@ import androidx.compose.material.icons.rounded.Diamond
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -64,7 +67,9 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Title
@@ -202,6 +207,11 @@ fun MultiTrackTimeline(
     onToggleTrackLock: (String) -> Unit,
     onToggleTrackVisible: (String) -> Unit,
     onToggleTrackMute: (String) -> Unit,
+    availableAudioInputs: List<AudioInputDeviceOption> = emptyList(),
+    isRecordingAudio: Boolean = false,
+    onToggleTrackArmRecord: (String) -> Unit = {},
+    onSetTrackInputDevice: (String, Int?) -> Unit = { _, _ -> },
+    onRefreshAudioInputs: () -> Unit = {},
     onAddTrackOfCategory: (TrackCategory) -> Unit = {},
     onRenameTrack: (String, String) -> Unit = { _, _ -> },
     onMoveTrackLayerUp: (String) -> Unit = {},
@@ -367,6 +377,9 @@ fun MultiTrackTimeline(
         modifier = modifier
             .fillMaxWidth()
             .background(colors.canvas)
+            .pointerInput(Unit) {
+                detectTapGestures { onSelectClip(null, false) }
+            }
     ) {
         // Timeline Ruler + Tracks Area with Fixed Center Playhead
         Box(
@@ -605,6 +618,11 @@ fun MultiTrackTimeline(
                                         onToggleLock = { onToggleTrackLock(track.id) },
                                         onToggleVisible = { onToggleTrackVisible(track.id) },
                                         onToggleMute = { onToggleTrackMute(track.id) },
+                                        availableAudioInputs = availableAudioInputs,
+                                        isRecordingAudio = isRecordingAudio,
+                                        onToggleArmRecord = { onToggleTrackArmRecord(track.id) },
+                                        onSetInputDevice = { devId -> onSetTrackInputDevice(track.id, devId) },
+                                        onRefreshAudioInputs = onRefreshAudioInputs,
                                         onRenameTrack = { newName -> onRenameTrack(track.id, newName) },
                                         onMoveLayerUp = { onMoveTrackLayerUp(track.id) },
                                         onMoveLayerDown = { onMoveTrackLayerDown(track.id) },
@@ -821,9 +839,30 @@ fun MultiTrackTimeline(
                                         modifier = Modifier
                                             .weight(1f)
                                             .height(34.dp)
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null
+                                            ) {
+                                                onSelectClip(null, false)
+                                            }
                                     )
                                 }
                             }
+                        }
+
+                        item(key = "empty_timeline_bottom_area") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(280.dp)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) {
+                                        onSelectClip(null, false)
+                                    }
+                                    .testTag("timeline_empty_bottom_space")
+                            )
                         }
                     }
                 }
@@ -886,6 +925,11 @@ private fun TrackHeaderCell(
     onToggleLock: () -> Unit,
     onToggleVisible: () -> Unit,
     onToggleMute: () -> Unit,
+    availableAudioInputs: List<AudioInputDeviceOption> = emptyList(),
+    isRecordingAudio: Boolean = false,
+    onToggleArmRecord: () -> Unit = {},
+    onSetInputDevice: (Int?) -> Unit = {},
+    onRefreshAudioInputs: () -> Unit = {},
     onRenameTrack: (String) -> Unit = {},
     onMoveLayerUp: () -> Unit = {},
     onMoveLayerDown: () -> Unit = {},
@@ -908,7 +952,10 @@ private fun TrackHeaderCell(
         modifier = Modifier
             .fillMaxWidth()
             .height(height)
-            .clickable { showMenu = true }
+            .clickable {
+                if (track.isAudio) onRefreshAudioInputs()
+                showMenu = true
+            }
             .padding(horizontal = 4.dp, vertical = 2.dp)
             .testTag("track_header_${track.id}"),
         contentAlignment = Alignment.Center
@@ -920,17 +967,28 @@ private fun TrackHeaderCell(
             Text(
                 text = track.label,
                 style = MaterialTheme.typography.labelMedium,
-                color = trackTint,
+                color = if (track.isAudio && track.isArmedForRecord) colors.error else trackTint,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             val isLinkedMatte = track.isMaskLayerTrack || track.linkedMatteTrackId != null
-            val hasAlertState = track.isLocked || (!track.isAudio && !track.isVisible) || (track.isAudio && track.isMuted) || isLinkedMatte
+            val isArmed = track.isAudio && track.isArmedForRecord
+            val hasAlertState = isArmed || track.isLocked || (!track.isAudio && !track.isVisible) || (track.isAudio && track.isMuted) || isLinkedMatte
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
-                    .background(if (hasAlertState) colors.accent.copy(alpha = 0.14f) else colors.card)
-                    .clickable { showMenu = true }
+                    .background(
+                        when {
+                            isArmed && isRecordingAudio -> colors.error.copy(alpha = 0.28f)
+                            isArmed -> colors.error.copy(alpha = 0.16f)
+                            hasAlertState -> colors.accent.copy(alpha = 0.14f)
+                            else -> colors.card
+                        }
+                    )
+                    .clickable {
+                        if (track.isAudio) onRefreshAudioInputs()
+                        showMenu = true
+                    }
                     .padding(horizontal = 6.dp, vertical = 2.dp)
                     .testTag("track_options_switch_${track.id}"),
                 contentAlignment = Alignment.Center
@@ -940,12 +998,31 @@ private fun TrackHeaderCell(
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Icon(
-                        imageVector = if (isLinkedMatte) Icons.Rounded.Layers else Icons.Rounded.Tune,
-                        contentDescription = "Track options for ${track.label}",
-                        tint = if (hasAlertState) colors.accent else colors.textSecondary,
+                        imageVector = when {
+                            isArmed -> Icons.Rounded.FiberManualRecord
+                            isLinkedMatte -> Icons.Rounded.Layers
+                            else -> Icons.Rounded.Tune
+                        },
+                        contentDescription = if (isArmed) {
+                            "Armed for recording: ${track.label}"
+                        } else {
+                            "Track options for ${track.label}"
+                        },
+                        tint = when {
+                            isArmed -> colors.error
+                            hasAlertState -> colors.accent
+                            else -> colors.textSecondary
+                        },
                         modifier = Modifier.size(13.dp)
                     )
-                    if (hasAlertState) {
+                    if (isArmed && track.inputDeviceId != null) {
+                        Icon(
+                            imageVector = Icons.Rounded.Mic,
+                            contentDescription = "Custom microphone selected",
+                            tint = colors.error,
+                            modifier = Modifier.size(10.dp)
+                        )
+                    } else if (hasAlertState && !isArmed) {
                         Box(
                             modifier = Modifier
                                 .size(5.dp)
@@ -1009,6 +1086,97 @@ private fun TrackHeaderCell(
                         onToggleMute()
                     },
                     modifier = Modifier.testTag("track_mute_${track.id}")
+                )
+                HorizontalDivider(color = colors.borderSubtle)
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            if (track.isArmedForRecord) "Disarm Recording" else "Arm for Recording",
+                            color = if (track.isArmedForRecord) colors.error else colors.textPrimary,
+                            fontWeight = if (track.isArmedForRecord) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.FiberManualRecord,
+                            contentDescription = null,
+                            tint = if (track.isArmedForRecord) colors.error else colors.textSecondary
+                        )
+                    },
+                    onClick = {
+                        showMenu = false
+                        onRefreshAudioInputs()
+                        onToggleArmRecord()
+                    },
+                    modifier = Modifier.testTag("track_arm_record_${track.id}")
+                )
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            "Input Mic",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textMuted
+                        )
+                    },
+                    onClick = {},
+                    enabled = false
+                )
+                val micOptions = availableAudioInputs.ifEmpty {
+                    listOf(AudioInputDeviceOption(id = null, label = "System Default", typeLabel = "Default", isExternal = false))
+                }
+                micOptions.forEach { opt ->
+                    val isSelected = track.inputDeviceId == opt.id
+                    val scopeBadge = when {
+                        opt.id == null -> "AUTO"
+                        opt.isExternal -> "EXT"
+                        else -> "INT"
+                    }
+                    DropdownMenuItem(
+                        text = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = opt.label,
+                                    color = if (isSelected) colors.accent else colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Text(
+                                    text = scopeBadge,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (opt.isExternal) colors.accent else colors.textMuted,
+                                    fontSize = 9.sp
+                                )
+                            }
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (isSelected) Icons.Rounded.Check else Icons.Rounded.Mic,
+                                contentDescription = null,
+                                tint = if (isSelected) colors.accent else colors.textSecondary
+                            )
+                        },
+                        onClick = {
+                            showMenu = false
+                            onSetInputDevice(opt.id)
+                        },
+                        modifier = Modifier.testTag("track_input_mic_${track.id}_${opt.id ?: "default"}")
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text("Refresh Mics", color = colors.textSecondary) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = colors.textSecondary
+                        )
+                    },
+                    onClick = { onRefreshAudioInputs() },
+                    modifier = Modifier.testTag("track_refresh_mics_${track.id}")
                 )
             } else {
                 DropdownMenuItem(

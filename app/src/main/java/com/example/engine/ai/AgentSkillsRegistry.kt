@@ -25,6 +25,8 @@ enum class SubAgentRole(val id: String, val displayName: String, val focusPrompt
         focusPrompt = """
             You are the Motion & Graphics Designer sub-agent inspired by AbsentMotion, EffectCraft, and OpenMotion.
             Build clean, expressive motion graphics:
+            - Use configure_camera_3d for camera optics, real Depth of Field (aperture, focus distance, circular bokeh blur), EV exposure, and sensor format.
+            - Use configure_extrude_3d to turn 2D visual clips (Text, Captions, Shapes, Images) into clean 3D solids with Shade Smooth and beveling.
             - Use create_null_controller + link_parent_clip for smooth camera pan/zoom rigs across overlays.
             - Use add_transform_keyframe with SNAPPY/OVERSHOOT cubic Bézier handles (e.g. x1=0.16, y1=1.0, x2=0.30, y2=1.0).
             - Use apply_motion_behavior (SPRING_POP, CARD_TILT_3D, SWING, OSCILLATE, PULSE, WIGGLE) + velocity motionBlurAmount (0.45..0.85).

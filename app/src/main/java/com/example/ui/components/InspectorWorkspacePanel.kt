@@ -56,6 +56,8 @@ import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Diamond
 import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Flare
 import androidx.compose.material.icons.rounded.Flip
 import androidx.compose.material.icons.rounded.Grain
@@ -74,15 +76,18 @@ import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SurroundSound
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material.icons.rounded.Vignette
 import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material.icons.rounded.ZoomIn
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RangeSlider
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -269,10 +274,12 @@ fun InspectorWorkspacePanel(
     viewportMode: com.example.model.ViewportMode = com.example.model.ViewportMode.MODE_2D,
     onApplyInterpToAll: (String, com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?, Boolean) -> Unit = { _, _, _, _, _ -> },
     onUpdateObject3D: (com.example.model.Object3DSpec) -> Unit = {},
+    onUpdateExtrude3D: (com.example.model.Extrude3DSpec) -> Unit = {},
     onExpand3DParts: () -> Unit = {},
     onImport3DModel: () -> Unit = {},
     onUpdateCamera3D: (com.example.model.Camera3DSpec) -> Unit = {},
     onToggleCameraKeyframe: () -> Unit = {},
+    onDeleteCameraKeyframe: (Long) -> Unit = {},
     onPrevCameraKeyframe: () -> Unit = {},
     onNextCameraKeyframe: () -> Unit = {},
     markers: List<com.example.model.TimelineMarker> = emptyList(),
@@ -660,7 +667,8 @@ fun InspectorWorkspacePanel(
                         onResetTransform = onResetTransform,
                         onCycleSpeed = onCycleSpeed,
                         onUpdateSpeedCurve = onUpdateSpeedCurve,
-                        viewportMode = viewportMode
+                        viewportMode = viewportMode,
+                        onUpdateExtrude3D = onUpdateExtrude3D
                     )
                     ActiveInspectorTab.KEYFRAMES -> KeyframeInspectorPane(
                         clip = clip,
@@ -690,6 +698,7 @@ fun InspectorWorkspacePanel(
                         activeCameraKeyframes = activeCameraKeyframes,
                         onUpdateCamera = onUpdateCamera3D,
                         onToggleKeyframe = onToggleCameraKeyframe,
+                        onDeleteKeyframe = onDeleteCameraKeyframe,
                         onPrevKeyframe = onPrevCameraKeyframe,
                         onNextKeyframe = onNextCameraKeyframe,
                         onToggleActiveCameraKeyframe = onToggleActiveCameraKeyframe,
@@ -2473,11 +2482,14 @@ private fun TransformInspectorPane(
     onResetTransform: () -> Unit,
     onCycleSpeed: () -> Unit = {},
     onUpdateSpeedCurve: (Boolean, com.example.model.KeyframeEase, List<com.example.model.KeyCurvePoint>?, com.example.model.CubicBezier?) -> Unit = { _, _, _, _ -> },
-    viewportMode: com.example.model.ViewportMode = com.example.model.ViewportMode.MODE_2D
+    viewportMode: com.example.model.ViewportMode = com.example.model.ViewportMode.MODE_2D,
+    onUpdateExtrude3D: (com.example.model.Extrude3DSpec) -> Unit = {}
 ) {
     val colors = LocalGradenColors.current
     val eval = TransformMath.evaluateAt(clip, playheadMs).clampedCrop()
     val hasKfHere = TransformMath.hasKeyframeNear(clip, playheadMs)
+    val is3D = viewportMode == com.example.model.ViewportMode.MODE_3D
+    var show2DOffsetAndCropIn3D by remember(clip.id) { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -2491,7 +2503,27 @@ private fun TransformInspectorPane(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("Transform, Crop & Opacity", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = if (is3D) "3D Transform (X / Y / Z)" else "Transform, Crop & Opacity",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.textSecondary
+                )
+                if (is3D) {
+                    Text(
+                        text = "Z-Up",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF3B82F6),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xFF3B82F6).copy(alpha = 0.16f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 AutoKeyframeToggleButton(
                     enabled = autoKeyframeEnabled,
@@ -2499,49 +2531,41 @@ private fun TransformInspectorPane(
                     onClick = onToggleAutoKeyframe,
                     testTag = "transform_auto_keyframe_toggle"
                 )
-                Icon(
-                    imageVector = Icons.Rounded.RestartAlt,
-                    contentDescription = "Reset transform",
-                    tint = colors.textSecondary,
-                    modifier = Modifier.size(18.dp).clickable(onClick = onResetTransform)
-                )
+                IconButton(
+                    onClick = onResetTransform,
+                    modifier = Modifier.minimumInteractiveComponentSize().testTag("transform_reset_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.RestartAlt,
+                        contentDescription = "Reset transform",
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
 
-        KeyframeableSliderRow(
-            label = "Position X",
-            valueText = "${(eval.offsetX * 1920).toInt()} px",
-            value = eval.offsetX,
-            valueRange = -0.8f..0.8f,
-            hasKeyframeHere = hasKfHere,
-            keyframeCount = clip.keyframes.size,
-            accentColor = colors.accent,
-            onValueChange = { onUpdateTransform(eval.copy(offsetX = it)) },
-            onToggleKeyframe = onToggleKeyframe,
-            onPrevKeyframe = onPrevKeyframe,
-            onNextKeyframe = onNextKeyframe,
-            onResetValue = { onUpdateTransform(eval.copy(offsetX = 0f)) },
-            testTagPrefix = "transform_pos_x"
-        )
-        KeyframeableSliderRow(
-            label = "Position Y",
-            valueText = "${(eval.offsetY * 1080).toInt()} px",
-            value = eval.offsetY,
-            valueRange = -0.8f..0.8f,
-            hasKeyframeHere = hasKfHere,
-            keyframeCount = clip.keyframes.size,
-            accentColor = colors.accent,
-            onValueChange = { onUpdateTransform(eval.copy(offsetY = it)) },
-            onToggleKeyframe = onToggleKeyframe,
-            onPrevKeyframe = onPrevKeyframe,
-            onNextKeyframe = onNextKeyframe,
-            onResetValue = { onUpdateTransform(eval.copy(offsetY = 0f)) },
-            testTagPrefix = "transform_pos_y"
-        )
-        if (viewportMode == com.example.model.ViewportMode.MODE_3D) {
+        if (is3D) {
+            // --- 3D POSITION (Blender Z-Up meters) ---
+            Text("Position", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
             KeyframeableSliderRow(
-                label = "Depth Y (Front/Back)",
-                valueText = String.format(Locale.US, "%+.2f", eval.depthY),
+                label = "Position X (Left/Right)",
+                valueText = String.format(Locale.US, "%+.2f m", eval.offsetX * 2.4f),
+                value = eval.offsetX,
+                valueRange = -2.0f..2.0f,
+                hasKeyframeHere = hasKfHere,
+                keyframeCount = clip.keyframes.size,
+                accentColor = Color(0xFFEF4444),
+                onValueChange = { onUpdateTransform(eval.copy(offsetX = it)) },
+                onToggleKeyframe = onToggleKeyframe,
+                onPrevKeyframe = onPrevKeyframe,
+                onNextKeyframe = onNextKeyframe,
+                onResetValue = { onUpdateTransform(eval.copy(offsetX = 0f)) },
+                testTagPrefix = "transform_pos_x"
+            )
+            KeyframeableSliderRow(
+                label = "Position Y (Front/Back)",
+                valueText = String.format(Locale.US, "%+.2f m", eval.depthY * 2.4f),
                 value = eval.depthY,
                 valueRange = -2.0f..2.0f,
                 hasKeyframeHere = hasKfHere,
@@ -2556,7 +2580,7 @@ private fun TransformInspectorPane(
             )
             KeyframeableSliderRow(
                 label = "Position Z (Up/Down)",
-                valueText = String.format(Locale.US, "%+.2f", eval.posZ),
+                valueText = String.format(Locale.US, "%+.2f m", eval.posZ * 2.4f),
                 value = eval.posZ,
                 valueRange = -2.0f..2.0f,
                 hasKeyframeHere = hasKfHere,
@@ -2569,6 +2593,9 @@ private fun TransformInspectorPane(
                 onResetValue = { onUpdateTransform(eval.copy(posZ = 0f)) },
                 testTagPrefix = "transform_pos_z"
             )
+
+            // --- 3D ROTATION (Euler X Pitch / Y Roll / Z Yaw) ---
+            Text("Rotation (Euler)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
             KeyframeableSliderRow(
                 label = "Pitch X (Tilt)",
                 valueText = String.format(Locale.US, "%.1f°", eval.rotXDeg),
@@ -2599,56 +2626,21 @@ private fun TransformInspectorPane(
                 onResetValue = { onUpdateTransform(eval.copy(rotYDeg = 0f)) },
                 testTagPrefix = "transform_rot_y"
             )
-        }
-        KeyframeableSliderRow(
-            label = "Scale",
-            valueText = "${(eval.scale * 100).toInt()}%",
-            value = eval.scale,
-            valueRange = 0.15f..3.5f,
-            hasKeyframeHere = hasKfHere,
-            keyframeCount = clip.keyframes.size,
-            accentColor = colors.accent,
-            onValueChange = { onUpdateTransform(eval.copy(scale = it)) },
-            onToggleKeyframe = onToggleKeyframe,
-            onPrevKeyframe = onPrevKeyframe,
-            onNextKeyframe = onNextKeyframe,
-            onResetValue = { onUpdateTransform(eval.copy(scale = 1f)) },
-            testTagPrefix = "transform_scale"
-        )
-        KeyframeableSliderRow(
-            label = "Opacity",
-            valueText = "${(eval.opacity * 100).toInt()}%",
-            value = eval.opacity,
-            valueRange = 0f..1f,
-            hasKeyframeHere = hasKfHere,
-            keyframeCount = clip.keyframes.size,
-            accentColor = colors.accent,
-            onValueChange = { onUpdateTransform(eval.copy(opacity = it)) },
-            onToggleKeyframe = onToggleKeyframe,
-            onPrevKeyframe = onPrevKeyframe,
-            onNextKeyframe = onNextKeyframe,
-            onResetValue = { onUpdateTransform(eval.copy(opacity = 1f)) },
-            testTagPrefix = "transform_opacity"
-        )
-        KeyframeableSliderRow(
-            label = "Rotation",
-            valueText = String.format(Locale.US, "%.1f°", eval.rotationDeg),
-            value = eval.rotationDeg,
-            valueRange = -180f..180f,
-            hasKeyframeHere = hasKfHere,
-            keyframeCount = clip.keyframes.size,
-            accentColor = colors.accent,
-            onValueChange = { onUpdateTransform(eval.copy(rotationDeg = it)) },
-            onToggleKeyframe = onToggleKeyframe,
-            onPrevKeyframe = onPrevKeyframe,
-            onNextKeyframe = onNextKeyframe,
-            onResetValue = { onUpdateTransform(eval.copy(rotationDeg = 0f)) },
-            testTagPrefix = "transform_rotation"
-        )
-
-        // Rotate 90° pills
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Rotate 90°", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+            KeyframeableSliderRow(
+                label = "Yaw Z (Heading)",
+                valueText = String.format(Locale.US, "%.1f°", eval.rotationDeg),
+                value = eval.rotationDeg,
+                valueRange = -180f..180f,
+                hasKeyframeHere = hasKfHere,
+                keyframeCount = clip.keyframes.size,
+                accentColor = Color(0xFF3B82F6),
+                onValueChange = { onUpdateTransform(eval.copy(rotationDeg = it)) },
+                onToggleKeyframe = onToggleKeyframe,
+                onPrevKeyframe = onPrevKeyframe,
+                onNextKeyframe = onNextKeyframe,
+                onResetValue = { onUpdateTransform(eval.copy(rotationDeg = 0f)) },
+                testTagPrefix = "transform_rotation"
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(0f, 90f, 180f, -90f).forEach { deg ->
                     val selected = kotlin.math.abs(eval.rotationDeg - deg) < 1f
@@ -2671,10 +2663,388 @@ private fun TransformInspectorPane(
                     }
                 }
             }
+
+            // --- 3D SCALE (Uniform + Independent X / Y / Z) ---
+            Text("Scale", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+            KeyframeableSliderRow(
+                label = "Uniform Scale",
+                valueText = "${(eval.scale * 100).toInt()}%",
+                value = eval.scale,
+                valueRange = 0.1f..4.0f,
+                hasKeyframeHere = hasKfHere,
+                keyframeCount = clip.keyframes.size,
+                accentColor = colors.accent,
+                onValueChange = { onUpdateTransform(eval.copy(scale = it)) },
+                onToggleKeyframe = onToggleKeyframe,
+                onPrevKeyframe = onPrevKeyframe,
+                onNextKeyframe = onNextKeyframe,
+                onResetValue = { onUpdateTransform(eval.copy(scale = 1f)) },
+                testTagPrefix = "transform_scale"
+            )
+            KeyframeableSliderRow(
+                label = "Scale X",
+                valueText = String.format(Locale.US, "%.2fx", eval.scaleX),
+                value = eval.scaleX,
+                valueRange = 0.1f..4.0f,
+                hasKeyframeHere = hasKfHere,
+                keyframeCount = clip.keyframes.size,
+                accentColor = Color(0xFFEF4444),
+                onValueChange = { onUpdateTransform(eval.copy(scaleX = it)) },
+                onToggleKeyframe = onToggleKeyframe,
+                onPrevKeyframe = onPrevKeyframe,
+                onNextKeyframe = onNextKeyframe,
+                onResetValue = { onUpdateTransform(eval.copy(scaleX = 1f)) },
+                testTagPrefix = "transform_scale_x"
+            )
+            KeyframeableSliderRow(
+                label = "Scale Y",
+                valueText = String.format(Locale.US, "%.2fx", eval.scaleY),
+                value = eval.scaleY,
+                valueRange = 0.1f..4.0f,
+                hasKeyframeHere = hasKfHere,
+                keyframeCount = clip.keyframes.size,
+                accentColor = Color(0xFF22C55E),
+                onValueChange = { onUpdateTransform(eval.copy(scaleY = it)) },
+                onToggleKeyframe = onToggleKeyframe,
+                onPrevKeyframe = onPrevKeyframe,
+                onNextKeyframe = onNextKeyframe,
+                onResetValue = { onUpdateTransform(eval.copy(scaleY = 1f)) },
+                testTagPrefix = "transform_scale_y"
+            )
+            KeyframeableSliderRow(
+                label = "Scale Z",
+                valueText = String.format(Locale.US, "%.2fx", eval.scaleZ),
+                value = eval.scaleZ,
+                valueRange = 0.1f..4.0f,
+                hasKeyframeHere = hasKfHere,
+                keyframeCount = clip.keyframes.size,
+                accentColor = Color(0xFF3B82F6),
+                onValueChange = { onUpdateTransform(eval.copy(scaleZ = it)) },
+                onToggleKeyframe = onToggleKeyframe,
+                onPrevKeyframe = onPrevKeyframe,
+                onNextKeyframe = onNextKeyframe,
+                onResetValue = { onUpdateTransform(eval.copy(scaleZ = 1f)) },
+                testTagPrefix = "transform_scale_z"
+            )
+
+            KeyframeableSliderRow(
+                label = "Opacity",
+                valueText = "${(eval.opacity * 100).toInt()}%",
+                value = eval.opacity,
+                valueRange = 0f..1f,
+                hasKeyframeHere = hasKfHere,
+                keyframeCount = clip.keyframes.size,
+                accentColor = colors.accent,
+                onValueChange = { onUpdateTransform(eval.copy(opacity = it)) },
+                onToggleKeyframe = onToggleKeyframe,
+                onPrevKeyframe = onPrevKeyframe,
+                onNextKeyframe = onNextKeyframe,
+                onResetValue = { onUpdateTransform(eval.copy(opacity = 1f)) },
+                testTagPrefix = "transform_opacity"
+            )
+
+            // --- 3D EXTRUSION CARD (Text, Captions, Shapes, Images, Video) ---
+            val canExtrude = clip.type == MediaType.TEXT ||
+                clip.type == MediaType.CAPTION ||
+                clip.type == MediaType.SHAPE ||
+                clip.type == MediaType.IMAGE ||
+                clip.type == MediaType.VIDEO
+            if (canExtrude) {
+                val extrude = clip.extrude3D ?: com.example.model.Extrude3DSpec()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(colors.panel)
+                        .border(0.8.dp, if (extrude.enabled) Color(0xFF3B82F6) else colors.borderSubtle, RoundedCornerShape(14.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ViewInAr,
+                                contentDescription = "3D Extrusion",
+                                tint = if (extrude.enabled) Color(0xFF3B82F6) else colors.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Extrude to 3D Object",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.textPrimary
+                            )
+                        }
+                        Switch(
+                            checked = extrude.enabled,
+                            onCheckedChange = { onUpdateExtrude3D(extrude.copy(enabled = it)) },
+                            modifier = Modifier.testTag("extrude3d_enable_switch")
+                        )
+                    }
+                    if (extrude.enabled) {
+                        Text("Extrude Depth: ${String.format(Locale.US, "%.2f m", extrude.depth)}", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                        Slider(
+                            value = extrude.depth,
+                            onValueChange = { onUpdateExtrude3D(extrude.copy(depth = it)) },
+                            valueRange = 0.05f..2.0f,
+                            modifier = Modifier.testTag("extrude3d_depth_slider")
+                        )
+                        Text("Bevel: ${String.format(Locale.US, "%.2f m", extrude.bevel)}", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                        Slider(
+                            value = extrude.bevel,
+                            onValueChange = { onUpdateExtrude3D(extrude.copy(bevel = it)) },
+                            valueRange = 0f..0.20f,
+                            modifier = Modifier.testTag("extrude3d_bevel_slider")
+                        )
+                        Text("Metallic: ${(extrude.metallic * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                        Slider(
+                            value = extrude.metallic,
+                            onValueChange = { onUpdateExtrude3D(extrude.copy(metallic = it)) },
+                            valueRange = 0f..1f,
+                            modifier = Modifier.testTag("extrude3d_metallic_slider")
+                        )
+                        Text("Roughness: ${(extrude.roughness * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                        Slider(
+                            value = extrude.roughness,
+                            onValueChange = { onUpdateExtrude3D(extrude.copy(roughness = it)) },
+                            valueRange = 0.05f..1f,
+                            modifier = Modifier.testTag("extrude3d_roughness_slider")
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Match Front Color", style = MaterialTheme.typography.labelSmall, color = colors.textPrimary)
+                            Switch(
+                                checked = extrude.matchFrontColor,
+                                onCheckedChange = { onUpdateExtrude3D(extrude.copy(matchFrontColor = it)) },
+                                modifier = Modifier.testTag("extrude3d_match_color_switch")
+                            )
+                        }
+                        if (!extrude.matchFrontColor) {
+                            val sideSwatches = listOf(
+                                0xFF94A3B8L, 0xFF1E293BL, 0xFFFBBF24L,
+                                0xFFEF4444L, 0xFF22C55EL, 0xFF3B82F6L, 0xFFA855F7L, 0xFFFFFFFFL
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                sideSwatches.forEach { hex ->
+                                    val selected = extrude.sideColorHex == hex
+                                    Box(
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(hex.toInt()))
+                                            .border(
+                                                width = if (selected) 2.5.dp else 1.dp,
+                                                color = if (selected) colors.accent else colors.borderSubtle,
+                                                shape = CircleShape
+                                            )
+                                            .clickable { onUpdateExtrude3D(extrude.copy(sideColorHex = hex)) }
+                                            .testTag("extrude3d_color_${hex.toString(16)}")
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Shade Smooth", style = MaterialTheme.typography.labelSmall, color = colors.textPrimary)
+                                Switch(
+                                    checked = extrude.shadeSmooth,
+                                    onCheckedChange = { onUpdateExtrude3D(extrude.copy(shadeSmooth = it)) },
+                                    modifier = Modifier.testTag("extrude3d_shade_smooth_switch")
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Wireframe", style = MaterialTheme.typography.labelSmall, color = colors.textPrimary)
+                                Switch(
+                                    checked = extrude.wireframe,
+                                    onCheckedChange = { onUpdateExtrude3D(extrude.copy(wireframe = it)) },
+                                    modifier = Modifier.testTag("extrude3d_wireframe_switch")
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Cast Shadows", style = MaterialTheme.typography.labelSmall, color = colors.textPrimary)
+                                Switch(
+                                    checked = extrude.castShadows,
+                                    onCheckedChange = { onUpdateExtrude3D(extrude.copy(castShadows = it)) },
+                                    modifier = Modifier.testTag("extrude3d_shadows_switch")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Collapsible toggle for flat 2D Position Y & Video Crop in 3D mode
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.panel)
+                    .clickable { show2DOffsetAndCropIn3D = !show2DOffsetAndCropIn3D }
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .testTag("transform_toggle_2d_section"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = if (show2DOffsetAndCropIn3D) "Hide 2D Offset & Crop" else "Show 2D Offset & Crop",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textSecondary
+                )
+                Icon(
+                    imageVector = if (show2DOffsetAndCropIn3D) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = "Toggle 2D Offset and Crop",
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            if (show2DOffsetAndCropIn3D) {
+                KeyframeableSliderRow(
+                    label = "Position Y (2D Offset)",
+                    valueText = "${(eval.offsetY * 1080).toInt()} px",
+                    value = eval.offsetY,
+                    valueRange = -0.8f..0.8f,
+                    hasKeyframeHere = hasKfHere,
+                    keyframeCount = clip.keyframes.size,
+                    accentColor = colors.accent,
+                    onValueChange = { onUpdateTransform(eval.copy(offsetY = it)) },
+                    onToggleKeyframe = onToggleKeyframe,
+                    onPrevKeyframe = onPrevKeyframe,
+                    onNextKeyframe = onNextKeyframe,
+                    onResetValue = { onUpdateTransform(eval.copy(offsetY = 0f)) },
+                    testTagPrefix = "transform_pos_y"
+                )
+            }
+        } else {
+            KeyframeableSliderRow(
+                label = "Position X",
+                valueText = "${(eval.offsetX * 1920).toInt()} px",
+                value = eval.offsetX,
+                valueRange = -0.8f..0.8f,
+                hasKeyframeHere = hasKfHere,
+                keyframeCount = clip.keyframes.size,
+                accentColor = colors.accent,
+                onValueChange = { onUpdateTransform(eval.copy(offsetX = it)) },
+                onToggleKeyframe = onToggleKeyframe,
+                onPrevKeyframe = onPrevKeyframe,
+                onNextKeyframe = onNextKeyframe,
+                onResetValue = { onUpdateTransform(eval.copy(offsetX = 0f)) },
+                testTagPrefix = "transform_pos_x"
+            )
+            KeyframeableSliderRow(
+                label = "Position Y",
+                valueText = "${(eval.offsetY * 1080).toInt()} px",
+                value = eval.offsetY,
+                valueRange = -0.8f..0.8f,
+                hasKeyframeHere = hasKfHere,
+                keyframeCount = clip.keyframes.size,
+                accentColor = colors.accent,
+                onValueChange = { onUpdateTransform(eval.copy(offsetY = it)) },
+                onToggleKeyframe = onToggleKeyframe,
+                onPrevKeyframe = onPrevKeyframe,
+                onNextKeyframe = onNextKeyframe,
+                onResetValue = { onUpdateTransform(eval.copy(offsetY = 0f)) },
+                testTagPrefix = "transform_pos_y"
+            )
+            KeyframeableSliderRow(
+                label = "Scale",
+                valueText = "${(eval.scale * 100).toInt()}%",
+                value = eval.scale,
+                valueRange = 0.15f..3.5f,
+                hasKeyframeHere = hasKfHere,
+                keyframeCount = clip.keyframes.size,
+                accentColor = colors.accent,
+                onValueChange = { onUpdateTransform(eval.copy(scale = it)) },
+                onToggleKeyframe = onToggleKeyframe,
+                onPrevKeyframe = onPrevKeyframe,
+                onNextKeyframe = onNextKeyframe,
+                onResetValue = { onUpdateTransform(eval.copy(scale = 1f)) },
+                testTagPrefix = "transform_scale"
+            )
+            KeyframeableSliderRow(
+                label = "Opacity",
+                valueText = "${(eval.opacity * 100).toInt()}%",
+                value = eval.opacity,
+                valueRange = 0f..1f,
+                hasKeyframeHere = hasKfHere,
+                keyframeCount = clip.keyframes.size,
+                accentColor = colors.accent,
+                onValueChange = { onUpdateTransform(eval.copy(opacity = it)) },
+                onToggleKeyframe = onToggleKeyframe,
+                onPrevKeyframe = onPrevKeyframe,
+                onNextKeyframe = onNextKeyframe,
+                onResetValue = { onUpdateTransform(eval.copy(opacity = 1f)) },
+                testTagPrefix = "transform_opacity"
+            )
+            KeyframeableSliderRow(
+                label = "Rotation",
+                valueText = String.format(Locale.US, "%.1f°", eval.rotationDeg),
+                value = eval.rotationDeg,
+                valueRange = -180f..180f,
+                hasKeyframeHere = hasKfHere,
+                keyframeCount = clip.keyframes.size,
+                accentColor = colors.accent,
+                onValueChange = { onUpdateTransform(eval.copy(rotationDeg = it)) },
+                onToggleKeyframe = onToggleKeyframe,
+                onPrevKeyframe = onPrevKeyframe,
+                onNextKeyframe = onNextKeyframe,
+                onResetValue = { onUpdateTransform(eval.copy(rotationDeg = 0f)) },
+                testTagPrefix = "transform_rotation"
+            )
+
+            // Rotate 90° pills
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Rotate 90°", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(0f, 90f, 180f, -90f).forEach { deg ->
+                        val selected = kotlin.math.abs(eval.rotationDeg - deg) < 1f
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selected) colors.textPrimary else colors.card)
+                                .border(0.6.dp, colors.border, RoundedCornerShape(8.dp))
+                                .clickable { onUpdateTransform(eval.copy(rotationDeg = deg)) }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .testTag("rotate_pill_${deg.toInt()}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "${deg.toInt()}°",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (selected) colors.canvas else colors.textPrimary
+                            )
+                        }
+                    }
+                }
+            }
         }
 
-        // Video & Image Crop Section
-        if (clip.type == MediaType.VIDEO || clip.type == MediaType.IMAGE) {
+        // Video & Image Crop Section (shown always in 2D, or when expanded in 3D)
+        if ((clip.type == MediaType.VIDEO || clip.type == MediaType.IMAGE) && (!is3D || show2DOffsetAndCropIn3D)) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -3765,6 +4135,43 @@ private fun KeyframeableSliderRow(
     testTagPrefix: String
 ) {
     val colors = LocalGradenColors.current
+    var showEditDialog by remember { mutableStateOf(false) }
+    var textInput by remember { mutableStateOf("") }
+
+    if (showEditDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showEditDialog = false },
+            title = { Text("Set $label", color = colors.textPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = textInput,
+                    onValueChange = { textInput = it },
+                    singleLine = true,
+                    label = { Text("Custom Value") },
+                    modifier = Modifier.fillMaxWidth().testTag("${testTagPrefix}_custom_input")
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showEditDialog = false
+                        textInput.toFloatOrNull()?.let { v ->
+                            onValueChange(v)
+                        }
+                    }
+                ) {
+                    Text("Apply", color = accentColor)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditDialog = false }) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+            },
+            containerColor = colors.panel
+        )
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -3787,7 +4194,15 @@ private fun KeyframeableSliderRow(
                 Text(
                     text = valueText,
                     style = MaterialTheme.typography.labelSmall,
-                    color = accentColor
+                    color = accentColor,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable {
+                            textInput = value.toString()
+                            showEditDialog = true
+                        }
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                        .testTag("${testTagPrefix}_value_text")
                 )
             }
             // Right: [ < ] [ ◆ + Key ] [ > ] [ ↻ ] matching Opacity bar style

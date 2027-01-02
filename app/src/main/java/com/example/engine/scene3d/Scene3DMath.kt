@@ -2,6 +2,7 @@ package com.example.engine.scene3d
 
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
@@ -232,12 +233,15 @@ class Mat4(val m: FloatArray = FloatArray(16).also { it[0] = 1f; it[5] = 1f; it[
         fun modelZUp(
             posX: Float, posY: Float, posZ: Float,
             pitchXDeg: Float, rollYDeg: Float, yawZDeg: Float,
-            scale: Float = 1f
+            scale: Float = 1f,
+            scaleX: Float = 1f,
+            scaleY: Float = 1f,
+            scaleZ: Float = 1f
         ): Mat4 = translation(posX, posY, posZ) *
             rotationZ(yawZDeg) *
             rotationY(rollYDeg) *
             rotationX(pitchXDeg) *
-            scale(scale, scale, scale)
+            scale(scale * scaleX, scale * scaleY, scale * scaleZ)
 
         /**
          * Right-handed LookAt view matrix using **Z-up** world axis by default.
@@ -310,9 +314,47 @@ class Mat4(val m: FloatArray = FloatArray(16).also { it[0] = 1f; it[5] = 1f; it[
     }
 }
 
-/** Recomputes smooth vertex normals from indexed triangles. */
-fun computeSmoothNormals(vertices: FloatArray, indices: IntArray): FloatArray {
+/** Recomputes smooth vertex normals from indexed triangles, welding vertices at identical spatial coordinates when [weldByPosition] is true. */
+fun computeSmoothNormals(vertices: FloatArray, indices: IntArray, weldByPosition: Boolean = true): FloatArray {
     val normals = FloatArray(vertices.size)
+    if (vertices.isEmpty() || indices.isEmpty()) return normals
+
+    if (!weldByPosition) {
+        var i = 0
+        while (i + 2 < indices.size) {
+            val i0 = indices[i] * 3
+            val i1 = indices[i + 1] * 3
+            val i2 = indices[i + 2] * 3
+            if (i0 + 2 < vertices.size && i1 + 2 < vertices.size && i2 + 2 < vertices.size) {
+                val v0 = Vec3(vertices[i0], vertices[i0 + 1], vertices[i0 + 2])
+                val v1 = Vec3(vertices[i1], vertices[i1 + 1], vertices[i1 + 2])
+                val v2 = Vec3(vertices[i2], vertices[i2 + 1], vertices[i2 + 2])
+                val n = (v1 - v0).cross(v2 - v0)
+                normals[i0] += n.x; normals[i0 + 1] += n.y; normals[i0 + 2] += n.z
+                normals[i1] += n.x; normals[i1 + 1] += n.y; normals[i1 + 2] += n.z
+                normals[i2] += n.x; normals[i2 + 1] += n.y; normals[i2 + 2] += n.z
+            }
+            i += 3
+        }
+        var v = 0
+        while (v + 2 < normals.size) {
+            val len = sqrt(normals[v] * normals[v] + normals[v + 1] * normals[v + 1] + normals[v + 2] * normals[v + 2])
+            if (len > 1e-6f) {
+                normals[v] /= len; normals[v + 1] /= len; normals[v + 2] /= len
+            } else {
+                normals[v + 2] = 1f
+            }
+            v += 3
+        }
+        return normals
+    }
+
+    data class PosKey(val x: Int, val y: Int, val z: Int)
+    fun toKey(vx: Float, vy: Float, vz: Float): PosKey =
+        PosKey((vx * 1000f).roundToInt(), (vy * 1000f).roundToInt(), (vz * 1000f).roundToInt())
+
+    val posAccumulator = HashMap<PosKey, Vec3>()
+
     var i = 0
     while (i + 2 < indices.size) {
         val i0 = indices[i] * 3
@@ -323,18 +365,30 @@ fun computeSmoothNormals(vertices: FloatArray, indices: IntArray): FloatArray {
             val v1 = Vec3(vertices[i1], vertices[i1 + 1], vertices[i1 + 2])
             val v2 = Vec3(vertices[i2], vertices[i2 + 1], vertices[i2 + 2])
             val n = (v1 - v0).cross(v2 - v0)
-            normals[i0] += n.x; normals[i0 + 1] += n.y; normals[i0 + 2] += n.z
-            normals[i1] += n.x; normals[i1 + 1] += n.y; normals[i1 + 2] += n.z
-            normals[i2] += n.x; normals[i2 + 1] += n.y; normals[i2 + 2] += n.z
+            if (n.lengthSq() > 1e-8f) {
+                val k0 = toKey(v0.x, v0.y, v0.z)
+                val k1 = toKey(v1.x, v1.y, v1.z)
+                val k2 = toKey(v2.x, v2.y, v2.z)
+                posAccumulator[k0] = (posAccumulator[k0] ?: Vec3.Zero) + n
+                posAccumulator[k1] = (posAccumulator[k1] ?: Vec3.Zero) + n
+                posAccumulator[k2] = (posAccumulator[k2] ?: Vec3.Zero) + n
+            }
         }
         i += 3
     }
+
     var v = 0
-    while (v + 2 < normals.size) {
-        val len = sqrt(normals[v] * normals[v] + normals[v + 1] * normals[v + 1] + normals[v + 2] * normals[v + 2])
-        if (len > 1e-6f) {
-            normals[v] /= len; normals[v + 1] /= len; normals[v + 2] /= len
+    while (v + 2 < vertices.size) {
+        val k = toKey(vertices[v], vertices[v + 1], vertices[v + 2])
+        val accum = posAccumulator[k]
+        if (accum != null && accum.lengthSq() > 1e-8f) {
+            val un = accum.normalized()
+            normals[v] = un.x
+            normals[v + 1] = un.y
+            normals[v + 2] = un.z
         } else {
+            normals[v] = 0f
+            normals[v + 1] = 0f
             normals[v + 2] = 1f
         }
         v += 3

@@ -1175,15 +1175,30 @@ object MediaPipeline {
                     )
                     val srcBmp = renderSingleClipToCanvas(context, planeClip, playheadMs, outW, outH, decodeProxyMode, bypassGradeForClipId, fastPlaybackMode)
                     if (srcBmp != null) {
-                        quads.add(
-                            com.example.engine.scene3d.Scene3DRenderer.bitmapToTexturedQuad(
+                        val ext = clip.extrude3D
+                        if (ext != null && ext.enabled && ext.depth > 0.01f) {
+                            val (extMesh, extQuads) = com.example.engine.scene3d.Scene3DRenderer.buildExtrudedClipGeometry(
                                 clipId = clip.id,
                                 src = srcBmp,
                                 transform = tf,
+                                extrude = ext,
                                 canvasW = outW,
-                                canvasH = outH
+                                canvasH = outH,
+                                shapeSpec = if (clip.type == com.example.model.MediaType.SHAPE) clip.shapeSpec else null
                             )
-                        )
+                            meshes.add(extMesh)
+                            quads.addAll(extQuads)
+                        } else {
+                            quads.add(
+                                com.example.engine.scene3d.Scene3DRenderer.bitmapToTexturedQuad(
+                                    clipId = clip.id,
+                                    src = srcBmp,
+                                    transform = tf,
+                                    canvasW = outW,
+                                    canvasH = outH
+                                )
+                            )
+                        }
                         srcBmp.recycle()
                     }
                 }

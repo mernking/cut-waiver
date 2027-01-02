@@ -73,6 +73,7 @@ enum class Object3DRole(val displayName: String, val shortLabel: String) {
 @Serializable
 enum class Viewport3DGizmoMode(val shortLabel: String) {
     ORBIT("Orbit"),
+    FLY("Fly"),
     PAN("Pan"),
     GRAB("G"),
     ROTATE("R"),
@@ -103,12 +104,31 @@ data class Viewport3DCameraState(
     val useFreeOrbit: Boolean = false,
     val yawDeg: Float = 24f,
     val pitchDeg: Float = 18f,
+    val rollDeg: Float = 0f,
     val distance: Float = 5.4f,
     val targetX: Float = 0f,
     val targetY: Float = 0f,
     val targetZ: Float = 0f,
     val gizmoMode: Viewport3DGizmoMode = Viewport3DGizmoMode.ORBIT,
     val axisLock: Viewport3DAxisLock = Viewport3DAxisLock.NONE
+)
+
+/**
+ * Turns any 2D visual clip (Text, Caption, Shape, Image, or Video frame) into a real
+ * solid 3D extruded object in the shared Z-up world scene.
+ */
+@Serializable
+data class Extrude3DSpec(
+    val enabled: Boolean = false,
+    val depth: Float = 0.25f,
+    val bevel: Float = 0.04f,
+    val sideColorHex: Long = 0xFF94A3B8,
+    val matchFrontColor: Boolean = true,
+    val metallic: Float = 0.2f,
+    val roughness: Float = 0.45f,
+    val wireframe: Boolean = false,
+    val castShadows: Boolean = true,
+    val shadeSmooth: Boolean = true
 )
 
 @Serializable
@@ -188,7 +208,7 @@ data class Camera3DSpec(
     val rollDeg: Float = 0f,
     val sensorWidthMm: Float = 36f,
     val sensorHeightMm: Float = 24f,
-    val dofEnabled: Boolean = false,
+    val dofEnabled: Boolean = true,
     val exposureEv: Float = 0f,
     val vignetteStrength: Float = 0f,
     val lensShiftX: Float = 0f,

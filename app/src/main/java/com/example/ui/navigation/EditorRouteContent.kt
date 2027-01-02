@@ -277,6 +277,11 @@ private class EditorRouteActions(private val viewModel: GradenViewModel) {
     val onToggleTrackLock = viewModel::toggleTrackLock
     val onToggleTrackVisible = viewModel::toggleTrackVisible
     val onToggleTrackMute = viewModel::toggleTrackMute
+    val onToggleTrackArmRecord = viewModel::toggleTrackArmRecord
+    val onSetTrackInputDevice = viewModel::setTrackInputDevice
+    val onRefreshAudioInputs = viewModel::refreshAudioInputDevices
+    val onStartAudioRecording = viewModel::startAudioRecording
+    val onStopAudioRecording = viewModel::stopAudioRecording
     val onAddTrackOfCategory = viewModel::addTrackOfCategory
     val onRenameTrack = viewModel::renameTrack
     val onMoveTrackLayerUp = viewModel::moveTrackLayerUp
@@ -373,8 +378,10 @@ private class EditorRouteActions(private val viewModel: GradenViewModel) {
     val onOpenMarker: (String) -> Unit = { id -> viewModel.openMarkerEditor(id) }
     val onApplyInterpToAll = viewModel::applyInterpolationToAllKeyframes
     val onUpdateObject3D = viewModel::updateObject3DSpec
+    val onUpdateExtrude3D = viewModel::updateExtrude3DSpec
     val onUpdateCamera3D = viewModel::updateCamera3DSpec
     val onToggleCameraKeyframe = viewModel::toggleCameraKeyframeAtPlayhead
+    val onDeleteCameraKeyframe = viewModel::deleteCameraKeyframeAt
     val onPrevCameraKeyframe = viewModel::prevCameraKeyframe
     val onNextCameraKeyframe = viewModel::nextCameraKeyframe
     val onToggleActiveCameraKeyframe = viewModel::toggleActiveCameraKeyframeAtPlayhead
@@ -507,6 +514,11 @@ internal fun EditorRouteContent(
             onToggleTrackLock = actions.onToggleTrackLock,
             onToggleTrackVisible = actions.onToggleTrackVisible,
             onToggleTrackMute = actions.onToggleTrackMute,
+            onToggleTrackArmRecord = actions.onToggleTrackArmRecord,
+            onSetTrackInputDevice = actions.onSetTrackInputDevice,
+            onRefreshAudioInputs = actions.onRefreshAudioInputs,
+            onStartAudioRecording = actions.onStartAudioRecording,
+            onStopAudioRecording = actions.onStopAudioRecording,
             onAddTrackOfCategory = actions.onAddTrackOfCategory,
             onRenameTrack = actions.onRenameTrack,
             onMoveTrackLayerUp = actions.onMoveTrackLayerUp,
@@ -648,8 +660,10 @@ internal fun EditorRouteContent(
             onUpdateMotionBlur = actions.onUpdateMotionBlur,
             onApplyInterpToAll = actions.onApplyInterpToAll,
             onUpdateObject3D = actions.onUpdateObject3D,
+            onUpdateExtrude3D = actions.onUpdateExtrude3D,
             onUpdateCamera3D = actions.onUpdateCamera3D,
             onToggleCameraKeyframe = actions.onToggleCameraKeyframe,
+            onDeleteCameraKeyframe = actions.onDeleteCameraKeyframe,
             onPrevCameraKeyframe = actions.onPrevCameraKeyframe,
             onNextCameraKeyframe = actions.onNextCameraKeyframe,
             onToggleActiveCameraKeyframe = actions.onToggleActiveCameraKeyframe,

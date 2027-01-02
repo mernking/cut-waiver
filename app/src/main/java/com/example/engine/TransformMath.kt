@@ -21,6 +21,7 @@ import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.math.roundToInt
 
 enum class GizmoHitZone {
     NONE, BODY, SCALE_HANDLE, ROTATE_HANDLE
@@ -85,7 +86,11 @@ object TransformMath {
                             rotXDeg = lerp(a.rotXDeg, b.rotXDeg, t),
                             rotYDeg = lerp(a.rotYDeg, b.rotYDeg, t),
                             posZ = lerp(a.posZ, b.posZ, t),
-                            depthY = interpDepthY
+                            depthY = interpDepthY,
+                            scaleX = lerp(a.scaleX, b.scaleX, t).coerceIn(0.05f, 8f),
+                            scaleY = lerp(a.scaleY, b.scaleY, t).coerceIn(0.05f, 8f),
+                            scaleZ = lerp(a.scaleZ, b.scaleZ, t).coerceIn(0.05f, 8f),
+                            colorHex = if (a.colorHex != null && b.colorHex != null) lerpArgb(a.colorHex, b.colorHex, t) else a.colorHex ?: b.colorHex
                         ).clampedCrop()
                         break
                     }
@@ -633,7 +638,15 @@ object TransformMath {
             cropCornerRadius = clamped.cropCornerRadius,
             ease = existing?.ease ?: KeyframeEase.LINEAR,
             curvePoints = existing?.curvePoints,
-            bezier = existing?.bezier
+            bezier = existing?.bezier,
+            posZ = clamped.posZ,
+            depthY = clamped.depthY,
+            rotXDeg = clamped.rotXDeg,
+            rotYDeg = clamped.rotYDeg,
+            scaleX = clamped.scaleX.coerceIn(0.05f, 8f),
+            scaleY = clamped.scaleY.coerceIn(0.05f, 8f),
+            scaleZ = clamped.scaleZ.coerceIn(0.05f, 8f),
+            colorHex = clamped.colorHex
         )
         val updated = if (existingIdx >= 0) {
             clip.keyframes.toMutableList().apply { set(existingIdx, newKf) }
@@ -1173,5 +1186,13 @@ object TransformMath {
         val angleRad = if (hypot(vx, vy) > 0.0002f) atan2(vy, vx) else 0f
         val normAngle = (((angleRad / (2f * PI.toFloat())) % 1f) + 1f) % 1f
         return speed to normAngle
+    }
+
+    private fun lerpArgb(c0: Long, c1: Long, t: Float): Long {
+        val a = lerp(((c0 ushr 24) and 0xFF).toFloat(), ((c1 ushr 24) and 0xFF).toFloat(), t).roundToInt().coerceIn(0, 255)
+        val r = lerp(((c0 ushr 16) and 0xFF).toFloat(), ((c1 ushr 16) and 0xFF).toFloat(), t).roundToInt().coerceIn(0, 255)
+        val g = lerp(((c0 ushr 8) and 0xFF).toFloat(), ((c1 ushr 8) and 0xFF).toFloat(), t).roundToInt().coerceIn(0, 255)
+        val b = lerp((c0 and 0xFF).toFloat(), (c1 and 0xFF).toFloat(), t).roundToInt().coerceIn(0, 255)
+        return ((a.toLong() shl 24) or (r.toLong() shl 16) or (g.toLong() shl 8) or b.toLong()) and 0xFFFFFFFFL
     }
 }

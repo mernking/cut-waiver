@@ -20,10 +20,13 @@ import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.FiberManualRecord
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -41,7 +44,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.engine.formatTimecode
 import com.example.model.PreviewQualityRatio
@@ -74,6 +79,12 @@ fun TransportBar(
     onSelectPreviewRatio: (PreviewQualityRatio) -> Unit = {},
     onSelectProxyRatio: (PreviewQualityRatio) -> Unit = {},
     onOpenSettings: (() -> Unit)? = null,
+    hasArmedAudioTrack: Boolean = false,
+    isRecordingAudio: Boolean = false,
+    recordingElapsedMs: Long = 0L,
+    recordingLevel: Float = 0f,
+    recordingInputLabel: String = "System Default",
+    onToggleRecord: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalGradenColors.current
@@ -247,6 +258,67 @@ fun TransportBar(
 
         Spacer(modifier = Modifier.height(2.dp))
 
+        if (isRecordingAudio) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(colors.error.copy(alpha = 0.14f))
+                    .border(0.5.dp, colors.error.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .testTag("transport_recording_strip"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(colors.error)
+                )
+                Text(
+                    text = "REC ${formatTimecode(recordingElapsedMs, fps)}",
+                    style = TimecodeSmallStyle,
+                    color = colors.error
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(colors.cardHigh)
+                ) {
+                    val levelColor = when {
+                        recordingLevel > 0.88f -> colors.error
+                        recordingLevel > 0.65f -> colors.accent
+                        else -> colors.audioGreen
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(recordingLevel.coerceIn(0f, 1f))
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(levelColor)
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Rounded.Mic,
+                    contentDescription = "Active microphone",
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = recordingInputLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(end = 2.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(3.dp))
+        }
+
         // Non-overlapping Transport & Undo/Redo Row
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -287,6 +359,42 @@ fun TransportBar(
                         tint = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier.size(24.dp)
                     )
+                }
+
+                if (onToggleRecord != null) {
+                    val recBg = when {
+                        isRecordingAudio -> colors.error
+                        hasArmedAudioTrack -> colors.error.copy(alpha = 0.22f)
+                        else -> colors.card
+                    }
+                    val recBorder = when {
+                        isRecordingAudio -> colors.error
+                        hasArmedAudioTrack -> colors.error.copy(alpha = 0.85f)
+                        else -> colors.border
+                    }
+                    val recTint = when {
+                        isRecordingAudio -> Color.White
+                        hasArmedAudioTrack -> colors.error
+                        else -> colors.textSecondary
+                    }
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(recBg)
+                            .border(1.dp, recBorder, CircleShape)
+                            .clickable(onClick = onToggleRecord)
+                            .testTag("transport_record_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isRecordingAudio) Icons.Rounded.Stop else Icons.Rounded.FiberManualRecord,
+                            contentDescription = if (isRecordingAudio) "Stop recording" else if (hasArmedAudioTrack) "Record armed audio tracks" else "Arm and record audio",
+                            tint = recTint,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
 
                 TransportIconButton(
